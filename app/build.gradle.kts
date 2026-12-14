@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -6,6 +9,34 @@ plugins {
     alias(libs.plugins.ksp)
     alias(libs.plugins.room)
 }
+
+val keyProps = Properties()
+val keyPropsFile: File? = listOfNotNull(
+    System.getenv("FEDISCROBBLE_KEYSTORE_PROPERTIES")?.takeIf { it.isNotBlank() }?.let { File(it) },
+    File(System.getProperty("user.home"), ".config/fediscrobble-signing/key.properties"),
+    rootProject.file("keystore.properties"),
+).firstOrNull { it.isFile }
+
+if (keyPropsFile != null) {
+    FileInputStream(keyPropsFile).use { keyProps.load(it) }
+}
+
+val releaseStoreFile: File? = (
+    System.getenv("FEDISCROBBLE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+        ?: (keyProps["storeFile"] as String?)?.trim()?.takeIf { it.isNotEmpty() }
+)?.let { path ->
+    val candidate = File(path)
+    if (candidate.isAbsolute) candidate else rootProject.file(path)
+}
+val releaseStorePassword: String? =
+    System.getenv("FEDISCROBBLE_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: (keyProps["storePassword"] as String?)?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeyAlias: String? =
+    System.getenv("FEDISCROBBLE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+        ?: (keyProps["keyAlias"] as String?)?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeyPassword: String? =
+    System.getenv("FEDISCROBBLE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: (keyProps["keyPassword"] as String?)?.trim()?.takeIf { it.isNotEmpty() }
 
 android {
     namespace = "app.fediscrobble.android"
@@ -21,6 +52,23 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("release") {
+            if (releaseStoreFile != null && releaseStoreFile.isFile) {
+                storeFile = releaseStoreFile
+            }
+            if (releaseStorePassword != null) {
+                storePassword = releaseStorePassword
+            }
+            if (releaseKeyAlias != null) {
+                keyAlias = releaseKeyAlias
+            }
+            if (releaseKeyPassword != null) {
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
             manifestPlaceholders["usesCleartextTraffic"] = true
@@ -33,6 +81,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -60,6 +109,26 @@ android {
 
 room {
     schemaDirectory("$projectDir/schemas")
+}
+
+gradle.taskGraph.whenReady {
+    val releasePackagingScheduled = allTasks.any { task ->
+        task.path.startsWith(":app:") &&
+            (task.name.startsWith("assemble") ||
+                task.name.startsWith("package") ||
+                task.name.startsWith("bundle")) &&
+            task.name.endsWith("Release")
+    }
+    val signingReady = releaseStoreFile != null &&
+        releaseStoreFile.isFile &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+    if (releasePackagingScheduled && !signingReady) {
+        throw GradleException(
+            "Release signing requires ~/.config/fediscrobble-signing/key.properties or FEDISCROBBLE_KEYSTORE_* env vars."
+        )
+    }
 }
 
 dependencies {
