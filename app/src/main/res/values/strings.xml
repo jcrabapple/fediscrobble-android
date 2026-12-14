@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FediScrobble</string>
+    <string name="notification_listener_label">FediScrobble Playback Detection</string>
+    <string name="qs_tile_label">FediScrobble</string>
+</resources>

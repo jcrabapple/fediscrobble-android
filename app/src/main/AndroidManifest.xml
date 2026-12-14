@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MEDIA_BUTTON" />
+        </intent>
+        <intent>
+            <action android:name="android.media.browse.MediaBrowserService" />
+        </intent>
+        <package android:name="com.spotify.music" />
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="tv.plex.labs.plexamp" />
+        <package android:name="app.symfonik.music.player" />
+        <package android:name="org.moire.ultrasonic" />
+        <package android:name="com.bandcamp.android" />
+        <package android:name="com.aspiro.tidal" />
+        <package android:name="com.apple.android.music" />
+        <package android:name="deezer.android.app" />
+        <package android:name="com.qobuz.music" />
+        <package android:name="com.soundcloud.android" />
+        <package android:name="in.krosbits.musicolet" />
+        <package android:name="com.foobar2000.foobar2000" />
+        <package android:name="org.videolan.vlc" />
+        <package android:name="com.amazon.mp3" />
+        <package android:name="com.metrolist.music" />
+        <package android:name="org.mozilla.firefox" />
+        <package android:name="com.android.chrome" />
+    </queries>
+
+    <application
+        android:name=".FediScrobbleApplication"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.FediScrobble"
+        android:usesCleartextTraffic="${usesCleartextTraffic}">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.FediScrobble">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="auth"
+                    android:path="/callback"
+                    android:scheme="fediscrobble" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".scrobble.FediScrobbleNotificationListener"
+            android:exported="true"
+            android:label="@string/notification_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".scrobble.ScrobbleTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_vinyl"
+            android:label="@string/qs_tile_label"
+            android:permission="android.service.quicksettings.action.QS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+    </application>
+
+</manifest>

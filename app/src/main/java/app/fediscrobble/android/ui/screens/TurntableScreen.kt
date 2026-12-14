@@ -1,0 +1,1061 @@
+package app.fediscrobble.android.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.fediscrobble.android.data.AppSettings
+import app.fediscrobble.android.data.local.CachedSpinEntity
+import app.fediscrobble.android.scrobble.ActiveTrackUiState
+import app.fediscrobble.android.ui.TurntableUiState
+import app.fediscrobble.android.ui.components.EqualizerBars
+import app.fediscrobble.android.ui.components.ProceduralVinylDisc
+import app.fediscrobble.android.ui.components.VinylSleeveArt
+import app.fediscrobble.android.ui.theme.FediColors
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TurntableScreen(
+    settings: AppSettings,
+    uiState: TurntableUiState,
+    activeTrack: ActiveTrackUiState?,
+    recentSpins: List<CachedSpinEntity>,
+    pendingCount: Int,
+    listenerGranted: Boolean,
+    onRefresh: () -> Unit,
+    onTogglePaused: () -> Unit,
+    onTogglePrivateSession: () -> Unit,
+    onSyncNow: () -> Unit,
+    onToggleNowPlayingLove: () -> Unit,
+    onSkipActive: () -> Unit,
+    onEditActive: (artist: String, track: String, album: String) -> Unit,
+    onShareActive: (comment: String, postToMastodon: Boolean) -> Unit,
+    onShareRecent: (spinId: String, comment: String, postToMastodon: Boolean) -> Unit,
+    onToggleSpinLove: (CachedSpinEntity) -> Unit,
+    onDeleteSpin: (CachedSpinEntity) -> Unit,
+    onOpenSettingsForReauth: () -> Unit,
+    onDismissBanner: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var showEditDialog by remember { mutableStateOf(false) }
+    var shareTarget by remember { mutableStateOf<ShareTarget?>(null) }
+    var deleteCandidate by remember { mutableStateOf<CachedSpinEntity?>(null) }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        PullToRefreshBox(
+            isRefreshing = uiState.refreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp),
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (!listenerGranted) {
+                    item("perm_banner") {
+                        StatusBannerCard(
+                            title = "Enable Notification Access",
+                            subtitle = "Required so FediScrobble can detect music in your players.",
+                            actionLabel = "Enable",
+                            isWarning = true,
+                            onAction = { openNotificationListenerSettings(context) },
+                        )
+                    }
+                }
+
+                if (settings.authExpired) {
+                    item("auth_banner") {
+                        StatusBannerCard(
+                            title = "Session token expired",
+                            subtitle = "Open Settings to sign back in and keep syncing your plays.",
+                            actionLabel = "Settings",
+                            isWarning = true,
+                            onAction = onOpenSettingsForReauth,
+                        )
+                    }
+                }
+
+                if (pendingCount > 0) {
+                    item("queue_banner") {
+                        StatusBannerCard(
+                            title = "$pendingCount spin${if (pendingCount == 1) "" else "s"} queued offline",
+                            subtitle = "Waiting for connection · auto-syncs without duplicates.",
+                            actionLabel = "Sync now",
+                            isWarning = false,
+                            onAction = onSyncNow,
+                        )
+                    }
+                }
+
+                if (!uiState.bannerMessage.isNullOrBlank()) {
+                    item("feedback_banner") {
+                        Surface(
+                            shape = FediColors.ControlShape,
+                            color = if (uiState.bannerIsError) FediColors.Danger.copy(alpha = 0.14f) else FediColors.Accent.copy(alpha = 0.12f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (uiState.bannerIsError) FediColors.Danger.copy(alpha = 0.5f) else FediColors.Accent.copy(alpha = 0.4f),
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = uiState.bannerMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (uiState.bannerIsError) FediColors.Danger else FediColors.Accent,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = onDismissBanner,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("OK")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item("now_playing_hero") {
+                    NowPlayingHeroCard(
+                        active = activeTrack,
+                        coverUrl = uiState.nowPlayingCoverUrl,
+                        loved = uiState.nowPlayingLoved,
+                        paused = settings.scrobblingPaused,
+                        privateSession = settings.privateSession,
+                        onToggleLove = onToggleNowPlayingLove,
+                        onSkip = onSkipActive,
+                        onEdit = { showEditDialog = true },
+                        onShare = {
+                            if (activeTrack != null) {
+                                shareTarget = ShareTarget.NowPlaying(
+                                    artist = activeTrack.artist,
+                                    track = activeTrack.track,
+                                )
+                            }
+                        },
+                    )
+                }
+
+                item("quick_controls") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FilterChip(
+                            selected = settings.privateSession,
+                            onClick = onTogglePrivateSession,
+                            label = {
+                                Text(
+                                    text = if (settings.privateSession) "Private: ON" else "Private session",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = FediColors.Surface,
+                                labelColor = FediColors.Muted,
+                                iconColor = FediColors.Muted,
+                                selectedContainerColor = FediColors.Warm.copy(alpha = 0.16f),
+                                selectedLabelColor = FediColors.Warm,
+                                selectedLeadingIconColor = FediColors.Warm,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = settings.privateSession,
+                                borderColor = FediColors.ControlBorder,
+                                selectedBorderColor = FediColors.Warm,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                        )
+
+                        FilterChip(
+                            selected = settings.scrobblingPaused,
+                            onClick = onTogglePaused,
+                            label = {
+                                Text(
+                                    text = if (settings.scrobblingPaused) "Paused · Resume" else "Pause scrobbling",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (settings.scrobblingPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = FediColors.Surface,
+                                labelColor = FediColors.Muted,
+                                iconColor = FediColors.Muted,
+                                selectedContainerColor = FediColors.Gold.copy(alpha = 0.16f),
+                                selectedLabelColor = FediColors.Gold,
+                                selectedLeadingIconColor = FediColors.Gold,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = settings.scrobblingPaused,
+                                borderColor = FediColors.ControlBorder,
+                                selectedBorderColor = FediColors.Gold,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                        )
+                    }
+                }
+
+                item("recent_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Recent spins",
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (settings.totalScrobbles > 0) {
+                                Text(
+                                    text = "${settings.totalScrobbles} total",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Muted,
+                                )
+                            }
+                            IconButton(onClick = onRefresh) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh recent spins",
+                                    tint = FediColors.Muted,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (recentSpins.isEmpty()) {
+                    item("empty_spins") {
+                        Surface(
+                            shape = FediColors.PanelShape,
+                            color = FediColors.Surface,
+                            border = FediColors.PanelBorder,
+                        ) {
+                            Text(
+                                text = "No recent spins synced yet. Play a track in Spotify, Bandcamp, Tidal, Plexamp, or any enabled app and pull down to refresh.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = FediColors.Muted,
+                                modifier = Modifier.padding(18.dp),
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(recentSpins, key = { _, item -> item.id }) { idx, spin ->
+                        SpinRowCard(
+                            spin = spin,
+                            onToggleLove = { onToggleSpinLove(spin) },
+                            onShare = {
+                                shareTarget = ShareTarget.RecentSpin(
+                                    id = spin.id,
+                                    artist = spin.artist,
+                                    track = spin.track,
+                                )
+                            },
+                            onRequestDelete = { deleteCandidate = spin },
+                        )
+                        if (idx == recentSpins.lastIndex) {
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEditDialog && activeTrack != null) {
+        FixTagDialog(
+            initialArtist = activeTrack.artist,
+            initialTrack = activeTrack.track,
+            initialAlbum = activeTrack.album,
+            onDismiss = { showEditDialog = false },
+            onSave = { artist, track, album ->
+                onEditActive(artist, track, album)
+                showEditDialog = false
+            },
+        )
+    }
+
+    shareTarget?.let { target ->
+        ShareSpinDialog(
+            artist = target.artist,
+            track = target.track,
+            instanceDomain = settings.instanceDomain,
+            onDismiss = { shareTarget = null },
+            onConfirm = { comment, postToMastodon ->
+                when (target) {
+                    is ShareTarget.NowPlaying -> onShareActive(comment, postToMastodon)
+                    is ShareTarget.RecentSpin -> onShareRecent(target.id, comment, postToMastodon)
+                }
+                shareTarget = null
+            },
+        )
+    }
+
+    deleteCandidate?.let { candidate ->
+        AlertDialog(
+            onDismissRequest = { deleteCandidate = null },
+            containerColor = FediColors.Surface,
+            title = { Text("Delete scrobble?") },
+            text = {
+                Text(
+                    text = "Remove \"${candidate.track}\" by ${candidate.artist} from your history and federated timeline?",
+                    color = FediColors.Muted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSpin(candidate)
+                        deleteCandidate = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = FediColors.Danger,
+                        contentColor = Color(0xFF2B070C),
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { deleteCandidate = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun NowPlayingHeroCard(
+    active: ActiveTrackUiState?,
+    coverUrl: String?,
+    loved: Boolean,
+    paused: Boolean,
+    privateSession: Boolean,
+    onToggleLove: () -> Unit,
+    onSkip: () -> Unit,
+    onEdit: () -> Unit,
+    onShare: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(FediColors.PanelShape)
+            .background(FediColors.WarmPanelBrush)
+    ) {
+        Surface(
+            shape = FediColors.PanelShape,
+            color = Color.Transparent,
+            border = FediColors.WarmPanelBorder,
+        ) {
+            if (active == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    ProceduralVinylDisc(
+                        primaryLabel = FediColors.Accent,
+                        secondaryLabel = FediColors.Warm,
+                        modifier = Modifier.size(64.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (paused) "Scrobbling is paused" else "Turntable is idle",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = if (paused) {
+                                "Tap Pause below or use the Quick Settings tile when you want to resume."
+                            } else {
+                                "Play music in any enabled player and it will appear right here."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FediColors.Muted,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            EqualizerBars(active = active.isPlaying)
+                            Text(
+                                text = when {
+                                    paused -> "PAUSED"
+                                    active.isPlaying -> "SPINNING · ${active.appName.uppercase()}"
+                                    else -> "PAUSED · ${active.appName.uppercase()}"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = FediColors.Warm,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        if (active.privateOverride || privateSession) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = FediColors.Warm.copy(alpha = 0.16f),
+                            ) {
+                                Text(
+                                    text = "Followers only",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = FediColors.Warm,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Box(modifier = Modifier.size(width = 104.dp, height = 84.dp)) {
+                            ProceduralVinylDisc(
+                                primaryLabel = FediColors.Accent,
+                                secondaryLabel = FediColors.Warm,
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .align(Alignment.CenterEnd)
+                                    .offset(x = 2.dp),
+                            )
+                            VinylSleeveArt(
+                                coverUrl = coverUrl,
+                                seed = "${active.artist}:${active.album.ifBlank { active.track }}",
+                                size = 84.dp,
+                                cornerRadius = 12.dp,
+                                spinning = active.isPlaying,
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = active.track,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = active.artist,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = FediColors.Ink.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (active.album.isNotBlank()) {
+                                Text(
+                                    text = active.album,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    // Progress to scrobble threshold
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val progress = when {
+                            active.scrobbled -> 1f
+                            active.tooShort || active.targetScrobbleMs <= 0L -> 0f
+                            else -> (active.activePlayMs.toFloat() / active.targetScrobbleMs.toFloat()).coerceIn(0f, 1f)
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = if (active.scrobbled) FediColors.Accent else FediColors.Warm,
+                            trackColor = Color(0xFF1A2231),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val statusText = when {
+                                active.skipped -> "Skipped for this spin"
+                                active.scrobbled -> "Scrobbled"
+                                active.tooShort -> "Under 30s · won't scrobble"
+                                else -> "${formatDurationMs(active.activePlayMs)} / ${formatDurationMs(active.targetScrobbleMs)} until scrobble"
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (active.scrobbled && !active.skipped) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = FediColors.Accent,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (active.scrobbled && !active.skipped) FediColors.Accent else FediColors.Muted,
+                                )
+                            }
+                            if (active.durationMs > 0L) {
+                                Text(
+                                    text = formatDurationMs(active.durationMs),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Muted,
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = FediColors.Line)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        TurntableActionButton(
+                            icon = if (loved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            label = if (loved) "Loved" else "Love",
+                            tint = if (loved) FediColors.Accent else FediColors.Ink,
+                            onClick = onToggleLove,
+                        )
+                        TurntableActionButton(
+                            icon = Icons.Rounded.SkipNext,
+                            label = "Skip",
+                            tint = if (active.skipped) FediColors.Muted else FediColors.Ink,
+                            enabled = !active.scrobbled && !active.skipped,
+                            onClick = onSkip,
+                        )
+                        TurntableActionButton(
+                            icon = Icons.Rounded.Edit,
+                            label = "Fix tag",
+                            tint = FediColors.Ink,
+                            enabled = !active.scrobbled && !active.skipped,
+                            onClick = onEdit,
+                        )
+                        TurntableActionButton(
+                            icon = Icons.Rounded.Share,
+                            label = "Share",
+                            tint = FediColors.Ink,
+                            onClick = onShare,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurntableActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.heightIn(min = 48.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) tint else FediColors.Muted.copy(alpha = 0.45f),
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) tint else FediColors.Muted.copy(alpha = 0.45f),
+            modifier = Modifier.padding(start = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun StatusBannerCard(
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    isWarning: Boolean,
+    onAction: () -> Unit,
+) {
+    Surface(
+        shape = FediColors.PanelShape,
+        color = if (isWarning) FediColors.Warm.copy(alpha = 0.12f) else FediColors.SurfaceRaised,
+        border = BorderStroke(
+            1.dp,
+            if (isWarning) FediColors.Warm.copy(alpha = 0.45f) else FediColors.ControlBorder,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (isWarning) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = FediColors.Warm,
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, style = MaterialTheme.typography.titleMedium)
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = FediColors.Muted)
+            }
+            OutlinedButton(
+                onClick = onAction,
+                shape = FediColors.ControlShape,
+                border = BorderStroke(1.dp, FediColors.ControlBorder),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpinRowCard(
+    spin: CachedSpinEntity,
+    onToggleLove: () -> Unit,
+    onShare: () -> Unit,
+    onRequestDelete: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = FediColors.PanelShape,
+        color = FediColors.Surface,
+        border = FediColors.PanelBorder,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            VinylSleeveArt(
+                coverUrl = spin.coverUrl,
+                seed = "${spin.artist}:${spin.album?.ifBlank { spin.track } ?: spin.track}",
+                size = 48.dp,
+                cornerRadius = 8.dp,
+            )
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = spin.track,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitle = buildString {
+                    append(spin.artist)
+                    if (!spin.album.isNullOrBlank()) {
+                        append(" · ")
+                        append(spin.album)
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FediColors.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    Text(
+                        text = formatRelativeTime(spin.listenedAtIso),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FediColors.Muted.copy(alpha = 0.85f),
+                    )
+                    if (spin.visibility != "public") {
+                        Text(
+                            text = if (spin.visibility == "followers") "Followers only" else spin.visibility,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = FediColors.Warm,
+                        )
+                    }
+                }
+            }
+
+            IconButton(onClick = onToggleLove) {
+                Icon(
+                    imageVector = if (spin.loved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (spin.loved) "Unlove ${spin.track}" else "Love ${spin.track}",
+                    tint = if (spin.loved) FediColors.Accent else FediColors.Muted,
+                )
+            }
+
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "More actions for ${spin.track}",
+                        tint = FediColors.Muted,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    containerColor = FediColors.SurfaceRaised,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Share spin") },
+                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onShare()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete scrobble", color = FediColors.Danger) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = FediColors.Danger,
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onRequestDelete()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FixTagDialog(
+    initialArtist: String,
+    initialTrack: String,
+    initialAlbum: String,
+    onDismiss: () -> Unit,
+    onSave: (artist: String, track: String, album: String) -> Unit,
+) {
+    var artist by remember { mutableStateOf(initialArtist) }
+    var track by remember { mutableStateOf(initialTrack) }
+    var album by remember { mutableStateOf(initialAlbum) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FediColors.Surface,
+        title = { Text("Fix track tags") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Applies before this spin commits to FediScrobble.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FediColors.Muted,
+                )
+                OutlinedTextField(
+                    value = track,
+                    onValueChange = { track = it },
+                    label = { Text("Track") },
+                    singleLine = true,
+                    colors = fediTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = artist,
+                    onValueChange = { artist = it },
+                    label = { Text("Artist") },
+                    singleLine = true,
+                    colors = fediTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = album,
+                    onValueChange = { album = it },
+                    label = { Text("Album (optional)") },
+                    singleLine = true,
+                    colors = fediTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(artist, track, album) },
+                enabled = artist.isNotBlank() && track.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = FediColors.Accent,
+                    contentColor = FediColors.AccentInk,
+                ),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun ShareSpinDialog(
+    artist: String,
+    track: String,
+    instanceDomain: String,
+    onDismiss: () -> Unit,
+    onConfirm: (comment: String, postToMastodon: Boolean) -> Unit,
+) {
+    var comment by remember { mutableStateOf("") }
+    var postToMastodon by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FediColors.Surface,
+        title = { Text("Share spin") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "$artist — $track",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = FediColors.Accent,
+                )
+                OutlinedTextField(
+                    value = comment,
+                    onValueChange = { comment = it.take(280) },
+                    label = { Text("Optional note") },
+                    placeholder = { Text("Loving this pressing...") },
+                    maxLines = 3,
+                    colors = fediTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(
+                            role = Role.Switch,
+                            onClick = { postToMastodon = !postToMastodon },
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (instanceDomain.isNotBlank()) "Also cross-post to $instanceDomain" else "Also cross-post to Fediverse",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FediColors.Ink,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    )
+                    Switch(
+                        checked = postToMastodon,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = FediColors.AccentInk,
+                            checkedTrackColor = FediColors.Accent,
+                        ),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(comment, postToMastodon) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = FediColors.Accent,
+                    contentColor = FediColors.AccentInk,
+                ),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Share spin")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+private sealed interface ShareTarget {
+    val artist: String
+    val track: String
+
+    data class NowPlaying(override val artist: String, override val track: String) : ShareTarget
+    data class RecentSpin(val id: String, override val artist: String, override val track: String) : ShareTarget
+}
+
+private fun formatDurationMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return "%d:%02d".format(mins, secs)
+}
+
+private fun formatRelativeTime(iso: String): String {
+    val parsed = runCatching { Instant.parse(iso) }.getOrNull() ?: return ""
+    val diffSec = ((System.currentTimeMillis() - parsed.toEpochMilli()) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "just now"
+        diffSec < 3600L -> "${diffSec / 60L}m ago"
+        diffSec < 86_400L -> "${diffSec / 3600L}h ago"
+        diffSec < 2_592_000L -> "${diffSec / 86_400L}d ago"
+        else -> DateTimeFormatter.ofPattern("MMM d")
+            .withZone(ZoneId.systemDefault())
+            .format(parsed)
+    }
+}
