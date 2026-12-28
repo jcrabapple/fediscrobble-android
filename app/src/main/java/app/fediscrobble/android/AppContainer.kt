@@ -11,15 +11,19 @@ import app.fediscrobble.android.data.SecureTokenStore
 import app.fediscrobble.android.data.SettingsRepository
 import app.fediscrobble.android.data.local.AppDatabase
 import app.fediscrobble.android.data.remote.FediScrobbleApi
+import app.fediscrobble.android.data.remote.ProxyClientFactory
+import app.fediscrobble.android.data.remote.ProxyConfig
 import app.fediscrobble.android.scrobble.OngoingNotificationManager
 import app.fediscrobble.android.scrobble.PlaybackMuteGuard
 import app.fediscrobble.android.scrobble.RecognitionDeduplicator
 import app.fediscrobble.android.scrobble.ScrobbleSyncWorker
 import app.fediscrobble.android.scrobble.ScrobbleTracker
 import app.fediscrobble.android.scrobble.SystemAudioMuteController
+import coil.ImageLoader
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 class AppContainer(
@@ -38,11 +42,34 @@ class AppContainer(
 ) {
     val appContext: Context = context.applicationContext
 
+    @Volatile
+    var okHttpClient: OkHttpClient = FediScrobbleApi.defaultOkHttpClient()
+        private set
+
+    @Volatile
+    var imageLoader: ImageLoader = ProxyClientFactory.buildImageLoader(appContext, okHttpClient)
+        private set
+
     private val _nowPlayingLoved = MutableStateFlow(false)
     val nowPlayingLoved: StateFlow<Boolean> = _nowPlayingLoved.asStateFlow()
 
     fun setNowPlayingLoved(loved: Boolean) {
         _nowPlayingLoved.value = loved
+    }
+
+    suspend fun refreshProxyClientFromSettings() {
+        val settings = settingsRepository.current()
+        val config = ProxyConfig(
+            type = settings.proxyType,
+            host = settings.proxyHost,
+            port = settings.proxyPort,
+            username = if (settings.proxyType == app.fediscrobble.android.data.AppSettings.PROXY_NONE) null else tokenStore.getProxyUsername(),
+            password = if (settings.proxyType == app.fediscrobble.android.data.AppSettings.PROXY_NONE) null else tokenStore.getProxyPassword(),
+        )
+        val newClient = ProxyClientFactory.buildOkHttpClient(config)
+        okHttpClient = newClient
+        api.updateClient(newClient)
+        imageLoader = ProxyClientFactory.buildImageLoader(appContext, newClient)
     }
 
     fun enqueueSync() {

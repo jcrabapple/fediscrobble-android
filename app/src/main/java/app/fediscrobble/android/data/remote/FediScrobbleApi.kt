@@ -22,9 +22,18 @@ class ApiException(
 ) : Exception(message)
 
 class FediScrobbleApi(
-    private val client: OkHttpClient = defaultOkHttpClient(),
+    @Volatile private var client: OkHttpClient = defaultOkHttpClient(),
     private val allowCleartextLocalhost: Boolean = false,
 ) {
+    fun updateClient(newClient: OkHttpClient) {
+        client = newClient
+    }
+
+    private fun encodePathSegment(raw: String): String =
+        URLEncoder.encode(raw, StandardCharsets.UTF_8.name()).replace("+", "%20")
+
+    private fun encodeQueryParam(raw: String): String =
+        URLEncoder.encode(raw, StandardCharsets.UTF_8.name())
     @OptIn(ExperimentalSerializationApi::class)
     private val json = Json {
         ignoreUnknownKeys = true
@@ -447,8 +456,395 @@ class FediScrobbleApi(
 
     suspend fun deleteEditRule(origin: String, token: String, ruleId: String) {
         val cleanOrigin = normalizeServerOrigin(origin)
-        val encodedId = URLEncoder.encode(ruleId, StandardCharsets.UTF_8.name())
+        val encodedId = encodePathSegment(ruleId)
         executeJsonMutation("DELETE", "$cleanOrigin/api/v1/mobile/edit-rules/$encodedId", token, "{}")
+    }
+
+    // ==================== Wave 2 Endpoints ====================
+
+    suspend fun testConnection(origin: String): Long {
+        val start = System.currentTimeMillis()
+        discoverServer(origin)
+        return (System.currentTimeMillis() - start).coerceAtLeast(1L)
+    }
+
+    suspend fun fetchArtistInfo(
+        origin: String,
+        token: String?,
+        artist: String,
+        period: String = "all",
+    ): EntityInfoDto {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encArtist = encodePathSegment(artist)
+        val body = executeGet(
+            "$cleanOrigin/api/v1/entities/artist/$encArtist?period=${encodeQueryParam(period)}",
+            token,
+        )
+        return json.decodeFromString(EntityInfoDto.serializer(), body)
+    }
+
+    suspend fun fetchAlbumInfo(
+        origin: String,
+        token: String?,
+        artist: String,
+        album: String,
+        period: String = "all",
+    ): EntityInfoDto {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encArtist = encodePathSegment(artist)
+        val encAlbum = encodePathSegment(album)
+        val body = executeGet(
+            "$cleanOrigin/api/v1/entities/album/$encArtist/$encAlbum?period=${encodeQueryParam(period)}",
+            token,
+        )
+        return json.decodeFromString(EntityInfoDto.serializer(), body)
+    }
+
+    suspend fun fetchTrackInfo(
+        origin: String,
+        token: String?,
+        artist: String,
+        track: String,
+        period: String = "all",
+    ): EntityInfoDto {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encArtist = encodePathSegment(artist)
+        val encTrack = encodePathSegment(track)
+        val body = executeGet(
+            "$cleanOrigin/api/v1/entities/track/$encArtist/$encTrack?period=${encodeQueryParam(period)}",
+            token,
+        )
+        return json.decodeFromString(EntityInfoDto.serializer(), body)
+    }
+
+    suspend fun fetchEntityPersonalTags(
+        origin: String,
+        token: String,
+        entityType: String,
+        artist: String,
+        album: String? = null,
+        track: String? = null,
+    ): MobileEntityTagsResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val params = buildList {
+            add("entity_type=${encodeQueryParam(entityType)}")
+            add("artist=${encodeQueryParam(artist)}")
+            if (!album.isNullOrBlank()) add("album=${encodeQueryParam(album)}")
+            if (!track.isNullOrBlank()) add("track=${encodeQueryParam(track)}")
+        }.joinToString("&")
+        val body = executeGet("$cleanOrigin/api/v1/mobile/tags?$params", token)
+        return json.decodeFromString(MobileEntityTagsResponse.serializer(), body)
+    }
+
+    suspend fun addEntityPersonalTags(
+        origin: String,
+        token: String,
+        entityType: String,
+        artist: String,
+        album: String? = null,
+        track: String? = null,
+        tags: List<String>,
+        visibility: String = "public",
+    ): List<String> {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val payload = json.encodeToString(
+            MobileAddTagsRequest.serializer(),
+            MobileAddTagsRequest(
+                entityType = entityType,
+                artist = artist,
+                album = album,
+                track = track,
+                tags = tags,
+                visibility = visibility,
+            ),
+        )
+        val respText = executeJsonMutation("POST", "$cleanOrigin/api/v1/mobile/tags", token, payload)
+        return json.decodeFromString(MobileTagsListResponse.serializer(), respText).tags
+    }
+
+    suspend fun removeEntityPersonalTag(
+        origin: String,
+        token: String,
+        entityType: String,
+        artist: String,
+        album: String? = null,
+        track: String? = null,
+        tag: String,
+    ): List<String> {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val payload = json.encodeToString(
+            MobileDeleteTagRequest.serializer(),
+            MobileDeleteTagRequest(
+                entityType = entityType,
+                artist = artist,
+                album = album,
+                track = track,
+                tag = tag,
+            ),
+        )
+        val respText = executeJsonMutation("DELETE", "$cleanOrigin/api/v1/mobile/tags", token, payload)
+        return json.decodeFromString(MobileTagsListResponse.serializer(), respText).tags
+    }
+
+    suspend fun fetchActorTagCloud(
+        origin: String,
+        token: String?,
+        handle: String,
+        limit: Int = 50,
+    ): ActorTagCloudResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encHandle = encodePathSegment(handle)
+        val body = executeGet("$cleanOrigin/api/v1/actors/$encHandle/tags?limit=$limit", token)
+        return json.decodeFromString(ActorTagCloudResponse.serializer(), body)
+    }
+
+    suspend fun fetchTagDetail(
+        origin: String,
+        token: String?,
+        tag: String,
+        entityType: String = "all",
+        limit: Int = 30,
+        offset: Int = 0,
+    ): TagDetailResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encTag = encodePathSegment(tag)
+        val body = executeGet(
+            "$cleanOrigin/api/v1/tags/$encTag?entity_type=${encodeQueryParam(entityType)}&limit=$limit&offset=$offset",
+            token,
+        )
+        return json.decodeFromString(TagDetailResponse.serializer(), body)
+    }
+
+    suspend fun fetchObsessions(origin: String, token: String): ObsessionListResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val body = executeGet("$cleanOrigin/api/v1/mobile/obsession", token)
+        return json.decodeFromString(ObsessionListResponse.serializer(), body)
+    }
+
+    suspend fun setObsession(
+        origin: String,
+        token: String,
+        artist: String,
+        track: String,
+        album: String = "",
+        recordingMbid: String? = null,
+        reason: String = "",
+        visibility: String = "public",
+    ): ObsessionDto? {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val payload = json.encodeToString(
+            SetObsessionRequest.serializer(),
+            SetObsessionRequest(
+                artist = artist,
+                track = track,
+                album = album,
+                recordingMbid = recordingMbid,
+                reason = reason,
+                visibility = visibility,
+            ),
+        )
+        val respText = executeJsonMutation("PUT", "$cleanOrigin/api/v1/mobile/obsession", token, payload)
+        return json.decodeFromString(SetObsessionResponse.serializer(), respText).active
+    }
+
+    suspend fun clearObsession(origin: String, token: String) {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        executeJsonMutation("DELETE", "$cleanOrigin/api/v1/mobile/obsession", token, "{}")
+    }
+
+    suspend fun fetchListensPage(
+        origin: String,
+        token: String,
+        username: String,
+        limit: Int = 50,
+        offset: Int = 0,
+        maxTs: Long? = null,
+        minTs: Long? = null,
+    ): HistoryPageResult {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        if (maxTs != null || minTs != null) {
+            return fetchListensViaListenBrainz(cleanOrigin, token, username, limit, maxTs, minTs)
+        }
+        return try {
+            val body = executeGet("$cleanOrigin/api/v1/mobile/listens?limit=$limit&offset=$offset", token)
+            val parsed = json.decodeFromString(MobileListensResponse.serializer(), body)
+            val nextOffset = parsed.offset + parsed.listens.size
+            val oldestSec = parsed.listens.lastOrNull()?.listenedAt?.let {
+                runCatching { Instant.parse(it).epochSecond }.getOrNull()
+            }
+            HistoryPageResult(
+                items = parsed.listens,
+                total = parsed.total,
+                hasMore = nextOffset < parsed.total && parsed.listens.isNotEmpty(),
+                nextOffset = nextOffset,
+                nextMaxTs = oldestSec,
+            )
+        } catch (err: ApiException) {
+            if (err.statusCode != 404) throw err
+            fetchListensViaListenBrainz(cleanOrigin, token, username, limit, null, null)
+        }
+    }
+
+    private suspend fun fetchListensViaListenBrainz(
+        cleanOrigin: String,
+        token: String,
+        username: String,
+        count: Int,
+        maxTs: Long?,
+        minTs: Long?,
+    ): HistoryPageResult {
+        val encUser = encodePathSegment(username)
+        val params = buildList {
+            add("count=${count.coerceIn(1, 100)}")
+            if (maxTs != null && maxTs > 0) add("max_ts=$maxTs")
+            if (minTs != null && minTs > 0) add("min_ts=$minTs")
+        }.joinToString("&")
+        val body = executeGet("$cleanOrigin/1/user/$encUser/listens?$params", token)
+        val rows = json.decodeFromString(LbListensEnvelope.serializer(), body).payload.listens
+        val items = rows.mapIndexedNotNull { idx, row ->
+            val sec = row.listenedAt ?: return@mapIndexedNotNull null
+            MobileListenDto(
+                id = row.recordingMsid ?: "lb-$sec-$idx",
+                track = row.trackMetadata.trackName,
+                artist = row.trackMetadata.artistName,
+                album = row.trackMetadata.releaseName,
+                durationMs = row.trackMetadata.additionalInfo?.durationMs,
+                listenedAt = Instant.ofEpochSecond(sec).toString(),
+                source = row.trackMetadata.additionalInfo?.submissionClient ?: "listenbrainz",
+                mediaPlayer = row.trackMetadata.additionalInfo?.mediaPlayer,
+            )
+        }
+        val oldestSec = rows.lastOrNull()?.listenedAt
+        return HistoryPageResult(
+            items = items,
+            total = null,
+            hasMore = items.size >= count,
+            nextOffset = 0,
+            nextMaxTs = oldestSec,
+        )
+    }
+
+    suspend fun search(
+        origin: String,
+        token: String?,
+        query: String,
+        type: String = "all",
+        scope: String = "global",
+        limit: Int = 15,
+    ): SearchResultsDto {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val url = "$cleanOrigin/api/v1/search?q=${encodeQueryParam(query)}&type=${encodeQueryParam(type)}&scope=${encodeQueryParam(scope)}&limit=$limit"
+        val body = executeGet(url, token)
+        return json.decodeFromString(SearchResultsDto.serializer(), body)
+    }
+
+    suspend fun pickRandom(
+        origin: String,
+        token: String,
+        type: String = "track",
+        period: String = "all",
+        tag: String? = null,
+    ): RandomPickDto {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val params = buildList {
+            add("type=${encodeQueryParam(type)}")
+            add("period=${encodeQueryParam(period)}")
+            if (!tag.isNullOrBlank()) add("tag=${encodeQueryParam(tag)}")
+        }.joinToString("&")
+        val body = executeGet("$cleanOrigin/api/v1/mobile/random?$params", token)
+        return json.decodeFromString(RandomPickDto.serializer(), body)
+    }
+
+    suspend fun fetchActorCharts(
+        origin: String,
+        token: String?,
+        handle: String,
+        category: String = "artists",
+        period: String = "7d",
+        page: Int = 1,
+        limit: Int = 25,
+        includeDeltas: Boolean = true,
+    ): ActorChartsResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encHandle = encodePathSegment(handle)
+        val deltaFlag = if (includeDeltas) "1" else "0"
+        val body = executeGet(
+            "$cleanOrigin/api/v1/actors/$encHandle/charts?category=${encodeQueryParam(category)}&period=${encodeQueryParam(period)}&page=$page&limit=$limit&include_deltas=$deltaFlag",
+            token,
+        )
+        return json.decodeFromString(ActorChartsResponse.serializer(), body)
+    }
+
+    suspend fun fetchActorActivity(
+        origin: String,
+        token: String?,
+        handle: String,
+        period: String = "30d",
+        tzOffsetMinutes: Int = 0,
+    ): ActorActivityResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encHandle = encodePathSegment(handle)
+        val body = executeGet(
+            "$cleanOrigin/api/v1/actors/$encHandle/activity?period=${encodeQueryParam(period)}&tz_offset=$tzOffsetMinutes",
+            token,
+        )
+        return json.decodeFromString(ActorActivityResponse.serializer(), body)
+    }
+
+    suspend fun fetchActorReport(
+        origin: String,
+        token: String?,
+        handle: String,
+        period: String = "week",
+        ref: String? = null,
+        tzOffsetMinutes: Int = 0,
+    ): ActorReportResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encHandle = encodePathSegment(handle)
+        val params = buildList {
+            add("period=${encodeQueryParam(period)}")
+            if (!ref.isNullOrBlank()) add("ref=${encodeQueryParam(ref)}")
+            add("tz_offset=$tzOffsetMinutes")
+        }.joinToString("&")
+        val body = executeGet("$cleanOrigin/api/v1/actors/$encHandle/report?$params", token)
+        return json.decodeFromString(ActorReportResponse.serializer(), body)
+    }
+
+    suspend fun fetchFriends(origin: String, token: String): FriendsFeedResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val body = executeGet("$cleanOrigin/api/v1/mobile/friends", token)
+        return json.decodeFromString(FriendsFeedResponse.serializer(), body)
+    }
+
+    suspend fun fetchTasteCompare(
+        origin: String,
+        token: String?,
+        handleA: String,
+        handleB: String,
+        period: String = "30d",
+    ): TasteComparisonDto {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val body = executeGet(
+            "$cleanOrigin/api/v1/taste/compare?a=${encodeQueryParam(handleA)}&b=${encodeQueryParam(handleB)}&period=${encodeQueryParam(period)}",
+            token,
+        )
+        return json.decodeFromString(TasteComparisonDto.serializer(), body)
+    }
+
+    suspend fun fetchNeighbors(
+        origin: String,
+        token: String?,
+        handle: String,
+        period: String = "30d",
+        limit: Int = 10,
+    ): NeighborsResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encHandle = encodePathSegment(handle)
+        val body = executeGet(
+            "$cleanOrigin/api/v1/actors/$encHandle/neighbors?period=${encodeQueryParam(period)}&limit=$limit",
+            token,
+        )
+        return json.decodeFromString(NeighborsResponse.serializer(), body)
     }
 
     private suspend fun executeGet(url: String, token: String?): String =

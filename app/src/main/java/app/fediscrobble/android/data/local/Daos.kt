@@ -97,6 +97,9 @@ interface CachedSpinDao {
     @Query("SELECT * FROM cached_spins ORDER BY orderIndex ASC")
     fun observeAll(): Flow<List<CachedSpinEntity>>
 
+    @Query("SELECT * FROM cached_spins ORDER BY orderIndex ASC")
+    suspend fun listAllOnce(): List<CachedSpinEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(items: List<CachedSpinEntity>)
 
@@ -293,4 +296,25 @@ interface LocalScrobbleLogDao {
 
     @Query("DELETE FROM local_scrobble_log")
     suspend fun clearAll()
+}
+
+@Dao
+interface WidgetConfigDao {
+    @Query("SELECT * FROM widget_configs ORDER BY appWidgetId ASC")
+    fun observeAll(): Flow<List<WidgetConfigEntity>>
+
+    @Query("SELECT * FROM widget_configs ORDER BY appWidgetId ASC")
+    suspend fun listAll(): List<WidgetConfigEntity>
+
+    @Query("SELECT * FROM widget_configs WHERE appWidgetId = :appWidgetId LIMIT 1")
+    suspend fun getById(appWidgetId: Int): WidgetConfigEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(config: WidgetConfigEntity)
+
+    @Query("DELETE FROM widget_configs WHERE appWidgetId = :appWidgetId")
+    suspend fun deleteById(appWidgetId: Int)
+
+    @Query("DELETE FROM widget_configs WHERE appWidgetId IN (:appWidgetIds)")
+    suspend fun deleteByIds(appWidgetIds: List<Int>)
 }

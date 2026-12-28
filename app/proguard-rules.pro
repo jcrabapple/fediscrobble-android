@@ -18,3 +18,9 @@
 -keep,includedescriptorclasses class app.fediscrobble.android.scrobble.**$$serializer {
     *;
 }
+-keepclassmembers class app.fediscrobble.android.ui.collage.** {
+    *;
+}
+-keepclassmembers class app.fediscrobble.android.ui.widget.** {
+    *;
+}

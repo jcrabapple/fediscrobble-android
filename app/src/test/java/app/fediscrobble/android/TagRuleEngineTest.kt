@@ -239,11 +239,27 @@ class TagRuleEngineTest {
     }
 
     @Test
-    fun `validateRegexRule rejects nested quantifier ReDoS patterns, lookbehinds, and backreferences`() {
+    fun `validateRegexRule rejects nested quantifier ReDoS patterns, quantified alternations, lookbehinds, and backreferences`() {
         assertTrue(TagRuleEngine.validateRegexRule("(a+)+", "") is RegexValidationResult.Invalid)
         assertTrue(TagRuleEngine.validateRegexRule("([a-zA-Z]+)*", "") is RegexValidationResult.Invalid)
+        assertTrue(TagRuleEngine.validateRegexRule("(a|aa)+b", "") is RegexValidationResult.Invalid)
+        assertTrue(TagRuleEngine.validateRegexRule("(a|a)*x", "") is RegexValidationResult.Invalid)
+        assertTrue(TagRuleEngine.validateRegexRule("(a|a?)*b", "") is RegexValidationResult.Invalid)
+        assertTrue(TagRuleEngine.validateRegexRule("(ab|a|b)*c", "") is RegexValidationResult.Invalid)
         assertTrue(TagRuleEngine.validateRegexRule("(?<=foo)bar", "") is RegexValidationResult.Invalid)
         assertTrue(TagRuleEngine.validateRegexRule("""(\w+)\1""", "") is RegexValidationResult.Invalid)
+        for (preset in TagRuleEngine.STARTER_PRESETS) {
+            assertEquals(
+                "Starter preset ${preset.id} should be valid",
+                RegexValidationResult.Valid,
+                TagRuleEngine.validateRegexRule(
+                    pattern = preset.pattern,
+                    replacement = preset.replacement,
+                    extractMode = preset.extractMode,
+                    extractSourceField = preset.extractSourceField,
+                ),
+            )
+        }
         assertTrue(
             TagRuleEngine.validateRegexRule(
                 pattern = "^(.+)$",

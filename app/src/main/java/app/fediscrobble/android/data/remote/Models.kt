@@ -299,4 +299,573 @@ internal data class LbTrackMetadata(
 internal data class LbAdditionalInfo(
     @SerialName("duration_ms") val durationMs: Long? = null,
     @SerialName("submission_client") val submissionClient: String? = null,
+    @SerialName("media_player") val mediaPlayer: String? = null,
+)
+
+// ==================== Wave 2 Models ====================
+
+@Serializable
+data class EntityMbidsDto(
+    @SerialName("artist_mbid") val artistMbid: String? = null,
+    @SerialName("release_mbid") val releaseMbid: String? = null,
+    @SerialName("release_group_mbid") val releaseGroupMbid: String? = null,
+    @SerialName("recording_mbid") val recordingMbid: String? = null,
+)
+
+@Serializable
+data class EntityBioDto(
+    val summary: String = "",
+    val source: String? = null,
+    val url: String? = null,
+)
+
+@Serializable
+data class EntityStatsDto(
+    @SerialName("total_plays") val totalPlays: Int = 0,
+    @SerialName("total_listeners") val totalListeners: Int = 0,
+    @SerialName("love_count") val loveCount: Int? = null,
+    @SerialName("viewer_plays") val viewerPlays: Int? = null,
+    @SerialName("viewer_loved") val viewerLoved: Boolean? = null,
+)
+
+@Serializable
+data class EntityTagDto(
+    val tag: String,
+    val count: Int = 1,
+    val source: String = "community",
+)
+
+@Serializable
+data class EntityListenerDto(
+    val handle: String,
+    val username: String? = null,
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    val plays: Int = 0,
+)
+
+@Serializable
+data class EntityTopAlbumDto(
+    @SerialName("release_id") val releaseId: String = "",
+    val album: String,
+    val artist: String,
+    @SerialName("release_year") val releaseYear: Int? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    val plays: Int = 0,
+)
+
+@Serializable
+data class EntityTopTrackDto(
+    val track: String,
+    val artist: String,
+    val album: String = "",
+    @SerialName("normalized_track_key") val normalizedTrackKey: String = "",
+    @SerialName("duration_ms") val durationMs: Long? = null,
+    val plays: Int = 0,
+)
+
+@Serializable
+data class EntityPlayActorDto(
+    val handle: String,
+    val username: String? = null,
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+)
+
+@Serializable
+data class EntityPlayDto(
+    val id: String,
+    val track: String,
+    val artist: String,
+    val album: String = "",
+    @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("listened_at") val listenedAt: String = "",
+    @SerialName("listen_url") val listenUrl: String = "",
+    val actor: EntityPlayActorDto? = null,
+)
+
+@Serializable
+data class EntityInfoDto(
+    @SerialName("entity_type") val entityType: String,
+    val artist: String,
+    val album: String? = null,
+    val track: String? = null,
+    @SerialName("release_id") val releaseId: String? = null,
+    @SerialName("release_year") val releaseYear: Int? = null,
+    @SerialName("duration_ms") val durationMs: Long? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("image_url") val imageUrl: String? = null,
+    val mbids: EntityMbidsDto = EntityMbidsDto(),
+    val isrc: String? = null,
+    val bio: EntityBioDto? = null,
+    @SerialName("external_urls") val externalUrls: Map<String, String> = emptyMap(),
+    val stats: EntityStatsDto = EntityStatsDto(),
+    val tags: List<EntityTagDto> = emptyList(),
+    @SerialName("viewer_tags") val viewerTags: List<String>? = null,
+    @SerialName("top_listeners") val topListeners: List<EntityListenerDto> = emptyList(),
+    @SerialName("top_albums") val topAlbums: List<EntityTopAlbumDto> = emptyList(),
+    @SerialName("top_tracks") val topTracks: List<EntityTopTrackDto> = emptyList(),
+    @SerialName("recent_plays") val recentPlays: List<EntityPlayDto> = emptyList(),
+)
+
+@Serializable
+data class MobileEntityTagsResponse(
+    val tags: List<String> = emptyList(),
+    val visibility: String = "public",
+)
+
+@Serializable
+data class MobileAddTagsRequest(
+    @SerialName("entity_type") val entityType: String,
+    val artist: String,
+    val album: String? = null,
+    val track: String? = null,
+    val tags: List<String>,
+    val visibility: String = "public",
+)
+
+@Serializable
+data class MobileDeleteTagRequest(
+    @SerialName("entity_type") val entityType: String,
+    val artist: String,
+    val album: String? = null,
+    val track: String? = null,
+    val tag: String,
+)
+
+@Serializable
+data class MobileTagsListResponse(
+    val tags: List<String> = emptyList(),
+)
+
+@Serializable
+data class TagCloudItemDto(
+    val tag: String,
+    @SerialName("normalized_tag") val normalizedTag: String = "",
+    val count: Int = 0,
+    val weight: Double = 0.0,
+)
+
+@Serializable
+data class ActorTagCloudResponse(
+    @SerialName("total_tags") val totalTags: Int = 0,
+    val tags: List<TagCloudItemDto> = emptyList(),
+)
+
+@Serializable
+data class TaggedEntityItemDto(
+    @SerialName("entity_type") val entityType: String,
+    val artist: String,
+    val name: String,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("tag_count") val tagCount: Int = 1,
+    val url: String = "",
+)
+
+@Serializable
+data class TagDetailResponse(
+    val tag: String = "",
+    @SerialName("normalized_tag") val normalizedTag: String = "",
+    @SerialName("total_count") val totalCount: Int = 0,
+    val items: List<TaggedEntityItemDto> = emptyList(),
+)
+
+@Serializable
+data class ObsessionDto(
+    val id: String = "",
+    val track: String = "",
+    val artist: String = "",
+    val album: String = "",
+    @SerialName("normalized_track_key") val normalizedTrackKey: String = "",
+    @SerialName("recording_mbid") val recordingMbid: String? = null,
+    val reason: String = "",
+    val visibility: String = "public",
+    @SerialName("started_at") val startedAt: String = "",
+    @SerialName("expires_at") val expiresAt: String = "",
+    @SerialName("ended_at") val endedAt: String? = null,
+    val active: Boolean = true,
+)
+
+@Serializable
+data class ObsessionListResponse(
+    val active: ObsessionDto? = null,
+    val history: List<ObsessionDto> = emptyList(),
+)
+
+@Serializable
+data class SetObsessionRequest(
+    val artist: String,
+    val track: String,
+    val album: String = "",
+    @SerialName("recording_mbid") val recordingMbid: String? = null,
+    val reason: String = "",
+    val visibility: String = "public",
+)
+
+@Serializable
+data class SetObsessionResponse(
+    val active: ObsessionDto? = null,
+)
+
+@Serializable
+data class MobileListenDto(
+    val id: String,
+    val track: String,
+    val artist: String,
+    val album: String? = null,
+    @SerialName("album_artist") val albumArtist: String? = null,
+    @SerialName("duration_ms") val durationMs: Long? = null,
+    val visibility: String = "public",
+    val source: String = "listenbrainz",
+    @SerialName("listened_at") val listenedAt: String,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    val loved: Boolean = false,
+    @SerialName("recording_mbid") val recordingMbid: String? = null,
+    @SerialName("track_mbid") val trackMbid: String? = null,
+    @SerialName("release_mbid") val releaseMbid: String? = null,
+    val isrc: String? = null,
+    @SerialName("media_player") val mediaPlayer: String? = null,
+)
+
+@Serializable
+data class MobileListensResponse(
+    val total: Int = 0,
+    val limit: Int = 50,
+    val offset: Int = 0,
+    val listens: List<MobileListenDto> = emptyList(),
+)
+
+data class HistoryPageResult(
+    val items: List<MobileListenDto>,
+    val total: Int?,
+    val hasMore: Boolean,
+    val nextOffset: Int,
+    val nextMaxTs: Long?,
+)
+
+@Serializable
+data class SearchActorDto(
+    val username: String? = null,
+    val handle: String,
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    val url: String = "",
+)
+
+@Serializable
+data class SearchArtistDto(
+    val artist: String,
+    val plays: Int = 0,
+    val url: String = "",
+)
+
+@Serializable
+data class SearchAlbumDto(
+    val artist: String,
+    val album: String,
+    @SerialName("release_id") val releaseId: String = "",
+    @SerialName("cover_url") val coverUrl: String? = null,
+    val plays: Int = 0,
+    val url: String = "",
+)
+
+@Serializable
+data class SearchTrackDto(
+    val artist: String,
+    val track: String,
+    val album: String = "",
+    val plays: Int = 0,
+    val url: String = "",
+)
+
+@Serializable
+data class SearchTagDto(
+    val tag: String,
+    val count: Int = 0,
+    val url: String = "",
+)
+
+@Serializable
+data class SearchResultsDto(
+    val query: String = "",
+    val scope: String = "global",
+    val actors: List<SearchActorDto> = emptyList(),
+    val artists: List<SearchArtistDto> = emptyList(),
+    val albums: List<SearchAlbumDto> = emptyList(),
+    val tracks: List<SearchTrackDto> = emptyList(),
+    val tags: List<SearchTagDto> = emptyList(),
+)
+
+@Serializable
+data class RandomPickDto(
+    val type: String,
+    val artist: String,
+    val track: String? = null,
+    val album: String? = null,
+    @SerialName("release_id") val releaseId: String? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    val plays: Int = 0,
+    @SerialName("last_listened_at") val lastListenedAt: String = "",
+    @SerialName("entity_url") val entityUrl: String = "",
+)
+
+@Serializable
+data class ChartActorHeaderDto(
+    val handle: String = "",
+    val username: String? = null,
+    @SerialName("display_name") val displayName: String = "",
+)
+
+@Serializable
+data class ChartEntryDto(
+    val rank: Int = 0,
+    val artistName: String = "",
+    val albumName: String? = null,
+    val trackName: String? = null,
+    val releaseId: String? = null,
+    val coverUrl: String? = null,
+    val normalizedTrackKey: String? = null,
+    val playCount: Int = 0,
+    @SerialName("prev_rank") val prevRank: Int? = null,
+    @SerialName("rank_delta") val rankDelta: Int? = null,
+    @SerialName("prev_plays") val prevPlays: Int = 0,
+    @SerialName("play_delta") val playDelta: Int = 0,
+    @SerialName("is_new") val isNew: Boolean = false,
+)
+
+@Serializable
+data class ActorChartsResponse(
+    val actor: ChartActorHeaderDto? = null,
+    val category: String = "artists",
+    val period: String = "7d",
+    val page: Int = 1,
+    val pageSize: Int = 25,
+    val totalCount: Int = 0,
+    val cappedTotalCount: Int = 0,
+    val totalPages: Int = 1,
+    val maxPlayCount: Int = 0,
+    val items: List<ChartEntryDto> = emptyList(),
+)
+
+@Serializable
+data class TimelineBucketDto(
+    val key: String,
+    val label: String,
+    val from: String = "",
+    val to: String = "",
+    val count: Int = 0,
+)
+
+@Serializable
+data class DiscoveryStatsDto(
+    @SerialName("new_artists") val newArtists: Int = 0,
+    @SerialName("total_artists") val totalArtists: Int = 0,
+    @SerialName("new_albums") val newAlbums: Int = 0,
+    @SerialName("total_albums") val totalAlbums: Int = 0,
+    @SerialName("new_tracks") val newTracks: Int = 0,
+    @SerialName("total_tracks") val totalTracks: Int = 0,
+    @SerialName("artist_discovery_pct") val artistDiscoveryPct: Int = 0,
+)
+
+@Serializable
+data class CalendarMonthDto(
+    val year: Int,
+    val month: Int,
+    val count: Int = 0,
+)
+
+@Serializable
+data class ActorActivityResponse(
+    val period: String = "30d",
+    @SerialName("tz_offset_minutes") val tzOffsetMinutes: Int = 0,
+    @SerialName("total_scrobbles") val totalScrobbles: Int = 0,
+    val timeline: List<TimelineBucketDto> = emptyList(),
+    @SerialName("hour_of_day") val hourOfDay: List<Int> = emptyList(),
+    @SerialName("day_of_week") val dayOfWeek: List<Int> = emptyList(),
+    val discovery: DiscoveryStatsDto = DiscoveryStatsDto(),
+    @SerialName("calendar_months") val calendarMonths: List<CalendarMonthDto> = emptyList(),
+)
+
+@Serializable
+data class ReportTopArtistDto(
+    val artist: String,
+    val plays: Int = 0,
+    val url: String = "",
+)
+
+@Serializable
+data class ReportTopAlbumDto(
+    @SerialName("release_id") val releaseId: String = "",
+    val artist: String,
+    val album: String,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    val plays: Int = 0,
+    val url: String = "",
+)
+
+@Serializable
+data class ReportTopTrackDto(
+    val artist: String,
+    val track: String,
+    val album: String = "",
+    val plays: Int = 0,
+    val url: String = "",
+)
+
+@Serializable
+data class ReportTopTagDto(
+    val tag: String,
+    val count: Int = 0,
+)
+
+@Serializable
+data class ActorReportResponse(
+    val actor: ChartActorHeaderDto? = null,
+    val period: String = "week",
+    val ref: String = "",
+    @SerialName("from_iso") val fromIso: String = "",
+    @SerialName("to_iso") val toIso: String = "",
+    @SerialName("tz_offset_minutes") val tzOffsetMinutes: Int = 0,
+    @SerialName("total_scrobbles") val totalScrobbles: Int = 0,
+    @SerialName("prev_total_scrobbles") val prevTotalScrobbles: Int = 0,
+    @SerialName("total_duration_ms") val totalDurationMs: Long = 0L,
+    @SerialName("active_days") val activeDays: Int = 0,
+    @SerialName("longest_streak_days") val longestStreakDays: Int = 0,
+    @SerialName("peak_hour_utc") val peakHourUtc: Int? = null,
+    @SerialName("peak_day_of_week") val peakDayOfWeek: Int? = null,
+    @SerialName("peak_hour_local") val peakHourLocal: Int? = null,
+    @SerialName("peak_day_of_week_local") val peakDayOfWeekLocal: Int? = null,
+    @SerialName("hour_of_day") val hourOfDay: List<Int> = emptyList(),
+    @SerialName("day_of_week") val dayOfWeek: List<Int> = emptyList(),
+    val discovery: DiscoveryStatsDto = DiscoveryStatsDto(),
+    @SerialName("top_artists") val topArtists: List<ReportTopArtistDto> = emptyList(),
+    @SerialName("top_albums") val topAlbums: List<ReportTopAlbumDto> = emptyList(),
+    @SerialName("top_tracks") val topTracks: List<ReportTopTrackDto> = emptyList(),
+    @SerialName("top_tags") val topTags: List<ReportTopTagDto> = emptyList(),
+    val timeline: List<TimelineBucketDto> = emptyList(),
+)
+
+@Serializable
+data class ListeningRoomItemDto(
+    val actorId: String = "",
+    val handle: String,
+    val displayName: String = "",
+    val avatarUrl: String? = null,
+    val uri: String = "",
+    val isLocal: Boolean = true,
+    val trackName: String,
+    val artistName: String,
+    val albumName: String? = null,
+    val coverUrl: String? = null,
+    val expiresAt: String = "",
+)
+
+@Serializable
+data class FollowingActorDto(
+    val followId: String = "",
+    val state: String = "accepted",
+    val actorId: String = "",
+    val handle: String,
+    val displayName: String = "",
+    val avatarUrl: String? = null,
+    val uri: String = "",
+    val isLocal: Boolean = true,
+)
+
+@Serializable
+data class FriendRecentPlayDto(
+    val id: String,
+    val trackName: String,
+    val artistName: String,
+    val albumName: String? = null,
+    val visibility: String = "public",
+    val listenedAt: String = "",
+    val atprotoUri: String? = null,
+    val actorHandle: String = "",
+    val actorDisplayName: String = "",
+    val actorAvatarUrl: String? = null,
+    val actorUri: String = "",
+    val actorUsername: String? = null,
+    val isLocal: Boolean = true,
+    val coverUrl: String? = null,
+)
+
+@Serializable
+data class FriendsFeedResponse(
+    @SerialName("listening_room") val listeningRoom: List<ListeningRoomItemDto> = emptyList(),
+    val following: List<FollowingActorDto> = emptyList(),
+    @SerialName("recent_plays") val recentPlays: List<FriendRecentPlayDto> = emptyList(),
+    @SerialName("pending_requests_count") val pendingRequestsCount: Int = 0,
+)
+
+@Serializable
+data class TasteActorSummaryDto(
+    val id: String = "",
+    val handle: String,
+    val displayName: String = "",
+    val totalScrobbles: Int = 0,
+)
+
+@Serializable
+data class SharedArtistDto(
+    val artistName: String,
+    val playsA: Int = 0,
+    val playsB: Int = 0,
+)
+
+@Serializable
+data class SharedAlbumDto(
+    val artistName: String,
+    val albumName: String,
+    val playsA: Int = 0,
+    val playsB: Int = 0,
+    val coverUrl: String? = null,
+)
+
+@Serializable
+data class TasteRecommendationDto(
+    val artistName: String,
+    val playsB: Int = 0,
+    val sampleAlbum: String? = null,
+    val coverUrl: String? = null,
+)
+
+@Serializable
+data class TasteComparisonDto(
+    val period: String = "30d",
+    val score: Int = 0,
+    val label: String = "",
+    val actorA: TasteActorSummaryDto? = null,
+    val actorB: TasteActorSummaryDto? = null,
+    val sharedArtists: List<SharedArtistDto> = emptyList(),
+    val sharedAlbums: List<SharedAlbumDto> = emptyList(),
+    val recommendationsForA: List<TasteRecommendationDto> = emptyList(),
+)
+
+@Serializable
+data class NeighborEntryDto(
+    val handle: String,
+    val username: String? = null,
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    val score: Int = 0,
+    val label: String = "",
+    @SerialName("shared_artists") val sharedArtists: List<String> = emptyList(),
+)
+
+@Serializable
+data class NeighborRecommendationDto(
+    val artist: String,
+    @SerialName("sample_album") val sampleAlbum: String? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("neighbor_count") val neighborCount: Int = 0,
+    @SerialName("neighbor_handles") val neighborHandles: List<String> = emptyList(),
+)
+
+@Serializable
+data class NeighborsResponse(
+    val actor: ChartActorHeaderDto? = null,
+    val period: String = "30d",
+    val neighbors: List<NeighborEntryDto> = emptyList(),
+    val recommendations: List<NeighborRecommendationDto> = emptyList(),
 )

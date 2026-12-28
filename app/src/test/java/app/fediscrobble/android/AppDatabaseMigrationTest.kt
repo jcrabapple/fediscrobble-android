@@ -50,9 +50,9 @@ class AppDatabaseMigrationTest {
         sqlite.version = 1
         sqlite.close()
 
-        // Open via Room at version 4 with MIGRATION_1_2, MIGRATION_2_3, and MIGRATION_3_4
+        // Open via Room at version 5 with full migration chain
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
 

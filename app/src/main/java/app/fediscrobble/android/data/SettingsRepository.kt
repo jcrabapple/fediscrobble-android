@@ -48,11 +48,34 @@ data class AppSettings(
     val blocklistDefaultAction: String = "skip_scrobble",
     val localLogEnabled: Boolean = false,
     val syncEditRulesToServer: Boolean = false,
+    // Wave 2 preferences
+    val themeMode: String = THEME_NOCTURNAL,
+    val dynamicColorEnabled: Boolean = false,
+    val surfaceBlurEnabled: Boolean = false,
+    val digestWeeklyEnabled: Boolean = false,
+    val digestMonthlyEnabled: Boolean = false,
+    val digestYearlyEnabled: Boolean = false,
+    val digestLastWeeklyRef: String = "",
+    val digestLastMonthlyRef: String = "",
+    val digestLastYearlyRef: String = "",
+    val automationIntentsEnabled: Boolean = false,
+    val automationRequireSecret: Boolean = false,
+    val proxyType: String = PROXY_NONE,
+    val proxyHost: String = "",
+    val proxyPort: Int = 0,
+    val recentSearches: List<String> = emptyList(),
 ) {
     val isConnected: Boolean get() = username.isNotBlank() && serverOrigin.isNotBlank()
 
     companion object {
         const val DEFAULT_ORIGIN = "https://fediscrobble.app"
+        const val THEME_NOCTURNAL = "nocturnal"
+        const val THEME_DARK = "dark"
+        const val THEME_LIGHT = "light"
+        const val THEME_SYSTEM = "system"
+        const val PROXY_NONE = "none"
+        const val PROXY_HTTP = "http"
+        const val PROXY_SOCKS = "socks"
     }
 }
 
@@ -89,6 +112,23 @@ class SettingsRepository(private val context: Context) {
         val BLOCKLIST_DEFAULT_ACTION = stringPreferencesKey("blocklist_default_action")
         val LOCAL_LOG_ENABLED = booleanPreferencesKey("local_log_enabled")
         val SYNC_EDIT_RULES_TO_SERVER = booleanPreferencesKey("sync_edit_rules_to_server")
+
+        // Wave 2
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val DYNAMIC_COLOR_ENABLED = booleanPreferencesKey("dynamic_color_enabled")
+        val SURFACE_BLUR_ENABLED = booleanPreferencesKey("surface_blur_enabled")
+        val DIGEST_WEEKLY_ENABLED = booleanPreferencesKey("digest_weekly_enabled")
+        val DIGEST_MONTHLY_ENABLED = booleanPreferencesKey("digest_monthly_enabled")
+        val DIGEST_YEARLY_ENABLED = booleanPreferencesKey("digest_yearly_enabled")
+        val DIGEST_LAST_WEEKLY_REF = stringPreferencesKey("digest_last_weekly_ref")
+        val DIGEST_LAST_MONTHLY_REF = stringPreferencesKey("digest_last_monthly_ref")
+        val DIGEST_LAST_YEARLY_REF = stringPreferencesKey("digest_last_yearly_ref")
+        val AUTOMATION_INTENTS_ENABLED = booleanPreferencesKey("automation_intents_enabled")
+        val AUTOMATION_REQUIRE_SECRET = booleanPreferencesKey("automation_require_secret")
+        val PROXY_TYPE = stringPreferencesKey("proxy_type")
+        val PROXY_HOST = stringPreferencesKey("proxy_host")
+        val PROXY_PORT = intPreferencesKey("proxy_port")
+        val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -122,6 +162,21 @@ class SettingsRepository(private val context: Context) {
             blocklistDefaultAction = normalizeBlockAction(prefs[Keys.BLOCKLIST_DEFAULT_ACTION]),
             localLogEnabled = prefs[Keys.LOCAL_LOG_ENABLED] ?: false,
             syncEditRulesToServer = prefs[Keys.SYNC_EDIT_RULES_TO_SERVER] ?: false,
+            themeMode = normalizeThemeMode(prefs[Keys.THEME_MODE]),
+            dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR_ENABLED] ?: false,
+            surfaceBlurEnabled = prefs[Keys.SURFACE_BLUR_ENABLED] ?: false,
+            digestWeeklyEnabled = prefs[Keys.DIGEST_WEEKLY_ENABLED] ?: false,
+            digestMonthlyEnabled = prefs[Keys.DIGEST_MONTHLY_ENABLED] ?: false,
+            digestYearlyEnabled = prefs[Keys.DIGEST_YEARLY_ENABLED] ?: false,
+            digestLastWeeklyRef = prefs[Keys.DIGEST_LAST_WEEKLY_REF].orEmpty(),
+            digestLastMonthlyRef = prefs[Keys.DIGEST_LAST_MONTHLY_REF].orEmpty(),
+            digestLastYearlyRef = prefs[Keys.DIGEST_LAST_YEARLY_REF].orEmpty(),
+            automationIntentsEnabled = prefs[Keys.AUTOMATION_INTENTS_ENABLED] ?: false,
+            automationRequireSecret = prefs[Keys.AUTOMATION_REQUIRE_SECRET] ?: false,
+            proxyType = normalizeProxyType(prefs[Keys.PROXY_TYPE]),
+            proxyHost = prefs[Keys.PROXY_HOST].orEmpty(),
+            proxyPort = (prefs[Keys.PROXY_PORT] ?: 0).coerceIn(0, 65535),
+            recentSearches = decodeRecentSearches(prefs[Keys.RECENT_SEARCHES]),
         )
     }
 
@@ -290,6 +345,89 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setThemeMode(mode: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = normalizeThemeMode(mode)
+        }
+    }
+
+    suspend fun setDynamicColorEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DYNAMIC_COLOR_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setSurfaceBlurEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SURFACE_BLUR_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setDigestWeeklyEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DIGEST_WEEKLY_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setDigestMonthlyEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DIGEST_MONTHLY_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setDigestYearlyEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DIGEST_YEARLY_ENABLED] = enabled
+        }
+    }
+
+    suspend fun markDigestSent(period: String, ref: String) {
+        context.settingsDataStore.edit { prefs ->
+            when (period) {
+                "week" -> prefs[Keys.DIGEST_LAST_WEEKLY_REF] = ref
+                "month" -> prefs[Keys.DIGEST_LAST_MONTHLY_REF] = ref
+                "year" -> prefs[Keys.DIGEST_LAST_YEARLY_REF] = ref
+            }
+        }
+    }
+
+    suspend fun setAutomationIntentsEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTOMATION_INTENTS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setAutomationRequireSecret(require: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTOMATION_REQUIRE_SECRET] = require
+        }
+    }
+
+    suspend fun setProxyConfig(type: String, host: String, port: Int) {
+        context.settingsDataStore.edit { prefs ->
+            val normType = normalizeProxyType(type)
+            prefs[Keys.PROXY_TYPE] = normType
+            prefs[Keys.PROXY_HOST] = if (normType == AppSettings.PROXY_NONE) "" else host.trim()
+            prefs[Keys.PROXY_PORT] = if (normType == AppSettings.PROXY_NONE) 0 else port.coerceIn(0, 65535)
+        }
+    }
+
+    suspend fun addRecentSearch(query: String) {
+        val clean = query.trim().take(100)
+        if (clean.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = decodeRecentSearches(prefs[Keys.RECENT_SEARCHES])
+            val next = (listOf(clean) + current.filterNot { it.equals(clean, ignoreCase = true) }).take(10)
+            prefs[Keys.RECENT_SEARCHES] = next.joinToString("\n")
+        }
+    }
+
+    suspend fun clearRecentSearches() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.RECENT_SEARCHES)
+        }
+    }
+
     suspend fun applyRestoredPreferences(restored: RestorableSettings) {
         context.settingsDataStore.edit { prefs ->
             if (!restored.serverOrigin.isNullOrBlank()) {
@@ -312,6 +450,18 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.BLOCKLIST_DEFAULT_ACTION] = normalizeBlockAction(restored.blocklistDefaultAction)
             prefs[Keys.LOCAL_LOG_ENABLED] = restored.localLogEnabled
             prefs[Keys.SYNC_EDIT_RULES_TO_SERVER] = restored.syncEditRulesToServer
+            prefs[Keys.THEME_MODE] = normalizeThemeMode(restored.themeMode)
+            prefs[Keys.DYNAMIC_COLOR_ENABLED] = restored.dynamicColorEnabled
+            prefs[Keys.SURFACE_BLUR_ENABLED] = restored.surfaceBlurEnabled
+            prefs[Keys.DIGEST_WEEKLY_ENABLED] = restored.digestWeeklyEnabled
+            prefs[Keys.DIGEST_MONTHLY_ENABLED] = restored.digestMonthlyEnabled
+            prefs[Keys.DIGEST_YEARLY_ENABLED] = restored.digestYearlyEnabled
+            prefs[Keys.AUTOMATION_INTENTS_ENABLED] = restored.automationIntentsEnabled
+            prefs[Keys.AUTOMATION_REQUIRE_SECRET] = restored.automationRequireSecret
+            val normProxy = normalizeProxyType(restored.proxyType)
+            prefs[Keys.PROXY_TYPE] = normProxy
+            prefs[Keys.PROXY_HOST] = if (normProxy == AppSettings.PROXY_NONE) "" else restored.proxyHost.trim()
+            prefs[Keys.PROXY_PORT] = if (normProxy == AppSettings.PROXY_NONE) 0 else restored.proxyPort.coerceIn(0, 65535)
         }
     }
 
@@ -361,6 +511,21 @@ class SettingsRepository(private val context: Context) {
             "skip_track", "mute_playback", "skip_scrobble" -> raw
             else -> "skip_scrobble"
         }
+
+        fun normalizeThemeMode(raw: String?): String = when (raw) {
+            AppSettings.THEME_DARK, AppSettings.THEME_LIGHT, AppSettings.THEME_SYSTEM, AppSettings.THEME_NOCTURNAL -> raw
+            else -> AppSettings.THEME_NOCTURNAL
+        }
+
+        fun normalizeProxyType(raw: String?): String = when (raw) {
+            AppSettings.PROXY_HTTP, AppSettings.PROXY_SOCKS, AppSettings.PROXY_NONE -> raw
+            else -> AppSettings.PROXY_NONE
+        }
+
+        private fun decodeRecentSearches(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.take(10)
+        }
     }
 }
 
@@ -381,4 +546,15 @@ data class RestorableSettings(
     val blocklistDefaultAction: String = "skip_scrobble",
     val localLogEnabled: Boolean = false,
     val syncEditRulesToServer: Boolean = false,
+    val themeMode: String = AppSettings.THEME_NOCTURNAL,
+    val dynamicColorEnabled: Boolean = false,
+    val surfaceBlurEnabled: Boolean = false,
+    val digestWeeklyEnabled: Boolean = false,
+    val digestMonthlyEnabled: Boolean = false,
+    val digestYearlyEnabled: Boolean = false,
+    val automationIntentsEnabled: Boolean = false,
+    val automationRequireSecret: Boolean = false,
+    val proxyType: String = AppSettings.PROXY_NONE,
+    val proxyHost: String = "",
+    val proxyPort: Int = 0,
 )

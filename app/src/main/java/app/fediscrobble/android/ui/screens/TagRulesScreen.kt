@@ -425,13 +425,13 @@ fun TagRulesScreen(
                     item("live_preview_card") {
                         LivePreviewCard(
                             sampleTrack = sampleTrack,
-                            onSampleTrackChange = { sampleTrack = it },
+                            onSampleTrackChange = { sampleTrack = it.take(TagRuleEngine.MAX_FIELD_LENGTH) },
                             sampleArtist = sampleArtist,
-                            onSampleArtistChange = { sampleArtist = it },
+                            onSampleArtistChange = { sampleArtist = it.take(TagRuleEngine.MAX_FIELD_LENGTH) },
                             sampleAlbum = sampleAlbum,
-                            onSampleAlbumChange = { sampleAlbum = it },
+                            onSampleAlbumChange = { sampleAlbum = it.take(TagRuleEngine.MAX_FIELD_LENGTH) },
                             sampleAlbumArtist = sampleAlbumArtist,
-                            onSampleAlbumArtistChange = { sampleAlbumArtist = it },
+                            onSampleAlbumArtistChange = { sampleAlbumArtist = it.take(TagRuleEngine.MAX_FIELD_LENGTH) },
                             showAllFields = showMultiFieldSample,
                             onToggleShowAllFields = { showMultiFieldSample = !showMultiFieldSample },
                             previewResult = livePreview,

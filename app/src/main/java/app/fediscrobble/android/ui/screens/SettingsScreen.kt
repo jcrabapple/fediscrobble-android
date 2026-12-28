@@ -63,13 +63,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
 import app.fediscrobble.android.BuildConfig
 import app.fediscrobble.android.data.AppSettings
+import app.fediscrobble.android.scrobble.AutomationCommandProcessor
 import app.fediscrobble.android.scrobble.RecognitionCatalog
 import app.fediscrobble.android.ui.theme.FediColors
 import coil.compose.AsyncImage
@@ -109,17 +118,45 @@ fun SettingsScreen(
     onToggleSyncPlayerRating: (Boolean) -> Unit = {},
     onToggleSyncPlayerUnlove: (Boolean) -> Unit = {},
     onToggleSyncEditRulesToServer: (Boolean) -> Unit = {},
+    // Wave 2 callbacks
+    onSelectThemeMode: (String) -> Unit = {},
+    onToggleDynamicColor: (Boolean) -> Unit = {},
+    onToggleSurfaceBlur: (Boolean) -> Unit = {},
+    onToggleDigestWeekly: (Boolean) -> Unit = {},
+    onToggleDigestMonthly: (Boolean) -> Unit = {},
+    onToggleDigestYearly: (Boolean) -> Unit = {},
+    onToggleAutomationEnabled: (Boolean) -> Unit = {},
+    onToggleAutomationRequireSecret: (Boolean) -> Unit = {},
+    automationSecretPreview: String? = null,
+    onRotateAutomationSecret: () -> Unit = {},
+    onClearAutomationSecret: () -> Unit = {},
+    proxyUsernamePreview: String = "",
+    proxyHasPassword: Boolean = false,
+    proxyTestStatus: String? = null,
+    onSaveProxySettings: (type: String, host: String, port: Int, username: String, password: String) -> Unit = { _, _, _, _, _ -> },
+    onClearProxyCredentials: () -> Unit = {},
+    onTestProxyConnection: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
     var showSignOutDialog by remember { mutableStateOf(false) }
     var showClearFailedDialog by remember { mutableStateOf(false) }
+    var showAutomationHelpDialog by remember { mutableStateOf(false) }
     var sliderVal by remember(settings.thresholdPercent) {
         mutableFloatStateOf(settings.thresholdPercent.toFloat())
     }
     var recognitionCooldownVal by remember(settings.recognitionCooldownMinutes) {
         mutableFloatStateOf(settings.recognitionCooldownMinutes.toFloat())
     }
+    var proxyTypeInput by remember(settings.proxyType) { mutableStateOf(settings.proxyType) }
+    var proxyHostInput by remember(settings.proxyHost) { mutableStateOf(settings.proxyHost) }
+    var proxyPortInput by remember(settings.proxyPort) {
+        mutableStateOf(if (settings.proxyPort > 0) settings.proxyPort.toString() else "")
+    }
+    var proxyUserInput by remember(proxyUsernamePreview) { mutableStateOf(proxyUsernamePreview) }
+    var proxyPassInput by remember { mutableStateOf("") }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -349,7 +386,7 @@ fun SettingsScreen(
                                 colors = SliderDefaults.colors(
                                     thumbColor = FediColors.Accent,
                                     activeTrackColor = FediColors.Accent,
-                                    inactiveTrackColor = Color(0xFF1A2231),
+                                    inactiveTrackColor = FediColors.SurfaceRaised,
                                 ),
                             )
                         }
@@ -622,6 +659,26 @@ fun SettingsScreen(
                                 onCheckedChange = { onToggleNotificationShowBlock(!settings.notificationShowBlockAction) },
                             )
                         }
+                        HorizontalDivider(color = FediColors.Line)
+                        Text("Listening digests", style = MaterialTheme.typography.titleMedium)
+                        SettingsSwitchRow(
+                            title = "Weekly top-scrobbles digest",
+                            subtitle = "Posted Monday mornings with last week's highlights",
+                            checked = settings.digestWeeklyEnabled,
+                            onCheckedChange = { onToggleDigestWeekly(!settings.digestWeeklyEnabled) },
+                        )
+                        SettingsSwitchRow(
+                            title = "Monthly digest",
+                            subtitle = "Posted on the 1st of each month",
+                            checked = settings.digestMonthlyEnabled,
+                            onCheckedChange = { onToggleDigestMonthly(!settings.digestMonthlyEnabled) },
+                        )
+                        SettingsSwitchRow(
+                            title = "Yearly digest",
+                            subtitle = "Posted on January 1st",
+                            checked = settings.digestYearlyEnabled,
+                            onCheckedChange = { onToggleDigestYearly(!settings.digestYearlyEnabled) },
+                        )
                     }
                 }
 
@@ -657,18 +714,236 @@ fun SettingsScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        Text("Theme", style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                AppSettings.THEME_NOCTURNAL to "Nocturnal",
+                                AppSettings.THEME_DARK to "OLED",
+                                AppSettings.THEME_LIGHT to "Light",
+                                AppSettings.THEME_SYSTEM to "System",
+                            ).forEach { (mode, label) ->
+                                FilterChip(
+                                    selected = settings.themeMode == mode,
+                                    onClick = { onSelectThemeMode(mode) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            SettingsSwitchRow(
+                                title = "Material You dynamic color",
+                                subtitle = "Adapt surfaces and accent roles from your Android wallpaper",
+                                checked = settings.dynamicColorEnabled,
+                                onCheckedChange = { onToggleDynamicColor(!settings.dynamicColorEnabled) },
+                            )
+                            SettingsSwitchRow(
+                                title = "Ambient backdrop blur",
+                                subtitle = "Subtle blur on background glow (disabled automatically under reduced motion)",
+                                checked = settings.surfaceBlurEnabled,
+                                onCheckedChange = { onToggleSurfaceBlur(!settings.surfaceBlurEnabled) },
+                            )
+                        }
+                        HorizontalDivider(color = FediColors.Line)
                         Text(
                             text = "FediScrobble Android v${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = "Nocturnal theme · ListenBrainz /1/ & FediScrobble mobile API · Zero telemetry",
+                            text = "ListenBrainz /1/ & FediScrobble mobile API · Zero telemetry",
                             style = MaterialTheme.typography.bodySmall,
                             color = FediColors.Muted,
                         )
+                    }
+                }
+
+                // Automation (Tasker / MacroDroid)
+                SectionLabel("Automation (Tasker / MacroDroid)")
+                Surface(
+                    shape = FediColors.PanelShape,
+                    color = FediColors.Surface,
+                    border = FediColors.PanelBorder,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SettingsSwitchRow(
+                            title = "Allow broadcast intents",
+                            subtitle = "Accept external PAUSE, RESUME, PRIVATE_ON/OFF, LOVE_CURRENT, SKIP_CURRENT, EDIT_CURRENT, and SYNC_NOW broadcasts",
+                            checked = settings.automationIntentsEnabled,
+                            onCheckedChange = { onToggleAutomationEnabled(!settings.automationIntentsEnabled) },
+                        )
+                        if (settings.automationIntentsEnabled) {
+                            HorizontalDivider(color = FediColors.Line)
+                            SettingsSwitchRow(
+                                title = "Require shared secret (extra_secret)",
+                                subtitle = "Recommended: reject broadcasts missing a matching secret string",
+                                checked = settings.automationRequireSecret,
+                                onCheckedChange = { onToggleAutomationRequireSecret(!settings.automationRequireSecret) },
+                            )
+                            if (settings.automationRequireSecret) {
+                                Text(
+                                    text = if (!automationSecretPreview.isNullOrBlank()) {
+                                        "Secret active (${automationSecretPreview.take(6)}••••)"
+                                    } else {
+                                        "No secret generated yet — tap Rotate to generate one."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Muted,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (!automationSecretPreview.isNullOrBlank()) {
+                                                clipboard.setText(AnnotatedString(automationSecretPreview))
+                                            }
+                                        },
+                                        enabled = !automationSecretPreview.isNullOrBlank(),
+                                        border = BorderStroke(1.dp, FediColors.ControlBorder),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    ) { Text("Copy") }
+                                    OutlinedButton(
+                                        onClick = onRotateAutomationSecret,
+                                        border = BorderStroke(1.dp, FediColors.ControlBorder),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    ) { Text("Rotate") }
+                                    OutlinedButton(
+                                        onClick = onClearAutomationSecret,
+                                        enabled = !automationSecretPreview.isNullOrBlank(),
+                                        border = BorderStroke(1.dp, FediColors.Danger.copy(alpha = 0.6f)),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    ) { Text("Revoke", color = FediColors.Danger) }
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showAutomationHelpDialog = true },
+                                border = BorderStroke(1.dp, FediColors.ControlBorder),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            ) {
+                                Text("View broadcast intent actions")
+                            }
+                        }
+                    }
+                }
+
+                // Network Proxy
+                SectionLabel("Network proxy")
+                Surface(
+                    shape = FediColors.PanelShape,
+                    color = FediColors.Surface,
+                    border = FediColors.PanelBorder,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                AppSettings.PROXY_NONE to "Direct (None)",
+                                AppSettings.PROXY_HTTP to "HTTP",
+                                AppSettings.PROXY_SOCKS to "SOCKS5",
+                            ).forEach { (type, label) ->
+                                FilterChip(
+                                    selected = proxyTypeInput == type,
+                                    onClick = {
+                                        proxyTypeInput = type
+                                        if (type == AppSettings.PROXY_NONE) {
+                                            onSaveProxySettings(AppSettings.PROXY_NONE, "", 0, "", "")
+                                        }
+                                    },
+                                    label = { Text(label) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+                        if (proxyTypeInput != AppSettings.PROXY_NONE) {
+                            OutlinedTextField(
+                                value = proxyHostInput,
+                                onValueChange = { proxyHostInput = it },
+                                label = { Text("Proxy host (e.g. 127.0.0.1)") },
+                                singleLine = true,
+                                colors = fediTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = proxyPortInput,
+                                onValueChange = { proxyPortInput = it.filter { ch -> ch.isDigit() }.take(5) },
+                                label = { Text("Port (1–65535)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                colors = fediTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (proxyTypeInput == AppSettings.PROXY_HTTP) {
+                                OutlinedTextField(
+                                    value = proxyUserInput,
+                                    onValueChange = { proxyUserInput = it },
+                                    label = { Text("Username (optional)") },
+                                    singleLine = true,
+                                    colors = fediTextFieldColors(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = proxyPassInput,
+                                    onValueChange = { proxyPassInput = it },
+                                    label = { Text(if (proxyHasPassword) "Password (saved — enter to replace)" else "Password (optional)") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    colors = fediTextFieldColors(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = {
+                                        onSaveProxySettings(
+                                            proxyTypeInput,
+                                            proxyHostInput,
+                                            proxyPortInput.toIntOrNull() ?: 0,
+                                            proxyUserInput,
+                                            proxyPassInput,
+                                        )
+                                        proxyPassInput = ""
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = FediColors.Accent, contentColor = FediColors.AccentInk),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) { Text("Save proxy") }
+                                OutlinedButton(
+                                    onClick = onTestProxyConnection,
+                                    border = BorderStroke(1.dp, FediColors.ControlBorder),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) { Text("Test") }
+                            }
+                            if (proxyUserInput.isNotBlank() || proxyHasPassword) {
+                                OutlinedButton(
+                                    onClick = {
+                                        proxyUserInput = ""
+                                        proxyPassInput = ""
+                                        onClearProxyCredentials()
+                                    },
+                                    border = BorderStroke(1.dp, FediColors.Danger.copy(alpha = 0.6f)),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) {
+                                    Text("Clear proxy credentials", color = FediColors.Danger)
+                                }
+                            }
+                            if (!proxyTestStatus.isNullOrBlank()) {
+                                Text(proxyTestStatus, style = MaterialTheme.typography.bodySmall, color = FediColors.Accent)
+                            }
+                        }
                     }
                 }
 
@@ -731,6 +1006,44 @@ fun SettingsScreen(
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showAutomationHelpDialog) {
+        AlertDialog(
+            onDismissRequest = { showAutomationHelpDialog = false },
+            containerColor = FediColors.Surface,
+            title = { Text("Automation broadcast intents") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Target package: ${context.packageName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FediColors.Accent,
+                    )
+                    Text(
+                        text = "Actions:\n" + AutomationCommandProcessor.ALL_ACTIONS.joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FediColors.Ink,
+                    )
+                    Text(
+                        text = "Extras: extra_secret (when required), extra_artist, extra_track, extra_album (for EDIT_CURRENT).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FediColors.Muted,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showAutomationHelpDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Close")
                 }
             },
         )

@@ -172,3 +172,28 @@ data class LocalScrobbleLogEntity(
     val originUrl: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
 )
+
+@Entity(tableName = "widget_configs")
+data class WidgetConfigEntity(
+    @PrimaryKey val appWidgetId: Int,
+    val mode: String = MODE_NOW_PLAYING_RECENT,
+    val period: String = "7d",
+    val showAlbumArt: Boolean = true,
+    val showPlayCounts: Boolean = true,
+    val bgOpacityPercent: Int = 92,
+    val themeOverride: String = THEME_FOLLOW_APP,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        const val MODE_NOW_PLAYING_RECENT = "now_playing_recent"
+        const val MODE_TOP_ARTISTS = "top_artists"
+        const val MODE_TOP_ALBUMS = "top_albums"
+        const val MODE_TOP_TRACKS = "top_tracks"
+
+        const val THEME_FOLLOW_APP = "follow_app"
+        const val THEME_NOCTURNAL = "nocturnal"
+        const val THEME_DARK = "dark"
+        const val THEME_LIGHT = "light"
+        const val THEME_DYNAMIC = "dynamic"
+    }
+}

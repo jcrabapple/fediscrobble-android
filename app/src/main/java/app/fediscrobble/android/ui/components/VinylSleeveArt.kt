@@ -72,7 +72,7 @@ fun VinylSleeveArt(
             .size(size)
             .clip(shape)
             .background(Color(0xFF10151F))
-            .border(1.dp, Color.White.copy(alpha = 0.09f), shape)
+            .border(1.dp, app.fediscrobble.android.ui.theme.FediColors.Line, shape)
     ) {
         if (showCover) {
             AsyncImage(

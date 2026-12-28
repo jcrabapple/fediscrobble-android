@@ -16,8 +16,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RegexTagRuleEntity::class,
         BlocklistEntryEntity::class,
         LocalScrobbleLogEntity::class,
+        WidgetConfigEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,6 +29,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun regexTagRuleDao(): RegexTagRuleDao
     abstract fun blocklistDao(): BlocklistDao
     abstract fun localScrobbleLogDao(): LocalScrobbleLogDao
+    abstract fun widgetConfigDao(): WidgetConfigDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -186,12 +188,32 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `widget_configs` (
+                        `appWidgetId` INTEGER NOT NULL,
+                        `mode` TEXT NOT NULL,
+                        `period` TEXT NOT NULL,
+                        `showAlbumArt` INTEGER NOT NULL,
+                        `showPlayCounts` INTEGER NOT NULL,
+                        `bgOpacityPercent` INTEGER NOT NULL,
+                        `themeOverride` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`appWidgetId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
             "fediscrobble.db"
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .build()
     }
 }

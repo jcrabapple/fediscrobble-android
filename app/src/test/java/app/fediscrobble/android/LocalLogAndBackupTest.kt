@@ -109,6 +109,14 @@ class LocalLogAndBackupTest {
             syncPlayerUnlove = true,
             blocklistDefaultAction = BlocklistEngine.ACTION_MUTE_PLAYBACK,
             localLogEnabled = true,
+            themeMode = AppSettings.THEME_LIGHT,
+            dynamicColorEnabled = true,
+            digestWeeklyEnabled = true,
+            automationIntentsEnabled = true,
+            automationRequireSecret = true,
+            proxyType = AppSettings.PROXY_HTTP,
+            proxyHost = "127.0.0.1",
+            proxyPort = 8118,
             pendingPkceVerifier = secretVerifier,
             pendingPkceState = secretState,
         )
@@ -162,10 +170,20 @@ class LocalLogAndBackupTest {
         assertFalse(exported.contains(secretState))
         assertFalse(exported.contains("encrypted_token"))
         assertFalse(exported.contains("pending_pkce"))
+        assertFalse(exported.contains("proxy_password"))
+        assertFalse(exported.contains("automation_secret"))
 
         // Round-trip
         val imported = AppBackupCodec.importFromJson(exported)
         assertEquals(0, imported.skippedInvalidCount)
+        assertEquals(AppSettings.THEME_LIGHT, imported.settings.themeMode)
+        assertTrue(imported.settings.dynamicColorEnabled)
+        assertTrue(imported.settings.digestWeeklyEnabled)
+        assertTrue(imported.settings.automationIntentsEnabled)
+        assertTrue(imported.settings.automationRequireSecret)
+        assertEquals(AppSettings.PROXY_HTTP, imported.settings.proxyType)
+        assertEquals("127.0.0.1", imported.settings.proxyHost)
+        assertEquals(8118, imported.settings.proxyPort)
         assertEquals("https://scrobble.example.org", imported.settings.serverOrigin)
         assertEquals("unlisted", imported.settings.defaultVisibility)
         assertEquals(65, imported.settings.thresholdPercent)

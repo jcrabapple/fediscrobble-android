@@ -15,17 +15,23 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -38,6 +44,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -67,6 +76,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.fediscrobble.android.scrobble.DigestSchedulePlanner
 import app.fediscrobble.android.scrobble.OngoingNotificationManager
 import app.fediscrobble.android.ui.MainViewModel
 import app.fediscrobble.android.ui.NotificationBlockRequest
@@ -74,21 +84,33 @@ import app.fediscrobble.android.ui.NotificationEditRequest
 import app.fediscrobble.android.ui.components.PendingQueueSheet
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.screens.BlocklistScreen
+import app.fediscrobble.android.ui.screens.ChartsScreen
+import app.fediscrobble.android.ui.screens.CollageScreen
+import app.fediscrobble.android.ui.screens.EntityInfoSheet
+import app.fediscrobble.android.ui.screens.EntityLookupTarget
+import app.fediscrobble.android.ui.screens.FriendsScreen
+import app.fediscrobble.android.ui.screens.HistoryScreen
 import app.fediscrobble.android.ui.screens.LocalLogBackupScreen
 import app.fediscrobble.android.ui.screens.OnboardingScreen
 import app.fediscrobble.android.ui.screens.PlayersScreen
+import app.fediscrobble.android.ui.screens.SearchScreen
 import app.fediscrobble.android.ui.screens.SettingsScreen
 import app.fediscrobble.android.ui.screens.TagRulesScreen
 import app.fediscrobble.android.ui.screens.TurntableScreen
 import app.fediscrobble.android.ui.theme.AmbientVinylBackdrop
 import app.fediscrobble.android.ui.theme.FediColors
 import app.fediscrobble.android.ui.theme.FediScrobbleTheme
+import app.fediscrobble.android.ui.theme.LocalFediColors
+import app.fediscrobble.android.ui.theme.resolveEffectiveIsLight
+import app.fediscrobble.android.ui.widget.WidgetRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class MainTab {
     TURNTABLE,
+    CHARTS,
+    FRIENDS,
     PLAYERS,
 }
 
@@ -97,16 +119,32 @@ class MainActivity : ComponentActivity() {
         MainViewModel.Factory((application as FediScrobbleApplication).container)
     }
 
+    private var requestedTabFromIntent by mutableStateOf<MainTab?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val darkBar = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-        enableEdgeToEdge(statusBarStyle = darkBar, navigationBarStyle = darkBar)
-
         handleIncomingIntent(intent)
 
         setContent {
-            FediScrobbleTheme {
-                AmbientVinylBackdrop {
+            val settings by viewModel.settings.collectAsState()
+            val systemDark = isSystemInDarkTheme()
+            val isLight = resolveEffectiveIsLight(settings.themeMode, systemDark)
+
+            LaunchedEffect(isLight) {
+                val barStyle = if (isLight) {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
+
+            FediScrobbleTheme(
+                themeMode = settings.themeMode,
+                dynamicColorEnabled = settings.dynamicColorEnabled,
+            ) {
+                val palette = LocalFediColors.current
+                AmbientVinylBackdrop(surfaceBlurEnabled = settings.surfaceBlurEnabled) {
                     val lifecycleOwner = LocalLifecycleOwner.current
                     DisposableEffect(lifecycleOwner) {
                         val observer = LifecycleEventObserver { _, event ->
@@ -120,13 +158,15 @@ class MainActivity : ComponentActivity() {
 
                     LaunchedEffect(Unit) {
                         viewModel.launchBrowserEvents.collect { url ->
-                            openInCustomTab(url)
+                            openInCustomTab(url, palette.bg.toArgb())
                         }
                     }
 
                     FediScrobbleRoot(
                         viewModel = viewModel,
-                        onOpenUrl = ::openInCustomTab,
+                        requestedTabFromIntent = requestedTabFromIntent,
+                        onConsumeRequestedTab = { requestedTabFromIntent = null },
+                        onOpenUrl = { url -> openInCustomTab(url, palette.bg.toArgb()) },
                     )
                 }
             }
@@ -174,13 +214,28 @@ class MainActivity : ComponentActivity() {
                     packageName = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_PACKAGE).orEmpty(),
                 )
             )
+        } else if (intent.hasExtra(DigestSchedulePlanner.EXTRA_OPEN_CHARTS_REPORT)) {
+            val reportPeriod = intent.getStringExtra(DigestSchedulePlanner.EXTRA_OPEN_CHARTS_REPORT) ?: "week"
+            intent.removeExtra(DigestSchedulePlanner.EXTRA_OPEN_CHARTS_REPORT)
+            requestedTabFromIntent = MainTab.CHARTS
+            viewModel.setChartsSecondaryTab(1)
+            viewModel.loadReport(reportPeriod)
+        } else if (intent.hasExtra(WidgetRenderer.EXTRA_OPEN_TAB)) {
+            val tabName = intent.getStringExtra(WidgetRenderer.EXTRA_OPEN_TAB)
+            intent.removeExtra(WidgetRenderer.EXTRA_OPEN_TAB)
+            requestedTabFromIntent = when (tabName) {
+                "charts" -> MainTab.CHARTS
+                "friends" -> MainTab.FRIENDS
+                "players" -> MainTab.PLAYERS
+                else -> MainTab.TURNTABLE
+            }
         }
     }
 
-    private fun openInCustomTab(url: String) {
+    private fun openInCustomTab(url: String, barColorArgb: Int) {
         val colors = CustomTabColorSchemeParams.Builder()
-            .setToolbarColor(FediColors.Bg.toArgb())
-            .setNavigationBarColor(FediColors.Bg.toArgb())
+            .setToolbarColor(barColorArgb)
+            .setNavigationBarColor(barColorArgb)
             .build()
         val customTabs = CustomTabsIntent.Builder()
             .setDefaultColorSchemeParams(colors)
@@ -200,6 +255,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun FediScrobbleRoot(
     viewModel: MainViewModel,
+    requestedTabFromIntent: MainTab?,
+    onConsumeRequestedTab: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     val settings by viewModel.settings.collectAsState()
@@ -220,18 +277,47 @@ private fun FediScrobbleRoot(
     val pendingNotifEdit by viewModel.notificationEditRequest.collectAsState()
     val pendingNotifBlock by viewModel.notificationBlockRequest.collectAsState()
 
+    val entityInfoState by viewModel.entityInfoState.collectAsState()
+    val historyState by viewModel.historyState.collectAsState()
+    val searchState by viewModel.searchState.collectAsState()
+    val chartsState by viewModel.chartsState.collectAsState()
+    val friendsState by viewModel.friendsState.collectAsState()
+    val collageState by viewModel.collageState.collectAsState()
+    val automationSecretPreview by viewModel.automationSecretPreview.collectAsState()
+    val proxyUsernamePreview by viewModel.proxyUsernamePreview.collectAsState()
+    val proxyHasPassword by viewModel.proxyHasPassword.collectAsState()
+    val proxyTestStatus by viewModel.proxyTestStatus.collectAsState()
+
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.TURNTABLE) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var showHistory by rememberSaveable { mutableStateOf(false) }
+    var showCollage by rememberSaveable { mutableStateOf(false) }
     var showPendingQueueSheet by rememberSaveable { mutableStateOf(false) }
     var showTagRules by rememberSaveable { mutableStateOf(false) }
     var showBlocklist by rememberSaveable { mutableStateOf(false) }
     var showLocalLogBackup by rememberSaveable { mutableStateOf(false) }
     var pendingBackupImportJson by remember { mutableStateOf<String?>(null) }
+    var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    val postNotificationsGranted = remember(listenerGranted, settings.showOngoingNotification) {
+    LaunchedEffect(requestedTabFromIntent) {
+        if (requestedTabFromIntent != null) {
+            currentTab = requestedTabFromIntent
+            showSettings = false
+            showSearch = false
+            showHistory = false
+            showCollage = false
+            showTagRules = false
+            showBlocklist = false
+            showLocalLogBackup = false
+            onConsumeRequestedTab()
+        }
+    }
+
+    val postNotificationsGranted = remember(listenerGranted, settings.showOngoingNotification, settings.digestWeeklyEnabled, settings.digestMonthlyEnabled, settings.digestYearlyEnabled) {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(
                 context,
@@ -242,14 +328,27 @@ private fun FediScrobbleRoot(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        val deferred = pendingNotificationAction
+        pendingNotificationAction = null
         if (granted) {
-            viewModel.setShowOngoingNotification(true)
+            deferred?.invoke() ?: viewModel.setShowOngoingNotification(true)
         } else {
             viewModel.setShowOngoingNotification(false)
             viewModel.setBanner(
-                "Notification permission was denied. Enable notifications in Android settings to show the ongoing scrobble notification.",
+                "Notification permission was denied. Enable notifications in Android settings to receive scrobble or digest notifications.",
                 isError = true,
             )
+        }
+    }
+
+    fun withNotificationPermission(onGranted: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingNotificationAction = onGranted
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            onGranted()
         }
     }
 
@@ -372,6 +471,9 @@ private fun FediScrobbleRoot(
     LaunchedEffect(pendingNotifEdit, pendingNotifBlock) {
         if (pendingNotifEdit != null || pendingNotifBlock != null) {
             showSettings = false
+            showSearch = false
+            showHistory = false
+            showCollage = false
             showTagRules = false
             showBlocklist = false
             showLocalLogBackup = false
@@ -393,250 +495,426 @@ private fun FediScrobbleRoot(
         return
     }
 
-    if (showTagRules) {
-        TagRulesScreen(
-            simpleRules = simpleTagRules,
-            regexRules = regexTagRules,
-            players = players,
-            uiState = uiState,
-            onBack = { showTagRules = false },
-            onDismissBanner = viewModel::clearBanner,
-            onSaveSimpleRule = viewModel::saveSimpleTagRule,
-            onToggleSimpleRule = viewModel::toggleSimpleTagRule,
-            onDeleteSimpleRule = viewModel::deleteSimpleTagRule,
-            onSaveRegexRule = { existingId, name, pattern, replacement, track, artist, album, cs, pkg, enabled ->
-                viewModel.saveRegexTagRule(
-                    existingId = existingId,
-                    name = name,
-                    pattern = pattern,
-                    replacement = replacement,
-                    applyToTrack = track,
-                    applyToArtist = artist,
-                    applyToAlbum = album,
-                    caseSensitive = cs,
-                    packageFilter = pkg,
-                    enabled = enabled,
-                )
-            },
-            onSaveRegexRuleExtended = { existingId, name, pattern, replacement, track, artist, album, albumArtist, extractMode, extractSourceField, cs, pkg, enabled ->
-                viewModel.saveRegexTagRule(
-                    existingId = existingId,
-                    name = name,
-                    pattern = pattern,
-                    replacement = replacement,
-                    applyToTrack = track,
-                    applyToArtist = artist,
-                    applyToAlbum = album,
-                    caseSensitive = cs,
-                    packageFilter = pkg,
-                    enabled = enabled,
-                    applyToAlbumArtist = albumArtist,
-                    extractMode = extractMode,
-                    extractSourceField = extractSourceField,
-                )
-            },
-            onToggleRegexRule = viewModel::toggleRegexTagRule,
-            onDeleteRegexRule = viewModel::deleteRegexTagRule,
-            onMoveRegexRule = viewModel::moveRegexTagRule,
-            onExportJson = { exportRulesLauncher.launch("fediscrobble-tag-rules.json") },
-            onImportJson = { importRulesLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
-            onSyncWithServer = viewModel::syncEditRulesWithServer,
-        )
-        return
-    }
+    when {
+        showTagRules -> {
+            TagRulesScreen(
+                simpleRules = simpleTagRules,
+                regexRules = regexTagRules,
+                players = players,
+                uiState = uiState,
+                onBack = { showTagRules = false },
+                onDismissBanner = viewModel::clearBanner,
+                onSaveSimpleRule = viewModel::saveSimpleTagRule,
+                onToggleSimpleRule = viewModel::toggleSimpleTagRule,
+                onDeleteSimpleRule = viewModel::deleteSimpleTagRule,
+                onSaveRegexRule = { existingId, name, pattern, replacement, track, artist, album, cs, pkg, enabled ->
+                    viewModel.saveRegexTagRule(
+                        existingId = existingId,
+                        name = name,
+                        pattern = pattern,
+                        replacement = replacement,
+                        applyToTrack = track,
+                        applyToArtist = artist,
+                        applyToAlbum = album,
+                        caseSensitive = cs,
+                        packageFilter = pkg,
+                        enabled = enabled,
+                    )
+                },
+                onSaveRegexRuleExtended = { existingId, name, pattern, replacement, track, artist, album, albumArtist, extractMode, extractSourceField, cs, pkg, enabled ->
+                    viewModel.saveRegexTagRule(
+                        existingId = existingId,
+                        name = name,
+                        pattern = pattern,
+                        replacement = replacement,
+                        applyToTrack = track,
+                        applyToArtist = artist,
+                        applyToAlbum = album,
+                        caseSensitive = cs,
+                        packageFilter = pkg,
+                        enabled = enabled,
+                        applyToAlbumArtist = albumArtist,
+                        extractMode = extractMode,
+                        extractSourceField = extractSourceField,
+                    )
+                },
+                onToggleRegexRule = viewModel::toggleRegexTagRule,
+                onDeleteRegexRule = viewModel::deleteRegexTagRule,
+                onMoveRegexRule = viewModel::moveRegexTagRule,
+                onExportJson = { exportRulesLauncher.launch("fediscrobble-tag-rules.json") },
+                onImportJson = { importRulesLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                onSyncWithServer = viewModel::syncEditRulesWithServer,
+            )
+        }
 
-    if (showBlocklist) {
-        BlocklistScreen(
-            entries = blocklistEntries,
-            players = players,
-            defaultAction = settings.blocklistDefaultAction,
-            onBack = { showBlocklist = false },
-            onDefaultActionChanged = viewModel::setBlocklistDefaultAction,
-            onAddEntry = viewModel::addBlocklistEntry,
-            onToggleEntry = viewModel::toggleBlocklistEntry,
-            onChangeEntryAction = viewModel::updateBlocklistEntryAction,
-            onDeleteEntry = viewModel::deleteBlocklistEntry,
-        )
-        return
-    }
+        showBlocklist -> {
+            BlocklistScreen(
+                entries = blocklistEntries,
+                players = players,
+                defaultAction = settings.blocklistDefaultAction,
+                onBack = { showBlocklist = false },
+                onDefaultActionChanged = viewModel::setBlocklistDefaultAction,
+                onAddEntry = viewModel::addBlocklistEntry,
+                onToggleEntry = viewModel::toggleBlocklistEntry,
+                onChangeEntryAction = viewModel::updateBlocklistEntryAction,
+                onDeleteEntry = viewModel::deleteBlocklistEntry,
+            )
+        }
 
-    if (showLocalLogBackup) {
-        LocalLogBackupScreen(
-            localLogEnabled = settings.localLogEnabled,
-            localLogCount = localLogCount,
-            recentLogEntries = localLogEntries,
-            uiState = uiState,
-            onBack = { showLocalLogBackup = false },
-            onDismissBanner = viewModel::clearBanner,
-            onToggleLocalLog = viewModel::setLocalLogEnabled,
-            onExportCsv = { exportCsvLauncher.launch("fediscrobble-log.csv") },
-            onExportJsonl = { exportJsonlLauncher.launch("fediscrobble-log.jsonl") },
-            onClearLocalLog = viewModel::clearLocalLog,
-            onExportFullBackup = { exportBackupLauncher.launch("fediscrobble-backup.json") },
-            onImportFullBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
-        )
-    } else if (showSettings) {
-        SettingsScreen(
-            settings = settings,
-            pendingCount = pendingCount,
-            failedCount = failedCount,
-            simpleRuleCount = simpleTagRules.size,
-            regexRuleCount = regexTagRules.size,
-            listenerGranted = listenerGranted,
-            onBack = { showSettings = false },
-            onOpenUrl = onOpenUrl,
-            onOpenTagRules = { showTagRules = true },
-            onUpdateVisibility = viewModel::updateDefaultVisibility,
-            onTogglePaused = viewModel::togglePaused,
-            onThresholdChanged = viewModel::setThresholdPercent,
-            onCleanYouTubeChanged = viewModel::setCleanYouTubeTags,
-            onOpenPendingQueue = { showPendingQueueSheet = true },
-            onSyncNow = viewModel::syncNow,
-            onRetryFailed = viewModel::retryAllFailed,
-            onClearFailed = viewModel::clearFailedQueue,
-            onSignOut = {
-                showSettings = false
-                showPendingQueueSheet = false
-                showTagRules = false
-                showBlocklist = false
-                showLocalLogBackup = false
-                viewModel.signOut()
-            },
-            blocklistCount = blocklistEntries.size,
-            localLogCount = localLogCount,
-            postNotificationsGranted = postNotificationsGranted,
-            onOpenBlocklist = { showBlocklist = true },
-            onOpenLocalLogBackup = { showLocalLogBackup = true },
-            onToggleOngoingNotification = { enable ->
-                if (!enable) {
-                    viewModel.setShowOngoingNotification(false)
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.POST_NOTIFICATIONS,
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    viewModel.setShowOngoingNotification(true)
-                }
-            },
-            onToggleNotificationShowBlock = viewModel::setNotificationShowBlockAction,
-            onToggleRecognitionScrobbling = viewModel::setRecognitionScrobblingEnabled,
-            onToggleRecognitionPackage = viewModel::setRecognitionPackageEnabled,
-            onRecognitionCooldownChanged = viewModel::setRecognitionCooldownMinutes,
-            onToggleSyncPlayerRating = viewModel::setSyncPlayerRatingToLove,
-            onToggleSyncPlayerUnlove = viewModel::setSyncPlayerUnlove,
-            onToggleSyncEditRulesToServer = viewModel::setSyncEditRulesToServer,
-        )
-    } else {
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets.safeDrawing,
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        showLocalLogBackup -> {
+            LocalLogBackupScreen(
+                localLogEnabled = settings.localLogEnabled,
+                localLogCount = localLogCount,
+                recentLogEntries = localLogEntries,
+                uiState = uiState,
+                onBack = { showLocalLogBackup = false },
+                onDismissBanner = viewModel::clearBanner,
+                onToggleLocalLog = viewModel::setLocalLogEnabled,
+                onExportCsv = { exportCsvLauncher.launch("fediscrobble-log.csv") },
+                onExportJsonl = { exportJsonlLauncher.launch("fediscrobble-log.jsonl") },
+                onClearLocalLog = viewModel::clearLocalLog,
+                onExportFullBackup = { exportBackupLauncher.launch("fediscrobble-backup.json") },
+                onImportFullBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+            )
+        }
+
+        showCollage -> {
+            CollageScreen(
+                state = collageState,
+                onBack = { showCollage = false },
+                onGenerate = viewModel::generateCollage,
+                onShareError = { msg -> viewModel.setBanner(msg, isError = true) },
+            )
+        }
+
+        showHistory -> {
+            HistoryScreen(
+                state = historyState,
+                onBack = { showHistory = false },
+                onLoadInitial = viewModel::loadHistoryInitial,
+                onLoadMore = viewModel::loadMoreHistory,
+                onQueryChanged = viewModel::setHistoryFilterQuery,
+                onJumpToDateUtcMillis = viewModel::jumpHistoryToDateUtcMillis,
+                onJumpToMonth = viewModel::jumpHistoryToMonth,
+                onClearDateFilter = viewModel::loadHistoryInitial,
+                onOpenInfo = { item ->
+                    viewModel.openEntityInfo(
+                        EntityLookupTarget(
+                            entityType = "track",
+                            artist = item.artist,
+                            album = item.album,
+                            track = item.track,
+                            albumArtist = item.albumArtist,
+                        )
+                    )
+                },
+                onToggleLove = viewModel::toggleHistorySpinLove,
+                onEditSpin = viewModel::editHistorySpin,
+                onShareSpin = { item ->
+                    viewModel.shareRecentSpin(item.id, comment = "", postToMastodon = false)
+                },
+                onDeleteSpin = viewModel::deleteHistorySpin,
+            )
+        }
+
+        showSearch -> {
+            SearchScreen(
+                state = searchState,
+                recentSearches = settings.recentSearches,
+                onBack = { showSearch = false },
+                onQueryChange = viewModel::updateSearchQuery,
+                onScopeChange = viewModel::setSearchScope,
+                onSubmitSearch = viewModel::executeSearch,
+                onClearRecentSearches = viewModel::clearRecentSearches,
+                onPickRandom = viewModel::pickRandom,
+                onOpenEntity = viewModel::openEntityInfo,
+                onOpenTag = { tag ->
+                    showSearch = false
+                    currentTab = MainTab.CHARTS
+                    viewModel.setChartsSecondaryTab(2)
+                    viewModel.selectTagForDetail(tag)
+                },
+                onOpenUrl = onOpenUrl,
+            )
+        }
+
+        showSettings -> {
+            SettingsScreen(
+                settings = settings,
+                pendingCount = pendingCount,
+                failedCount = failedCount,
+                simpleRuleCount = simpleTagRules.size,
+                regexRuleCount = regexTagRules.size,
+                listenerGranted = listenerGranted,
+                onBack = { showSettings = false },
+                onOpenUrl = onOpenUrl,
+                onOpenTagRules = { showTagRules = true },
+                onUpdateVisibility = viewModel::updateDefaultVisibility,
+                onTogglePaused = viewModel::togglePaused,
+                onThresholdChanged = viewModel::setThresholdPercent,
+                onCleanYouTubeChanged = viewModel::setCleanYouTubeTags,
+                onOpenPendingQueue = { showPendingQueueSheet = true },
+                onSyncNow = viewModel::syncNow,
+                onRetryFailed = viewModel::retryAllFailed,
+                onClearFailed = viewModel::clearFailedQueue,
+                onSignOut = {
+                    showSettings = false
+                    showPendingQueueSheet = false
+                    showTagRules = false
+                    showBlocklist = false
+                    showLocalLogBackup = false
+                    showHistory = false
+                    showSearch = false
+                    showCollage = false
+                    viewModel.signOut()
+                },
+                blocklistCount = blocklistEntries.size,
+                localLogCount = localLogCount,
+                postNotificationsGranted = postNotificationsGranted,
+                onOpenBlocklist = { showBlocklist = true },
+                onOpenLocalLogBackup = { showLocalLogBackup = true },
+                onToggleOngoingNotification = { enable ->
+                    if (!enable) {
+                        viewModel.setShowOngoingNotification(false)
+                    } else {
+                        withNotificationPermission { viewModel.setShowOngoingNotification(true) }
+                    }
+                },
+                onToggleNotificationShowBlock = viewModel::setNotificationShowBlockAction,
+                onToggleRecognitionScrobbling = viewModel::setRecognitionScrobblingEnabled,
+                onToggleRecognitionPackage = viewModel::setRecognitionPackageEnabled,
+                onRecognitionCooldownChanged = viewModel::setRecognitionCooldownMinutes,
+                onToggleSyncPlayerRating = viewModel::setSyncPlayerRatingToLove,
+                onToggleSyncPlayerUnlove = viewModel::setSyncPlayerUnlove,
+                onToggleSyncEditRulesToServer = viewModel::setSyncEditRulesToServer,
+                onSelectThemeMode = viewModel::setThemeMode,
+                onToggleDynamicColor = viewModel::setDynamicColorEnabled,
+                onToggleSurfaceBlur = viewModel::setSurfaceBlurEnabled,
+                onToggleDigestWeekly = { enable ->
+                    if (!enable) viewModel.setDigestWeeklyEnabled(false)
+                    else withNotificationPermission { viewModel.setDigestWeeklyEnabled(true) }
+                },
+                onToggleDigestMonthly = { enable ->
+                    if (!enable) viewModel.setDigestMonthlyEnabled(false)
+                    else withNotificationPermission { viewModel.setDigestMonthlyEnabled(true) }
+                },
+                onToggleDigestYearly = { enable ->
+                    if (!enable) viewModel.setDigestYearlyEnabled(false)
+                    else withNotificationPermission { viewModel.setDigestYearlyEnabled(true) }
+                },
+                onToggleAutomationEnabled = viewModel::setAutomationIntentsEnabled,
+                onToggleAutomationRequireSecret = viewModel::setAutomationRequireSecret,
+                automationSecretPreview = automationSecretPreview,
+                onRotateAutomationSecret = viewModel::rotateAutomationSecret,
+                onClearAutomationSecret = viewModel::clearAutomationSecret,
+                proxyUsernamePreview = proxyUsernamePreview,
+                proxyHasPassword = proxyHasPassword,
+                proxyTestStatus = proxyTestStatus,
+                onSaveProxySettings = viewModel::saveProxySettings,
+                onClearProxyCredentials = viewModel::clearProxyCredentials,
+                onTestProxyConnection = viewModel::testProxyConnection,
+            )
+        }
+
+        else -> {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useRail = maxWidth >= 600.dp
+
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (useRail) {
+                        NavigationRail(
+                            containerColor = FediColors.Surface.copy(alpha = 0.96f),
                         ) {
-                            ProceduralVinylDisc(
-                                primaryLabel = FediColors.Accent,
-                                secondaryLabel = FediColors.Warm,
-                                modifier = Modifier.size(28.dp),
-                            )
-                            Text(
-                                text = buildAnnotatedString {
-                                    append("Fedi")
-                                    withStyle(SpanStyle(color = FediColors.Accent)) { append("Scrobble") }
+                            MainTab.entries.forEach { tab ->
+                                val (label, icon) = tabInfo(tab)
+                                NavigationRailItem(
+                                    selected = currentTab == tab,
+                                    onClick = { currentTab = tab },
+                                    icon = { Icon(icon, contentDescription = null) },
+                                    label = { Text(label) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = FediColors.Accent,
+                                        selectedTextColor = FediColors.Accent,
+                                        indicatorColor = FediColors.Accent.copy(alpha = 0.14f),
+                                        unselectedIconColor = FediColors.Muted,
+                                        unselectedTextColor = FediColors.Muted,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    Scaffold(
+                        containerColor = Color.Transparent,
+                        contentWindowInsets = WindowInsets.safeDrawing,
+                        topBar = {
+                            TopAppBar(
+                                title = {
+                                    when (currentTab) {
+                                        MainTab.TURNTABLE -> Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            ProceduralVinylDisc(
+                                                primaryLabel = FediColors.Accent,
+                                                secondaryLabel = FediColors.Warm,
+                                                modifier = Modifier.size(28.dp),
+                                            )
+                                            Text(
+                                                text = buildAnnotatedString {
+                                                    append("Fedi")
+                                                    withStyle(SpanStyle(color = FediColors.Accent)) { append("Scrobble") }
+                                                },
+                                                style = MaterialTheme.typography.titleLarge,
+                                            )
+                                        }
+                                        MainTab.CHARTS -> Text("Charts", style = MaterialTheme.typography.titleLarge)
+                                        MainTab.FRIENDS -> Text("Friends", style = MaterialTheme.typography.titleLarge)
+                                        MainTab.PLAYERS -> Text("Players", style = MaterialTheme.typography.titleLarge)
+                                    }
                                 },
-                                style = MaterialTheme.typography.titleLarge,
+                                actions = {
+                                    IconButton(
+                                        onClick = { showSearch = true },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = "Search",
+                                            tint = FediColors.Muted,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { showSettings = true },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Settings,
+                                            contentDescription = "Settings",
+                                            tint = FediColors.Muted,
+                                        )
+                                    }
+                                },
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = FediColors.Bg.copy(alpha = 0.92f),
+                                    titleContentColor = FediColors.Ink,
+                                ),
+                            )
+                        },
+                        bottomBar = {
+                            if (!useRail) {
+                                Column {
+                                    HorizontalDivider(color = FediColors.Line)
+                                    NavigationBar(
+                                        containerColor = FediColors.Surface.copy(alpha = 0.96f),
+                                        tonalElevation = 0.dp,
+                                    ) {
+                                        MainTab.entries.forEach { tab ->
+                                            val (label, icon) = tabInfo(tab)
+                                            NavigationBarItem(
+                                                selected = currentTab == tab,
+                                                onClick = { currentTab = tab },
+                                                icon = { Icon(icon, contentDescription = null) },
+                                                label = { Text(label, maxLines = 1) },
+                                                colors = fediNavItemColors(),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { innerPadding ->
+                        when (currentTab) {
+                            MainTab.TURNTABLE -> TurntableScreen(
+                                settings = settings,
+                                uiState = uiState,
+                                activeTrack = activeTrack,
+                                recentSpins = recentSpins,
+                                pendingCount = pendingCount,
+                                failedCount = failedCount,
+                                listenerGranted = listenerGranted,
+                                onRefresh = viewModel::refreshHome,
+                                onTogglePaused = viewModel::togglePaused,
+                                onTogglePrivateSession = viewModel::togglePrivateSession,
+                                onOpenPendingQueue = { showPendingQueueSheet = true },
+                                onToggleNowPlayingLove = viewModel::toggleNowPlayingLove,
+                                onSkipActive = viewModel::skipActiveTrack,
+                                onEditActive = viewModel::editActiveTrack,
+                                onEditRecentSpin = viewModel::editRecentSpin,
+                                onShareActive = viewModel::shareActiveSpin,
+                                onShareRecent = viewModel::shareRecentSpin,
+                                onToggleSpinLove = viewModel::toggleSpinLove,
+                                onDeleteSpin = viewModel::deleteSpin,
+                                onOpenSettingsForReauth = { showSettings = true },
+                                onDismissBanner = viewModel::clearBanner,
+                                onBlockTarget = { kind, artist, track, album, pkg, action ->
+                                    viewModel.addBlocklistEntry(kind, artist, track, album, pkg, action)
+                                },
+                                pendingNotificationEdit = pendingNotifEdit,
+                                onConsumeNotificationEdit = viewModel::clearNotificationEditRequest,
+                                pendingNotificationBlock = pendingNotifBlock,
+                                onConsumeNotificationBlock = viewModel::clearNotificationBlockRequest,
+                                onShowStaleTrackNotice = { msg -> viewModel.setBanner(msg) },
+                                onOpenHistory = { showHistory = true },
+                                onOpenEntityInfo = viewModel::openEntityInfo,
+                                modifier = Modifier.padding(innerPadding),
+                            )
+
+                            MainTab.CHARTS -> ChartsScreen(
+                                state = chartsState,
+                                onSelectSecondaryTab = viewModel::setChartsSecondaryTab,
+                                onSelectPeriod = viewModel::setChartsPeriod,
+                                onSelectCategory = viewModel::setChartsCategory,
+                                onLoadPage = viewModel::loadChartsPage,
+                                onSelectReportPeriod = viewModel::loadReport,
+                                onOpenCollage = { showCollage = true },
+                                onOpenEntity = viewModel::openEntityInfo,
+                                onSelectTag = viewModel::selectTagForDetail,
+                                onClearSelectedTag = viewModel::clearSelectedTag,
+                                onRefreshCurrent = viewModel::refreshActiveChartsTab,
+                                modifier = Modifier.padding(innerPadding),
+                            )
+
+                            MainTab.FRIENDS -> FriendsScreen(
+                                state = friendsState,
+                                serverOrigin = settings.serverOrigin,
+                                onRefresh = viewModel::loadFriends,
+                                onOpenFriend = viewModel::openFriendDetail,
+                                onCloseFriend = viewModel::closeFriendDetail,
+                                onCompareTaste = viewModel::compareTasteWith,
+                                onOpenEntity = viewModel::openEntityInfo,
+                                onOpenUrl = onOpenUrl,
+                                modifier = Modifier.padding(innerPadding),
+                            )
+
+                            MainTab.PLAYERS -> PlayersScreen(
+                                players = players,
+                                diagnostics = diagnostics,
+                                listenerGranted = listenerGranted,
+                                onTogglePlayer = viewModel::togglePlayerEnabled,
+                                modifier = Modifier.padding(innerPadding),
                             )
                         }
-                    },
-                    actions = {
-                        IconButton(onClick = { showSettings = true }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = "Settings",
-                                tint = FediColors.Muted,
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = FediColors.Bg.copy(alpha = 0.92f),
-                        titleContentColor = FediColors.Ink,
-                    ),
-                )
-            },
-            bottomBar = {
-                Column {
-                    HorizontalDivider(color = FediColors.Line)
-                    NavigationBar(
-                        containerColor = FediColors.Surface.copy(alpha = 0.96f),
-                        tonalElevation = 0.dp,
-                    ) {
-                        NavigationBarItem(
-                            selected = currentTab == MainTab.TURNTABLE,
-                            onClick = { currentTab = MainTab.TURNTABLE },
-                            icon = { Icon(Icons.Rounded.Album, contentDescription = null) },
-                            label = { Text("Turntable") },
-                            colors = fediNavItemColors(),
-                        )
-                        NavigationBarItem(
-                            selected = currentTab == MainTab.PLAYERS,
-                            onClick = { currentTab = MainTab.PLAYERS },
-                            icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
-                            label = { Text("Players") },
-                            colors = fediNavItemColors(),
-                        )
                     }
                 }
-            },
-        ) { innerPadding ->
-            when (currentTab) {
-                MainTab.TURNTABLE -> TurntableScreen(
-                    settings = settings,
-                    uiState = uiState,
-                    activeTrack = activeTrack,
-                    recentSpins = recentSpins,
-                    pendingCount = pendingCount,
-                    failedCount = failedCount,
-                    listenerGranted = listenerGranted,
-                    onRefresh = viewModel::refreshHome,
-                    onTogglePaused = viewModel::togglePaused,
-                    onTogglePrivateSession = viewModel::togglePrivateSession,
-                    onOpenPendingQueue = { showPendingQueueSheet = true },
-                    onToggleNowPlayingLove = viewModel::toggleNowPlayingLove,
-                    onSkipActive = viewModel::skipActiveTrack,
-                    onEditActive = viewModel::editActiveTrack,
-                    onEditRecentSpin = viewModel::editRecentSpin,
-                    onShareActive = viewModel::shareActiveSpin,
-                    onShareRecent = viewModel::shareRecentSpin,
-                    onToggleSpinLove = viewModel::toggleSpinLove,
-                    onDeleteSpin = viewModel::deleteSpin,
-                    onOpenSettingsForReauth = { showSettings = true },
-                    onDismissBanner = viewModel::clearBanner,
-                    onBlockTarget = { kind, artist, track, album, pkg, action ->
-                        viewModel.addBlocklistEntry(kind, artist, track, album, pkg, action)
-                    },
-                    pendingNotificationEdit = pendingNotifEdit,
-                    onConsumeNotificationEdit = viewModel::clearNotificationEditRequest,
-                    pendingNotificationBlock = pendingNotifBlock,
-                    onConsumeNotificationBlock = viewModel::clearNotificationBlockRequest,
-                    onShowStaleTrackNotice = { msg -> viewModel.setBanner(msg) },
-                    modifier = Modifier.padding(innerPadding),
-                )
-
-                MainTab.PLAYERS -> PlayersScreen(
-                    players = players,
-                    diagnostics = diagnostics,
-                    listenerGranted = listenerGranted,
-                    onTogglePlayer = viewModel::togglePlayerEnabled,
-                    modifier = Modifier.padding(innerPadding),
-                )
             }
         }
+    }
+
+    if (entityInfoState.target != null) {
+        EntityInfoSheet(
+            state = entityInfoState,
+            onDismiss = viewModel::closeEntityInfo,
+            onNavigateEntity = viewModel::openEntityInfo,
+            onAddTags = viewModel::addPersonalTags,
+            onRemoveTag = viewModel::removePersonalTag,
+            onToggleTrackLove = viewModel::toggleTrackLoveFromInfo,
+            onSetObsession = viewModel::setObsessionFromInfo,
+            onClearObsession = viewModel::clearObsessionFromInfo,
+            onOpenUrl = onOpenUrl,
+            onClearPlayerError = viewModel::clearEntityPlayerError,
+        )
     }
 
     if (showPendingQueueSheet) {
@@ -698,6 +976,13 @@ private fun FediScrobbleRoot(
             },
         )
     }
+}
+
+private fun tabInfo(tab: MainTab) = when (tab) {
+    MainTab.TURNTABLE -> "Turntable" to Icons.Rounded.Album
+    MainTab.CHARTS -> "Charts" to Icons.Rounded.BarChart
+    MainTab.FRIENDS -> "Friends" to Icons.Rounded.Group
+    MainTab.PLAYERS -> "Players" to Icons.Rounded.LibraryMusic
 }
 
 @Composable

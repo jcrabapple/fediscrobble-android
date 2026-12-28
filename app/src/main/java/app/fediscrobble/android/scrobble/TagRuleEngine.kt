@@ -170,6 +170,7 @@ object TagRuleEngine {
 
     /**
      * Static ReDoS guard run BEFORE Pattern.compile: rejects nested quantifiers like `(a+)+` or `([a-z]+)*`,
+     * quantified groups containing alternation or optional branches like `(a|aa)+b` or `(a|a?)*b`,
      * backreferences, and lookbehinds.
      */
     internal fun checkStaticRedosRisk(pattern: String): String? {
@@ -180,7 +181,12 @@ object TagRuleEngine {
             return "Backreferences such as \\1 are not supported in cleanup rules."
         }
 
-        val stack = ArrayDeque<Boolean>() // true if current group contains a repeating quantifier
+        data class GroupState(
+            var hasInnerQuantifier: Boolean = false,
+            var hasAlternation: Boolean = false,
+        )
+
+        val stack = ArrayDeque<GroupState>()
         var inCharClass = false
         var i = 0
         while (i < pattern.length) {
@@ -200,26 +206,41 @@ object TagRuleEngine {
                 continue
             }
             if (ch == '(') {
-                stack.addLast(false)
+                stack.addLast(GroupState())
                 i++
                 continue
             }
             if (ch == ')') {
-                val hadInnerQuantifier = if (stack.isNotEmpty()) stack.removeLast() else false
+                val state = if (stack.isNotEmpty()) stack.removeLast() else GroupState()
                 val nextIdx = i + 1
                 val hasOuterRepeat = nextIdx < pattern.length && isRepeatingQuantifierStart(pattern, nextIdx)
-                if (hadInnerQuantifier && hasOuterRepeat) {
-                    return "This pattern can take too long to evaluate. Simplify repeated groups such as (a+)+."
+                if ((state.hasInnerQuantifier || state.hasAlternation) && hasOuterRepeat) {
+                    return "This pattern can take too long to evaluate. Simplify repeated groups such as (a+)+ or (a|aa)+."
                 }
-                if (hasOuterRepeat && stack.isNotEmpty()) {
-                    stack[stack.lastIndex] = true
+                if (stack.isNotEmpty()) {
+                    if (hasOuterRepeat || state.hasInnerQuantifier) {
+                        stack.last().hasInnerQuantifier = true
+                    }
+                    if (state.hasAlternation && !hasOuterRepeat) {
+                        stack.last().hasAlternation = true
+                    }
                 }
                 i++
                 continue
             }
-            if ((ch == '+' || ch == '*' || ch == '{') && stack.isNotEmpty()) {
-                if (ch != '{' || isCurlyRepeatingQuantifier(pattern, i)) {
-                    stack[stack.lastIndex] = true
+            if (ch == '|' && stack.isNotEmpty()) {
+                stack.last().hasAlternation = true
+                i++
+                continue
+            }
+            if ((ch == '+' || ch == '*' || ch == '?' || ch == '{') && stack.isNotEmpty()) {
+                val isLazyOrPossessiveMarker = (ch == '?' || ch == '+') && i > 0 &&
+                    (pattern[i - 1] == '*' || pattern[i - 1] == '+' || pattern[i - 1] == '?' || pattern[i - 1] == '}')
+                val isGroupPrefix = ch == '?' && i > 0 && pattern[i - 1] == '('
+                if (!isLazyOrPossessiveMarker && !isGroupPrefix) {
+                    if (ch != '{' || isCurlyQuantifier(pattern, i)) {
+                        stack.last().hasInnerQuantifier = true
+                    }
                 }
             }
             i++
@@ -233,6 +254,20 @@ object TagRuleEngine {
             '{' -> isCurlyRepeatingQuantifier(pattern, index)
             else -> false
         }
+    }
+
+    private fun isCurlyQuantifier(pattern: String, openIdx: Int): Boolean {
+        val closeIdx = pattern.indexOf('}', startIndex = openIdx + 1)
+        if (closeIdx == -1) return false
+        val inner = pattern.substring(openIdx + 1, closeIdx)
+        val commaIdx = inner.indexOf(',')
+        if (commaIdx == -1) {
+            return inner.toIntOrNull() != null
+        }
+        val minOk = inner.substring(0, commaIdx).trim().let { it.isEmpty() || it.toIntOrNull() != null }
+        val maxPart = inner.substring(commaIdx + 1).trim()
+        val maxOk = maxPart.isEmpty() || maxPart.toIntOrNull() != null
+        return minOk && maxOk
     }
 
     private fun isCurlyRepeatingQuantifier(pattern: String, openIdx: Int): Boolean {
@@ -536,12 +571,13 @@ object TagRuleEngine {
         if (checkStaticRedosRisk(rule.pattern) != null) {
             return null
         }
+        val boundedInput = if (input.length > MAX_FIELD_LENGTH) input.substring(0, MAX_FIELD_LENGTH) else input
         return try {
             val flags = if (rule.caseSensitive) 0 else Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
             val compiled = Pattern.compile(rule.pattern, flags)
             val namedGroups = NAMED_GROUP_DEF_RE.findAll(rule.pattern).map { it.groupValues[1] }.toSet()
             val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
-            val guardedInput = TimeoutCharSequence(input, deadlineNanos)
+            val guardedInput = TimeoutCharSequence(boundedInput, deadlineNanos)
             val matcher: Matcher = compiled.matcher(guardedInput)
             if (!matcher.find()) return null
 
@@ -588,11 +624,15 @@ object TagRuleEngine {
         if (rule.replacement.length > MAX_REPLACEMENT_LENGTH) {
             return input
         }
+        if (checkStaticRedosRisk(rule.pattern) != null) {
+            return input
+        }
+        val boundedInput = if (input.length > MAX_FIELD_LENGTH) input.substring(0, MAX_FIELD_LENGTH) else input
         return try {
             val flags = if (rule.caseSensitive) 0 else Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
             val compiled = Pattern.compile(rule.pattern, flags)
             val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
-            val guardedInput = TimeoutCharSequence(input, deadlineNanos)
+            val guardedInput = TimeoutCharSequence(boundedInput, deadlineNanos)
             val matcher: Matcher = compiled.matcher(guardedInput)
             val out = StringBuffer()
             var matchCount = 0

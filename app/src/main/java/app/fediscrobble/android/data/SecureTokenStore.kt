@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withLock
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -29,6 +30,9 @@ private val Context.tokenDataStore: DataStore<Preferences> by preferencesDataSto
 open class SecureTokenStore(private val context: Context) {
     private val keyAlias = "fediscrobble_token_aes_key"
     private val encryptedTokenKey = stringPreferencesKey("encrypted_token_v1")
+    private val encryptedProxyUserKey = stringPreferencesKey("encrypted_proxy_username_v1")
+    private val encryptedProxyPassKey = stringPreferencesKey("encrypted_proxy_password_v1")
+    private val encryptedAutomationSecretKey = stringPreferencesKey("encrypted_automation_secret_v1")
     private val mutex = Mutex()
 
     val tokenFlow: Flow<String?> = context.tokenDataStore.data.map { prefs ->
@@ -53,6 +57,76 @@ open class SecureTokenStore(private val context: Context) {
         mutex.withLock {
             context.tokenDataStore.edit { prefs ->
                 prefs.remove(encryptedTokenKey)
+            }
+        }
+    }
+
+    open suspend fun getProxyUsername(): String? {
+        val encoded = context.tokenDataStore.data.first()[encryptedProxyUserKey] ?: return null
+        return decryptSafe(encoded)
+    }
+
+    open suspend fun getProxyPassword(): String? {
+        val encoded = context.tokenDataStore.data.first()[encryptedProxyPassKey] ?: return null
+        return decryptSafe(encoded)
+    }
+
+    suspend fun saveProxyCredentials(username: String, password: String) {
+        val cleanUser = username.trim()
+        mutex.withLock {
+            context.tokenDataStore.edit { prefs ->
+                if (cleanUser.isEmpty()) {
+                    prefs.remove(encryptedProxyUserKey)
+                    prefs.remove(encryptedProxyPassKey)
+                } else {
+                    prefs[encryptedProxyUserKey] = encrypt(cleanUser)
+                    if (password.isNotEmpty()) {
+                        prefs[encryptedProxyPassKey] = encrypt(password)
+                    } else {
+                        prefs.remove(encryptedProxyPassKey)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun clearProxyCredentials() {
+        mutex.withLock {
+            context.tokenDataStore.edit { prefs ->
+                prefs.remove(encryptedProxyUserKey)
+                prefs.remove(encryptedProxyPassKey)
+            }
+        }
+    }
+
+    open suspend fun getAutomationSecret(): String? {
+        val encoded = context.tokenDataStore.data.first()[encryptedAutomationSecretKey] ?: return null
+        return decryptSafe(encoded)
+    }
+
+    suspend fun saveAutomationSecret(secret: String) {
+        val clean = secret.trim()
+        require(clean.isNotEmpty()) { "Automation secret cannot be blank" }
+        mutex.withLock {
+            val encrypted = encrypt(clean)
+            context.tokenDataStore.edit { prefs ->
+                prefs[encryptedAutomationSecretKey] = encrypted
+            }
+        }
+    }
+
+    suspend fun rotateAutomationSecret(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        val hex = bytes.joinToString("") { "%02x".format(it) }
+        saveAutomationSecret(hex)
+        return hex
+    }
+
+    suspend fun clearAutomationSecret() {
+        mutex.withLock {
+            context.tokenDataStore.edit { prefs ->
+                prefs.remove(encryptedAutomationSecretKey)
             }
         }
     }

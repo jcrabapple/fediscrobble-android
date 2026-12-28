@@ -54,6 +54,17 @@ data class BackupSettingsDto(
     @SerialName("blocklist_default_action") val blocklistDefaultAction: String = BlocklistEngine.ACTION_SKIP_SCROBBLE,
     @SerialName("local_log_enabled") val localLogEnabled: Boolean = false,
     @SerialName("sync_edit_rules_to_server") val syncEditRulesToServer: Boolean = false,
+    @SerialName("theme_mode") val themeMode: String = AppSettings.THEME_NOCTURNAL,
+    @SerialName("dynamic_color_enabled") val dynamicColorEnabled: Boolean = false,
+    @SerialName("surface_blur_enabled") val surfaceBlurEnabled: Boolean = false,
+    @SerialName("digest_weekly_enabled") val digestWeeklyEnabled: Boolean = false,
+    @SerialName("digest_monthly_enabled") val digestMonthlyEnabled: Boolean = false,
+    @SerialName("digest_yearly_enabled") val digestYearlyEnabled: Boolean = false,
+    @SerialName("automation_intents_enabled") val automationIntentsEnabled: Boolean = false,
+    @SerialName("automation_require_secret") val automationRequireSecret: Boolean = false,
+    @SerialName("proxy_type") val proxyType: String = AppSettings.PROXY_NONE,
+    @SerialName("proxy_host") val proxyHost: String = "",
+    @SerialName("proxy_port") val proxyPort: Int = 0,
 )
 
 @Serializable
@@ -121,6 +132,17 @@ object AppBackupCodec {
                 blocklistDefaultAction = SettingsRepository.normalizeBlockAction(settings.blocklistDefaultAction),
                 localLogEnabled = settings.localLogEnabled,
                 syncEditRulesToServer = settings.syncEditRulesToServer,
+                themeMode = SettingsRepository.normalizeThemeMode(settings.themeMode),
+                dynamicColorEnabled = settings.dynamicColorEnabled,
+                surfaceBlurEnabled = settings.surfaceBlurEnabled,
+                digestWeeklyEnabled = settings.digestWeeklyEnabled,
+                digestMonthlyEnabled = settings.digestMonthlyEnabled,
+                digestYearlyEnabled = settings.digestYearlyEnabled,
+                automationIntentsEnabled = settings.automationIntentsEnabled,
+                automationRequireSecret = settings.automationRequireSecret,
+                proxyType = SettingsRepository.normalizeProxyType(settings.proxyType),
+                proxyHost = if (settings.proxyType == AppSettings.PROXY_NONE) "" else settings.proxyHost.trim(),
+                proxyPort = if (settings.proxyType == AppSettings.PROXY_NONE) 0 else settings.proxyPort.coerceIn(0, 65535),
             ),
             playerRules = playerRules.sortedBy { it.packageName }.map {
                 PlayerRuleBackup(
@@ -225,6 +247,17 @@ object AppBackupCodec {
             blocklistDefaultAction = SettingsRepository.normalizeBlockAction(s.blocklistDefaultAction),
             localLogEnabled = s.localLogEnabled,
             syncEditRulesToServer = s.syncEditRulesToServer,
+            themeMode = SettingsRepository.normalizeThemeMode(s.themeMode),
+            dynamicColorEnabled = s.dynamicColorEnabled,
+            surfaceBlurEnabled = s.surfaceBlurEnabled,
+            digestWeeklyEnabled = s.digestWeeklyEnabled,
+            digestMonthlyEnabled = s.digestMonthlyEnabled,
+            digestYearlyEnabled = s.digestYearlyEnabled,
+            automationIntentsEnabled = s.automationIntentsEnabled,
+            automationRequireSecret = s.automationRequireSecret,
+            proxyType = SettingsRepository.normalizeProxyType(s.proxyType),
+            proxyHost = if (SettingsRepository.normalizeProxyType(s.proxyType) == AppSettings.PROXY_NONE) "" else s.proxyHost.trim(),
+            proxyPort = if (SettingsRepository.normalizeProxyType(s.proxyType) == AppSettings.PROXY_NONE) 0 else s.proxyPort.coerceIn(0, 65535),
         )
 
         return AppBackupImportResult(

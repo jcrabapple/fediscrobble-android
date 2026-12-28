@@ -21,15 +21,32 @@ import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.data.remote.ApiException
+import app.fediscrobble.android.data.remote.FollowingActorDto
+import app.fediscrobble.android.data.remote.MobileListenDto
+import app.fediscrobble.android.data.remote.ProxyClientFactory
+import app.fediscrobble.android.data.remote.ProxyValidationResult
 import app.fediscrobble.android.data.remote.UpsertRemoteEditRuleRequest
 import app.fediscrobble.android.scrobble.ActiveTrackUiState
 import app.fediscrobble.android.scrobble.BlocklistEngine
+import app.fediscrobble.android.scrobble.DigestSchedulePlanner
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.ListenerStateBus
 import app.fediscrobble.android.scrobble.PlayerCatalog
 import app.fediscrobble.android.scrobble.RegexValidationResult
 import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.scrobble.TagRulesCodec
+import app.fediscrobble.android.ui.collage.CollageGenerator
+import app.fediscrobble.android.ui.collage.CollageSpec
+import app.fediscrobble.android.ui.collage.CollageTileData
+import app.fediscrobble.android.ui.screens.ChartsUiState
+import app.fediscrobble.android.ui.screens.CollageUiState
+import app.fediscrobble.android.ui.screens.EntityInfoUiState
+import app.fediscrobble.android.ui.screens.EntityLookupTarget
+import app.fediscrobble.android.ui.screens.FriendsUiState
+import app.fediscrobble.android.ui.screens.HistoryUiState
+import app.fediscrobble.android.ui.screens.SearchUiState
+import app.fediscrobble.android.ui.screens.utcDatePickerMillisToLocalDate
+import app.fediscrobble.android.ui.widget.WidgetRefreshWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +60,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
+import java.time.Month
+import java.time.ZoneId
+import java.time.format.TextStyle
+import java.util.Locale
+import java.util.TimeZone
 
 data class DiscoveredPlayerUi(
     val packageName: String,
@@ -144,12 +166,48 @@ class MainViewModel(
     private val _notificationBlockRequest = MutableStateFlow<NotificationBlockRequest?>(null)
     val notificationBlockRequest: StateFlow<NotificationBlockRequest?> = _notificationBlockRequest.asStateFlow()
 
+    // Wave 2 UI States
+    private val _entityInfoState = MutableStateFlow(EntityInfoUiState())
+    val entityInfoState: StateFlow<EntityInfoUiState> = _entityInfoState.asStateFlow()
+
+    private val _historyState = MutableStateFlow(HistoryUiState())
+    val historyState: StateFlow<HistoryUiState> = _historyState.asStateFlow()
+
+    private val _searchState = MutableStateFlow(SearchUiState())
+    val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
+
+    private val _chartsState = MutableStateFlow(ChartsUiState())
+    val chartsState: StateFlow<ChartsUiState> = _chartsState.asStateFlow()
+
+    private val _friendsState = MutableStateFlow(FriendsUiState())
+    val friendsState: StateFlow<FriendsUiState> = _friendsState.asStateFlow()
+
+    private val _collageState = MutableStateFlow(CollageUiState())
+    val collageState: StateFlow<CollageUiState> = _collageState.asStateFlow()
+
+    private val _automationSecretPreview = MutableStateFlow<String?>(null)
+    val automationSecretPreview: StateFlow<String?> = _automationSecretPreview.asStateFlow()
+
+    private val _proxyUsernamePreview = MutableStateFlow("")
+    val proxyUsernamePreview: StateFlow<String> = _proxyUsernamePreview.asStateFlow()
+
+    private val _proxyHasPassword = MutableStateFlow(false)
+    val proxyHasPassword: StateFlow<Boolean> = _proxyHasPassword.asStateFlow()
+
+    private val _proxyTestStatus = MutableStateFlow<String?>(null)
+    val proxyTestStatus: StateFlow<String?> = _proxyTestStatus.asStateFlow()
+
     init {
         observePlayers()
         viewModelScope.launch {
             container.nowPlayingLoved.collect { loved ->
                 _uiState.value = _uiState.value.copy(nowPlayingLoved = loved)
             }
+        }
+        viewModelScope.launch {
+            _automationSecretPreview.value = container.tokenStore.getAutomationSecret()
+            _proxyUsernamePreview.value = container.tokenStore.getProxyUsername().orEmpty()
+            _proxyHasPassword.value = !container.tokenStore.getProxyPassword().isNullOrEmpty()
         }
         viewModelScope.launch {
             val current = container.settingsRepository.current()
@@ -1175,6 +1233,816 @@ class MainViewModel(
     fun setSyncEditRulesToServer(enabled: Boolean) {
         viewModelScope.launch {
             container.settingsRepository.setSyncEditRulesToServer(enabled)
+        }
+    }
+
+    // ==================== Wave 2: Entity Info & Personal Tags ====================
+
+    fun openEntityInfo(target: EntityLookupTarget) {
+        _entityInfoState.value = EntityInfoUiState(target = target, loading = true)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken()
+            try {
+                val info = when (target.entityType) {
+                    "album" -> container.api.fetchAlbumInfo(
+                        cur.serverOrigin,
+                        token,
+                        target.artist,
+                        target.album.orEmpty(),
+                    )
+                    "track" -> container.api.fetchTrackInfo(
+                        cur.serverOrigin,
+                        token,
+                        target.artist,
+                        target.track.orEmpty(),
+                    )
+                    else -> container.api.fetchArtistInfo(cur.serverOrigin, token, target.artist)
+                }
+                val tagsResp = if (!token.isNullOrBlank()) {
+                    runCatching {
+                        container.api.fetchEntityPersonalTags(
+                            origin = cur.serverOrigin,
+                            token = token,
+                            entityType = target.entityType,
+                            artist = target.artist,
+                            album = target.album,
+                            track = target.track,
+                        )
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                val obsessions = if (target.entityType == "track" && !token.isNullOrBlank()) {
+                    runCatching { container.api.fetchObsessions(cur.serverOrigin, token) }.getOrNull()
+                } else {
+                    null
+                }
+                _entityInfoState.value = _entityInfoState.value.copy(
+                    loading = false,
+                    info = info,
+                    error = null,
+                    personalTags = tagsResp?.tags ?: info.viewerTags.orEmpty(),
+                    tagVisibility = tagsResp?.visibility ?: cur.defaultVisibility,
+                    activeObsession = obsessions?.active,
+                )
+            } catch (err: Exception) {
+                _entityInfoState.value = _entityInfoState.value.copy(
+                    loading = false,
+                    error = err.message ?: "Could not load details from server.",
+                )
+            }
+        }
+    }
+
+    fun closeEntityInfo() {
+        _entityInfoState.value = EntityInfoUiState()
+    }
+
+    fun clearEntityPlayerError() {
+        _entityInfoState.value = _entityInfoState.value.copy(playerLaunchError = null)
+    }
+
+    fun addPersonalTags(rawTags: List<String>, visibility: String) {
+        val target = _entityInfoState.value.target ?: return
+        val cleanTags = rawTags.map { it.trim() }.filter { it.isNotEmpty() }.take(10)
+        if (cleanTags.isEmpty()) return
+        _entityInfoState.value = _entityInfoState.value.copy(tagBusy = true, tagError = null)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            try {
+                val updated = container.api.addEntityPersonalTags(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    entityType = target.entityType,
+                    artist = target.artist,
+                    album = target.album,
+                    track = target.track,
+                    tags = cleanTags,
+                    visibility = visibility,
+                )
+                _entityInfoState.value = _entityInfoState.value.copy(
+                    tagBusy = false,
+                    personalTags = updated,
+                    tagVisibility = visibility,
+                )
+            } catch (err: Exception) {
+                _entityInfoState.value = _entityInfoState.value.copy(
+                    tagBusy = false,
+                    tagError = err.message ?: "Could not save tags.",
+                )
+            }
+        }
+    }
+
+    fun removePersonalTag(tag: String) {
+        val target = _entityInfoState.value.target ?: return
+        _entityInfoState.value = _entityInfoState.value.copy(tagBusy = true, tagError = null)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            try {
+                val updated = container.api.removeEntityPersonalTag(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    entityType = target.entityType,
+                    artist = target.artist,
+                    album = target.album,
+                    track = target.track,
+                    tag = tag,
+                )
+                _entityInfoState.value = _entityInfoState.value.copy(
+                    tagBusy = false,
+                    personalTags = updated,
+                )
+            } catch (err: Exception) {
+                _entityInfoState.value = _entityInfoState.value.copy(
+                    tagBusy = false,
+                    tagError = err.message ?: "Could not remove tag.",
+                )
+            }
+        }
+    }
+
+    fun toggleTrackLoveFromInfo() {
+        val target = _entityInfoState.value.target ?: return
+        val info = _entityInfoState.value.info ?: return
+        if (target.entityType != "track") return
+        val nextLoved = !(info.stats.viewerLoved ?: false)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.setFeedback(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    recordingMsid = null,
+                    loved = nextLoved,
+                    artist = target.artist,
+                    track = target.track.orEmpty(),
+                    album = target.album,
+                )
+                _entityInfoState.value = _entityInfoState.value.copy(
+                    info = info.copy(
+                        stats = info.stats.copy(
+                            viewerLoved = nextLoved,
+                            loveCount = ((info.stats.loveCount ?: 0) + if (nextLoved) 1 else -1).coerceAtLeast(0),
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    fun setObsessionFromInfo(reason: String) {
+        val target = _entityInfoState.value.target ?: return
+        if (target.entityType != "track") return
+        _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = true)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                val active = container.api.setObsession(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    artist = target.artist,
+                    track = target.track.orEmpty(),
+                    album = target.album.orEmpty(),
+                    recordingMbid = _entityInfoState.value.info?.mbids?.recordingMbid,
+                    reason = reason,
+                    visibility = cur.defaultVisibility,
+                )
+                _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false, activeObsession = active)
+            }.onFailure {
+                _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+            }
+        }
+    }
+
+    fun clearObsessionFromInfo() {
+        _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = true)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.clearObsession(cur.serverOrigin, token)
+                _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false, activeObsession = null)
+            }.onFailure {
+                _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+            }
+        }
+    }
+
+    // ==================== Wave 2: History Browser ====================
+
+    fun loadHistoryInitial() {
+        _historyState.value = _historyState.value.copy(
+            loading = true,
+            error = null,
+            jumpLabel = null,
+            jumpMinEpochSec = null,
+            jumpMaxExclusiveEpochSec = null,
+        )
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            val handle = cur.handle.ifBlank { cur.username }
+            val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+            runCatching {
+                val page = container.api.fetchListensPage(cur.serverOrigin, token, cur.username, limit = 50, offset = 0)
+                val months = runCatching {
+                    container.api.fetchActorActivity(cur.serverOrigin, token, handle, period = "all", tzOffsetMinutes = tz).calendarMonths
+                }.getOrDefault(emptyList())
+                _historyState.value = _historyState.value.copy(
+                    items = page.items,
+                    loading = false,
+                    hasMore = page.hasMore,
+                    nextOffset = page.nextOffset,
+                    nextMaxTs = page.nextMaxTs,
+                    total = page.total,
+                    calendarMonths = months,
+                    error = null,
+                )
+            }.onFailure { err ->
+                _historyState.value = _historyState.value.copy(
+                    loading = false,
+                    error = err.message ?: "Could not load scrobble history.",
+                )
+            }
+        }
+    }
+
+    fun loadMoreHistory() {
+        val st = _historyState.value
+        if (st.loadingMore || !st.hasMore) return
+        _historyState.value = st.copy(loadingMore = true)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            val isJumpMode = st.jumpMaxExclusiveEpochSec != null
+            runCatching {
+                val page = container.api.fetchListensPage(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    username = cur.username,
+                    limit = 50,
+                    offset = if (isJumpMode) 0 else st.nextOffset,
+                    maxTs = if (isJumpMode) st.nextMaxTs else null,
+                    minTs = if (isJumpMode) st.jumpMinEpochSec else null,
+                )
+                val merged = (st.items + page.items).distinctBy { "${it.id}_${it.listenedAt}" }
+                _historyState.value = _historyState.value.copy(
+                    items = merged,
+                    loadingMore = false,
+                    hasMore = page.hasMore,
+                    nextOffset = page.nextOffset,
+                    nextMaxTs = page.nextMaxTs,
+                )
+            }.onFailure { err ->
+                _historyState.value = _historyState.value.copy(
+                    loadingMore = false,
+                    error = err.message ?: "Could not load older plays.",
+                )
+            }
+        }
+    }
+
+    fun jumpHistoryToDateUtcMillis(utcMillis: Long) {
+        val date = utcDatePickerMillisToLocalDate(utcMillis)
+        val (minSec, maxExclSec) = HistoryFilterHelper.dayBoundsEpochSec(date)
+        val label = date.toString()
+        fetchHistoryBounds(label, minSec, maxExclSec)
+    }
+
+    fun jumpHistoryToMonth(year: Int, month: Int) {
+        val (minSec, maxExclSec) = HistoryFilterHelper.monthBoundsEpochSec(year, month)
+        val mName = Month.of(month.coerceIn(1, 12)).getDisplayName(TextStyle.SHORT, Locale.getDefault())
+        fetchHistoryBounds("$mName $year", minSec, maxExclSec)
+    }
+
+    private fun fetchHistoryBounds(label: String, minSec: Long, maxExclSec: Long) {
+        _historyState.value = _historyState.value.copy(
+            loading = true,
+            error = null,
+            jumpLabel = label,
+            jumpMinEpochSec = minSec,
+            jumpMaxExclusiveEpochSec = maxExclSec,
+        )
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                val page = container.api.fetchListensPage(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    username = cur.username,
+                    limit = 100,
+                    maxTs = maxExclSec,
+                    minTs = (minSec - 1L).coerceAtLeast(1L),
+                )
+                _historyState.value = _historyState.value.copy(
+                    items = page.items,
+                    loading = false,
+                    hasMore = page.hasMore,
+                    nextMaxTs = page.nextMaxTs,
+                )
+            }.onFailure { err ->
+                _historyState.value = _historyState.value.copy(
+                    loading = false,
+                    error = err.message ?: "Date jump failed.",
+                )
+            }
+        }
+    }
+
+    fun setHistoryFilterQuery(q: String) {
+        _historyState.value = _historyState.value.copy(filterQuery = q)
+    }
+
+    fun toggleHistorySpinLove(item: MobileListenDto) {
+        val nextLoved = !item.loved
+        _historyState.value = _historyState.value.copy(
+            items = _historyState.value.items.map { if (it.id == item.id) it.copy(loved = nextLoved) else it }
+        )
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.setFeedback(cur.serverOrigin, token, item.id, nextLoved, item.artist, item.track, item.album)
+            }.onFailure {
+                _historyState.value = _historyState.value.copy(
+                    items = _historyState.value.items.map { if (it.id == item.id) it.copy(loved = !nextLoved) else it }
+                )
+            }
+        }
+    }
+
+    fun editHistorySpin(item: MobileListenDto, artist: String, track: String, album: String) {
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                val updated = container.api.updateScrobble(cur.serverOrigin, token, item.id, artist.trim(), track.trim(), album.trim())
+                _historyState.value = _historyState.value.copy(
+                    items = _historyState.value.items.map {
+                        if (it.id == item.id) {
+                            it.copy(artist = updated.artist, track = updated.track, album = updated.album)
+                        } else {
+                            it
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    fun deleteHistorySpin(item: MobileListenDto) {
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            val epochSec = runCatching { Instant.parse(item.listenedAt).epochSecond }.getOrNull()
+            runCatching {
+                container.api.deleteListen(cur.serverOrigin, token, item.id, epochSec)
+                _historyState.value = _historyState.value.copy(
+                    items = _historyState.value.items.filterNot { it.id == item.id }
+                )
+            }
+        }
+    }
+
+    // ==================== Wave 2: Search & Random Picker ====================
+
+    fun updateSearchQuery(query: String) {
+        _searchState.value = _searchState.value.copy(query = query)
+        if (query.isBlank()) {
+            _searchState.value = _searchState.value.copy(results = null, error = null)
+        }
+    }
+
+    fun setSearchScope(scope: String) {
+        _searchState.value = _searchState.value.copy(scope = scope)
+        if (_searchState.value.query.isNotBlank()) {
+            executeSearch(_searchState.value.query)
+        }
+    }
+
+    fun executeSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        _searchState.value = _searchState.value.copy(query = clean, loading = true, error = null)
+        viewModelScope.launch {
+            container.settingsRepository.addRecentSearch(clean)
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken()
+            runCatching {
+                container.api.search(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    query = clean,
+                    scope = _searchState.value.scope,
+                )
+            }.onSuccess { res ->
+                _searchState.value = _searchState.value.copy(loading = false, results = res, error = null)
+            }.onFailure { err ->
+                _searchState.value = _searchState.value.copy(
+                    loading = false,
+                    error = err.message ?: "Search could not finish. Your query is still here. Try again.",
+                )
+            }
+        }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch {
+            container.settingsRepository.clearRecentSearches()
+        }
+    }
+
+    fun pickRandom(type: String, period: String) {
+        _searchState.value = _searchState.value.copy(
+            randomType = type,
+            randomPeriod = period,
+            randomLoading = true,
+            randomError = null,
+        )
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.pickRandom(cur.serverOrigin, token, type = type, period = period)
+            }.onSuccess { pick ->
+                _searchState.value = _searchState.value.copy(randomLoading = false, randomPick = pick, randomError = null)
+            }.onFailure { err ->
+                _searchState.value = _searchState.value.copy(
+                    randomLoading = false,
+                    randomError = err.message ?: "No matching plays found for a random pick.",
+                )
+            }
+        }
+    }
+
+    // ==================== Wave 2: Charts, Activity, Report & Tags ====================
+
+    fun setChartsSecondaryTab(tabIndex: Int) {
+        _chartsState.value = _chartsState.value.copy(secondaryTab = tabIndex)
+        refreshActiveChartsTab()
+    }
+
+    fun setChartsPeriod(period: String) {
+        _chartsState.value = _chartsState.value.copy(period = period)
+        refreshActiveChartsTab()
+    }
+
+    fun setChartsCategory(category: String) {
+        _chartsState.value = _chartsState.value.copy(category = category)
+        loadChartsPage(1)
+    }
+
+    fun refreshActiveChartsTab() {
+        when (_chartsState.value.secondaryTab) {
+            0 -> loadChartsPage(1)
+            1 -> {
+                loadActivity()
+                loadReport(_chartsState.value.reportPeriod)
+            }
+            else -> loadTagCloud()
+        }
+    }
+
+    fun loadChartsPage(page: Int) {
+        _chartsState.value = _chartsState.value.copy(chartsLoading = true, chartsError = null)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken()
+            val handle = cur.handle.ifBlank { cur.username }
+            runCatching {
+                container.api.fetchActorCharts(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    handle = handle,
+                    category = _chartsState.value.category,
+                    period = _chartsState.value.period,
+                    page = page,
+                    limit = 25,
+                    includeDeltas = true,
+                )
+            }.onSuccess { resp ->
+                _chartsState.value = _chartsState.value.copy(chartsLoading = false, charts = resp, chartsError = null)
+            }.onFailure { err ->
+                _chartsState.value = _chartsState.value.copy(chartsLoading = false, chartsError = err.message ?: "Could not load charts.")
+            }
+        }
+    }
+
+    fun loadActivity() {
+        _chartsState.value = _chartsState.value.copy(activityLoading = true, activityError = null)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken()
+            val handle = cur.handle.ifBlank { cur.username }
+            val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+            runCatching {
+                container.api.fetchActorActivity(cur.serverOrigin, token, handle, period = _chartsState.value.period, tzOffsetMinutes = tz)
+            }.onSuccess { resp ->
+                _chartsState.value = _chartsState.value.copy(activityLoading = false, activity = resp, activityError = null)
+            }.onFailure { err ->
+                _chartsState.value = _chartsState.value.copy(activityLoading = false, activityError = err.message ?: "Could not load activity.")
+            }
+        }
+    }
+
+    fun loadReport(period: String) {
+        _chartsState.value = _chartsState.value.copy(reportPeriod = period, reportLoading = true, reportError = null)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken()
+            val handle = cur.handle.ifBlank { cur.username }
+            val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+            runCatching {
+                container.api.fetchActorReport(cur.serverOrigin, token, handle, period = period, tzOffsetMinutes = tz)
+            }.onSuccess { resp ->
+                _chartsState.value = _chartsState.value.copy(reportLoading = false, report = resp, reportError = null)
+            }.onFailure { err ->
+                _chartsState.value = _chartsState.value.copy(reportLoading = false, reportError = err.message ?: "Report unavailable.")
+            }
+        }
+    }
+
+    fun loadTagCloud() {
+        _chartsState.value = _chartsState.value.copy(tagCloudLoading = true, tagError = null)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken()
+            val handle = cur.handle.ifBlank { cur.username }
+            runCatching {
+                container.api.fetchActorTagCloud(cur.serverOrigin, token, handle, limit = 60)
+            }.onSuccess { resp ->
+                _chartsState.value = _chartsState.value.copy(tagCloudLoading = false, tagCloud = resp, tagError = null)
+            }.onFailure { err ->
+                _chartsState.value = _chartsState.value.copy(tagCloudLoading = false, tagError = err.message ?: "Could not load tags.")
+            }
+        }
+    }
+
+    fun selectTagForDetail(tag: String) {
+        _chartsState.value = _chartsState.value.copy(selectedTag = tag, tagDetailLoading = true)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken()
+            runCatching {
+                container.api.fetchTagDetail(cur.serverOrigin, token, tag)
+            }.onSuccess { detail ->
+                _chartsState.value = _chartsState.value.copy(tagDetailLoading = false, tagDetail = detail)
+            }.onFailure { err ->
+                _chartsState.value = _chartsState.value.copy(tagDetailLoading = false, tagError = err.message ?: "Could not load tag details.")
+            }
+        }
+    }
+
+    fun clearSelectedTag() {
+        _chartsState.value = _chartsState.value.copy(selectedTag = null, tagDetail = null)
+    }
+
+    // ==================== Wave 2: Friends & Taste Compare ====================
+
+    fun loadFriends() {
+        _friendsState.value = _friendsState.value.copy(loading = true, error = null)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            val handle = cur.handle.ifBlank { cur.username }
+            runCatching {
+                val feed = container.api.fetchFriends(cur.serverOrigin, token)
+                val neighbors = runCatching {
+                    container.api.fetchNeighbors(cur.serverOrigin, token, handle)
+                }.getOrNull()
+                _friendsState.value = _friendsState.value.copy(
+                    loading = false,
+                    feed = feed,
+                    neighbors = neighbors,
+                    error = null,
+                )
+            }.onFailure { err ->
+                _friendsState.value = _friendsState.value.copy(
+                    loading = false,
+                    error = err.message ?: "Could not load friends feed.",
+                )
+            }
+        }
+    }
+
+    fun openFriendDetail(friend: FollowingActorDto) {
+        _friendsState.value = _friendsState.value.copy(
+            selectedFriend = friend,
+            friendChartsLoading = true,
+            friendCharts = null,
+            comparison = null,
+            compareError = null,
+        )
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken()
+            runCatching {
+                container.api.fetchActorCharts(cur.serverOrigin, token, friend.handle, category = "artists", period = "30d", limit = 15, includeDeltas = false)
+            }.onSuccess { charts ->
+                _friendsState.value = _friendsState.value.copy(friendChartsLoading = false, friendCharts = charts)
+            }.onFailure {
+                _friendsState.value = _friendsState.value.copy(friendChartsLoading = false)
+            }
+        }
+    }
+
+    fun closeFriendDetail() {
+        _friendsState.value = _friendsState.value.copy(selectedFriend = null, comparison = null, compareError = null)
+    }
+
+    fun compareTasteWith(friendHandle: String, period: String) {
+        _friendsState.value = _friendsState.value.copy(comparePeriod = period, compareLoading = true, compareError = null)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken()
+            val myHandle = cur.handle.ifBlank { cur.username }
+            runCatching {
+                container.api.fetchTasteCompare(cur.serverOrigin, token, myHandle, friendHandle, period)
+            }.onSuccess { cmp ->
+                _friendsState.value = _friendsState.value.copy(compareLoading = false, comparison = cmp, compareError = null)
+            }.onFailure { err ->
+                _friendsState.value = _friendsState.value.copy(compareLoading = false, compareError = err.message ?: "Could not compare taste.")
+            }
+        }
+    }
+
+    // ==================== Wave 2: Collage Generator ====================
+
+    fun generateCollage(spec: CollageSpec) {
+        _collageState.value = _collageState.value.copy(spec = spec, loading = true, error = null)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken()
+            val handle = cur.handle.ifBlank { cur.username }
+            runCatching {
+                val chart = container.api.fetchActorCharts(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    handle = handle,
+                    category = spec.category,
+                    period = spec.period,
+                    page = 1,
+                    limit = spec.totalCells,
+                    includeDeltas = false,
+                )
+                val tiles = chart.items.take(spec.totalCells).map { item ->
+                    val title = if (spec.category == "albums") item.albumName ?: item.artistName else item.artistName
+                    val sub = if (spec.category == "albums") item.artistName else ""
+                    CollageTileData(
+                        title = title,
+                        subtitle = sub,
+                        playCount = item.playCount,
+                        coverUrl = item.coverUrl,
+                        seed = "${item.artistName}:$title",
+                    )
+                }
+                val urls = tiles.mapNotNull { it.coverUrl }
+                val bitmaps = CollageGenerator.fetchCoverBitmaps(container.okHttpClient, urls, maxEdgePx = spec.tileSizePx)
+                val rendered = withContext(Dispatchers.Default) {
+                    CollageGenerator.renderCollageBitmap(spec, tiles, bitmaps)
+                }
+                _collageState.value = _collageState.value.copy(
+                    loading = false,
+                    items = tiles,
+                    previewBitmap = rendered,
+                    error = null,
+                )
+            }.onFailure { err ->
+                _collageState.value = _collageState.value.copy(
+                    loading = false,
+                    error = err.message ?: "Could not generate collage.",
+                )
+            }
+        }
+    }
+
+    // ==================== Wave 2: Appearance, Digests, Automation, Proxy ====================
+
+    fun setThemeMode(mode: String) {
+        viewModelScope.launch {
+            container.settingsRepository.setThemeMode(mode)
+            WidgetRefreshWorker.enqueueImmediate(container.appContext)
+        }
+    }
+
+    fun setDynamicColorEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setDynamicColorEnabled(enabled)
+        }
+    }
+
+    fun setSurfaceBlurEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setSurfaceBlurEnabled(enabled)
+        }
+    }
+
+    fun setDigestWeeklyEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setDigestWeeklyEnabled(enabled)
+            DigestSchedulePlanner.syncSchedule(container.appContext, container.settingsRepository.current())
+        }
+    }
+
+    fun setDigestMonthlyEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setDigestMonthlyEnabled(enabled)
+            DigestSchedulePlanner.syncSchedule(container.appContext, container.settingsRepository.current())
+        }
+    }
+
+    fun setDigestYearlyEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setDigestYearlyEnabled(enabled)
+            DigestSchedulePlanner.syncSchedule(container.appContext, container.settingsRepository.current())
+        }
+    }
+
+    fun setAutomationIntentsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setAutomationIntentsEnabled(enabled)
+        }
+    }
+
+    fun setAutomationRequireSecret(require: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setAutomationRequireSecret(require)
+            if (require && container.tokenStore.getAutomationSecret().isNullOrBlank()) {
+                _automationSecretPreview.value = container.tokenStore.rotateAutomationSecret()
+            }
+        }
+    }
+
+    fun rotateAutomationSecret() {
+        viewModelScope.launch {
+            _automationSecretPreview.value = container.tokenStore.rotateAutomationSecret()
+        }
+    }
+
+    fun clearAutomationSecret() {
+        viewModelScope.launch {
+            container.tokenStore.clearAutomationSecret()
+            _automationSecretPreview.value = null
+        }
+    }
+
+    fun saveProxySettings(type: String, host: String, port: Int, username: String, password: String) {
+        val validation = ProxyClientFactory.validateProxyConfig(type, host, port)
+        if (validation is ProxyValidationResult.Invalid) {
+            _proxyTestStatus.value = validation.message
+            return
+        }
+        viewModelScope.launch {
+            container.settingsRepository.setProxyConfig(type, host, port)
+            if (type == AppSettings.PROXY_NONE) {
+                container.tokenStore.clearProxyCredentials()
+                _proxyUsernamePreview.value = ""
+                _proxyHasPassword.value = false
+                _proxyTestStatus.value = "Direct connection restored."
+            } else {
+                if (username.isNotBlank() || password.isNotEmpty()) {
+                    container.tokenStore.saveProxyCredentials(username, password)
+                }
+                _proxyUsernamePreview.value = container.tokenStore.getProxyUsername().orEmpty()
+                _proxyHasPassword.value = !container.tokenStore.getProxyPassword().isNullOrEmpty()
+                _proxyTestStatus.value = "Saved $type proxy ($host:$port)."
+            }
+            container.refreshProxyClientFromSettings()
+        }
+    }
+
+    fun clearProxyCredentials() {
+        viewModelScope.launch {
+            container.tokenStore.clearProxyCredentials()
+            _proxyUsernamePreview.value = ""
+            _proxyHasPassword.value = false
+            _proxyTestStatus.value = "Cleared saved proxy credentials."
+            container.refreshProxyClientFromSettings()
+        }
+    }
+
+    fun testProxyConnection() {
+        _proxyTestStatus.value = "Testing connection…"
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            if (cur.serverOrigin.isBlank()) {
+                _proxyTestStatus.value = "Configure a FediScrobble server first."
+                return@launch
+            }
+            runCatching {
+                container.api.testConnection(cur.serverOrigin)
+            }.onSuccess { ms ->
+                _proxyTestStatus.value = "Connected in ${ms}ms"
+            }.onFailure { err ->
+                _proxyTestStatus.value = "Connection failed: ${err.message ?: "unknown error"}"
+            }
         }
     }
 

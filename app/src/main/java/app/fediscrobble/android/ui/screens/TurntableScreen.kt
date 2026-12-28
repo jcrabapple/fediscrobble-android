@@ -31,11 +31,12 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -123,6 +124,8 @@ fun TurntableScreen(
     pendingNotificationBlock: NotificationBlockRequest? = null,
     onConsumeNotificationBlock: () -> Unit = {},
     onShowStaleTrackNotice: (String) -> Unit = {},
+    onOpenHistory: () -> Unit = {},
+    onOpenEntityInfo: (EntityLookupTarget) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -278,6 +281,20 @@ fun TurntableScreen(
                                 )
                             }
                         },
+                        onInfo = {
+                            if (activeTrack != null) {
+                                onOpenEntityInfo(
+                                    EntityLookupTarget(
+                                        entityType = "track",
+                                        artist = activeTrack.artist,
+                                        album = activeTrack.album.takeIf { it.isNotBlank() },
+                                        track = activeTrack.track,
+                                        albumArtist = activeTrack.albumArtist.takeIf { it.isNotBlank() },
+                                        preferredPackage = activeTrack.packageName,
+                                    )
+                                )
+                            }
+                        },
                     )
                 }
 
@@ -374,7 +391,7 @@ fun TurntableScreen(
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (settings.totalScrobbles > 0) {
                                 Text(
@@ -383,11 +400,20 @@ fun TurntableScreen(
                                     color = FediColors.Muted,
                                 )
                             }
-                            IconButton(onClick = onRefresh) {
+                            TextButton(
+                                onClick = onOpenHistory,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "Refresh recent spins",
-                                    tint = FediColors.Muted,
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = FediColors.Accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "History",
+                                    color = FediColors.Accent,
+                                    modifier = Modifier.padding(start = 4.dp),
                                 )
                             }
                         }
@@ -413,6 +439,18 @@ fun TurntableScreen(
                     itemsIndexed(recentSpins, key = { _, item -> item.id }) { idx, spin ->
                         SpinRowCard(
                             spin = spin,
+                            onInfo = {
+                                onOpenEntityInfo(
+                                    EntityLookupTarget(
+                                        entityType = "track",
+                                        artist = spin.artist,
+                                        album = spin.album,
+                                        track = spin.track,
+                                        albumArtist = spin.albumArtist,
+                                        preferredPackage = spin.sourcePackage,
+                                    )
+                                )
+                            },
                             onToggleLove = { onToggleSpinLove(spin) },
                             onEdit = { editSpinCandidate = spin },
                             onBlock = {
@@ -562,6 +600,7 @@ private fun NowPlayingHeroCard(
     onEdit: () -> Unit,
     onBlock: () -> Unit,
     onShare: () -> Unit,
+    onInfo: () -> Unit,
 ) {
     var moreOpen by remember { mutableStateOf(false) }
 
@@ -653,7 +692,10 @@ private fun NowPlayingHeroCard(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(FediColors.ControlShape)
+                            .clickable(onClick = onInfo),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -714,7 +756,7 @@ private fun NowPlayingHeroCard(
                         LinearProgressIndicator(
                             progress = { progress },
                             color = if (active.scrobbled) FediColors.Accent else FediColors.Warm,
-                            trackColor = Color(0xFF1A2231),
+                            trackColor = FediColors.SurfaceRaised,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(5.dp)
@@ -809,6 +851,14 @@ private fun NowPlayingHeroCard(
                                 onDismissRequest = { moreOpen = false },
                                 containerColor = FediColors.SurfaceRaised,
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Info & tags") },
+                                    leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
+                                    onClick = {
+                                        moreOpen = false
+                                        onInfo()
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Block artist or track") },
                                     leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null) },
@@ -970,6 +1020,7 @@ private fun StatusBannerCard(
 @Composable
 private fun SpinRowCard(
     spin: CachedSpinEntity,
+    onInfo: () -> Unit,
     onToggleLove: () -> Unit,
     onEdit: () -> Unit,
     onBlock: () -> Unit,
@@ -982,6 +1033,7 @@ private fun SpinRowCard(
         shape = FediColors.PanelShape,
         color = FediColors.Surface,
         border = FediColors.PanelBorder,
+        modifier = Modifier.clickable(onClick = onInfo),
     ) {
         Row(
             modifier = Modifier
@@ -1060,6 +1112,14 @@ private fun SpinRowCard(
                     onDismissRequest = { menuOpen = false },
                     containerColor = FediColors.SurfaceRaised,
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Info & tags") },
+                        leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onInfo()
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text("Edit tags") },
                         leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
