@@ -2,6 +2,7 @@ package app.fediscrobble.android.ui
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.os.Build
 import androidx.lifecycle.ViewModel
@@ -47,7 +48,9 @@ import app.fediscrobble.android.ui.screens.HistoryUiState
 import app.fediscrobble.android.ui.screens.SearchUiState
 import app.fediscrobble.android.ui.screens.utcDatePickerMillisToLocalDate
 import app.fediscrobble.android.ui.widget.WidgetRefreshWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -184,6 +187,21 @@ class MainViewModel(
 
     private val _collageState = MutableStateFlow(CollageUiState())
     val collageState: StateFlow<CollageUiState> = _collageState.asStateFlow()
+
+    private data class CollageDataKey(
+        val category: String,
+        val period: String,
+        val gridSize: Int,
+        val tileSizePx: Int,
+        val serverOrigin: String,
+        val handle: String,
+    )
+
+    private var collageJob: Job? = null
+    private var collageGeneration: Long = 0L
+    private var cachedCollageKey: CollageDataKey? = null
+    private var cachedCollageTiles: List<CollageTileData>? = null
+    private var cachedCollageBitmaps: Map<String, Bitmap>? = null
 
     private val _automationSecretPreview = MutableStateFlow<String?>(null)
     val automationSecretPreview: StateFlow<String?> = _automationSecretPreview.asStateFlow()
@@ -1875,13 +1893,62 @@ class MainViewModel(
 
     // ==================== Wave 2: Collage Generator ====================
 
-    fun generateCollage(spec: CollageSpec) {
-        _collageState.value = _collageState.value.copy(spec = spec, loading = true, error = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            val handle = cur.handle.ifBlank { cur.username }
-            runCatching {
+    fun generateCollage(spec: CollageSpec, forceRefresh: Boolean = false) {
+        val generation = ++collageGeneration
+        collageJob?.cancel()
+        val canReuseLikely = !forceRefresh &&
+            cachedCollageTiles != null &&
+            cachedCollageBitmaps != null &&
+            cachedCollageKey?.let {
+                it.category == spec.category &&
+                    it.period == spec.period &&
+                    it.gridSize == spec.clampedGridSize &&
+                    it.tileSizePx == spec.tileSizePx
+            } == true
+        _collageState.value = _collageState.value.copy(
+            spec = spec,
+            loading = !canReuseLikely,
+            error = null,
+        )
+        collageJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val handle = cur.handle.ifBlank { cur.username }
+                val dataKey = CollageDataKey(
+                    category = spec.category,
+                    period = spec.period,
+                    gridSize = spec.clampedGridSize,
+                    tileSizePx = spec.tileSizePx,
+                    serverOrigin = cur.serverOrigin,
+                    handle = handle,
+                )
+
+                val existingTiles = cachedCollageTiles
+                val existingBitmaps = cachedCollageBitmaps
+                if (!forceRefresh && cachedCollageKey == dataKey && existingTiles != null && existingBitmaps != null) {
+                    val rendered = withContext(Dispatchers.Default) {
+                        CollageGenerator.renderCollageBitmap(spec, existingTiles, existingBitmaps)
+                    }
+                    if (collageGeneration == generation) {
+                        _collageState.value = _collageState.value.copy(
+                            spec = spec,
+                            loading = false,
+                            items = existingTiles,
+                            previewBitmap = rendered,
+                            error = null,
+                        )
+                    }
+                    return@launch
+                }
+
+                if (cachedCollageKey != dataKey) {
+                    clearCollageCache()
+                }
+                if (collageGeneration == generation && !_collageState.value.loading) {
+                    _collageState.value = _collageState.value.copy(loading = true)
+                }
+
+                val token = container.tokenStore.getToken()
                 val chart = container.api.fetchActorCharts(
                     origin = cur.serverOrigin,
                     token = token,
@@ -1904,23 +1971,43 @@ class MainViewModel(
                     )
                 }
                 val urls = tiles.mapNotNull { it.coverUrl }
-                val bitmaps = CollageGenerator.fetchCoverBitmaps(container.okHttpClient, urls, maxEdgePx = spec.tileSizePx)
+                val bitmaps = CollageGenerator.fetchCoverBitmaps(
+                    client = container.coverArtOkHttpClient,
+                    urls = urls,
+                    maxEdgePx = spec.tileSizePx,
+                )
                 val rendered = withContext(Dispatchers.Default) {
                     CollageGenerator.renderCollageBitmap(spec, tiles, bitmaps)
                 }
-                _collageState.value = _collageState.value.copy(
-                    loading = false,
-                    items = tiles,
-                    previewBitmap = rendered,
-                    error = null,
-                )
-            }.onFailure { err ->
-                _collageState.value = _collageState.value.copy(
-                    loading = false,
-                    error = err.message ?: "Could not generate collage.",
-                )
+                if (collageGeneration == generation) {
+                    cachedCollageKey = dataKey
+                    cachedCollageTiles = tiles
+                    cachedCollageBitmaps = bitmaps
+                    _collageState.value = _collageState.value.copy(
+                        spec = spec,
+                        loading = false,
+                        items = tiles,
+                        previewBitmap = rendered,
+                        error = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (collageGeneration == generation) {
+                    _collageState.value = _collageState.value.copy(
+                        loading = false,
+                        error = err.message ?: "Could not generate collage.",
+                    )
+                }
             }
         }
+    }
+
+    private fun clearCollageCache() {
+        cachedCollageKey = null
+        cachedCollageTiles = null
+        cachedCollageBitmaps = null
     }
 
     // ==================== Wave 2: Appearance, Digests, Automation, Proxy ====================
@@ -2415,6 +2502,13 @@ class MainViewModel(
     }
 
     private fun skipBlank(s: String): String = s.trim().ifEmpty { AppSettings.DEFAULT_ORIGIN }
+
+    override fun onCleared() {
+        collageJob?.cancel()
+        collageJob = null
+        clearCollageCache()
+        super.onCleared()
+    }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
