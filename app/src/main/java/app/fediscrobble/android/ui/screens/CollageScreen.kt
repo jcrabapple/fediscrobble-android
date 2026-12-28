@@ -76,6 +76,7 @@ fun CollageScreen(
     onBack: () -> Unit,
     onGenerate: (CollageSpec) -> Unit,
     onShareError: (String) -> Unit,
+    onRefresh: () -> Unit = { onGenerate(state.spec) },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -222,7 +223,7 @@ fun CollageScreen(
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
-                        onClick = { onGenerate(state.spec) },
+                        onClick = onRefresh,
                         enabled = !state.loading,
                         border = BorderStroke(1.dp, FediColors.ControlBorder),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),

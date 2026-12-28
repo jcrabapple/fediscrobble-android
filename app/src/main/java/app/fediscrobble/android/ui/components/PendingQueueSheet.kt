@@ -19,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -30,7 +29,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,7 +44,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
 import app.fediscrobble.android.scrobble.ScrobbleSyncWorker
-import app.fediscrobble.android.ui.screens.fediTextFieldColors
 import app.fediscrobble.android.ui.theme.FediColors
 import java.time.Instant
 import java.time.ZoneId
@@ -407,82 +404,6 @@ private fun PendingQueueItemCard(
             }
         }
     }
-}
-
-@Composable
-fun FixTagDialog(
-    initialArtist: String,
-    initialTrack: String,
-    initialAlbum: String,
-    onDismiss: () -> Unit,
-    onSave: (artist: String, track: String, album: String) -> Unit,
-    title: String = "Fix track tags",
-    subtitle: String = "Applies before this spin commits to FediScrobble.",
-    confirmLabel: String = "Save",
-) {
-    var artist by remember(initialArtist) { mutableStateOf(initialArtist) }
-    var track by remember(initialTrack) { mutableStateOf(initialTrack) }
-    var album by remember(initialAlbum) { mutableStateOf(initialAlbum) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = FediColors.Surface,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FediColors.Muted,
-                )
-                OutlinedTextField(
-                    value = track,
-                    onValueChange = { track = it },
-                    label = { Text("Track") },
-                    singleLine = true,
-                    colors = fediTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = artist,
-                    onValueChange = { artist = it },
-                    label = { Text("Artist") },
-                    singleLine = true,
-                    colors = fediTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = album,
-                    onValueChange = { album = it },
-                    label = { Text("Album (optional)") },
-                    singleLine = true,
-                    colors = fediTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(artist, track, album) },
-                enabled = artist.isNotBlank() && track.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = FediColors.Accent,
-                    contentColor = FediColors.AccentInk,
-                ),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(confirmLabel)
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Cancel")
-            }
-        },
-    )
 }
 
 internal fun formatRelativeEpochSec(epochSec: Long, nowMs: Long = System.currentTimeMillis()): String {
