@@ -80,13 +80,16 @@ fun SettingsScreen(
     onTogglePaused: () -> Unit,
     onThresholdChanged: (Int) -> Unit,
     onCleanYouTubeChanged: (Boolean) -> Unit,
+    onOpenPendingQueue: () -> Unit,
     onSyncNow: () -> Unit,
+    onRetryFailed: () -> Unit,
     onClearFailed: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var showSignOutDialog by remember { mutableStateOf(false) }
+    var showClearFailedDialog by remember { mutableStateOf(false) }
     var sliderVal by remember(settings.thresholdPercent) {
         mutableFloatStateOf(settings.thresholdPercent.toFloat())
     }
@@ -363,6 +366,16 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             OutlinedButton(
+                                onClick = onOpenPendingQueue,
+                                shape = FediColors.ControlShape,
+                                border = BorderStroke(1.dp, FediColors.ControlBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                            ) {
+                                Text("View queue")
+                            }
+                            OutlinedButton(
                                 onClick = onSyncNow,
                                 enabled = pendingCount > 0,
                                 shape = FediColors.ControlShape,
@@ -373,9 +386,27 @@ fun SettingsScreen(
                             ) {
                                 Text("Sync now")
                             }
-                            if (failedCount > 0) {
+                        }
+                        if (failedCount > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Button(
+                                    onClick = onRetryFailed,
+                                    shape = FediColors.ControlShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = FediColors.Accent,
+                                        contentColor = FediColors.AccentInk,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp),
+                                ) {
+                                    Text("Retry failed")
+                                }
                                 OutlinedButton(
-                                    onClick = onClearFailed,
+                                    onClick = { showClearFailedDialog = true },
                                     shape = FediColors.ControlShape,
                                     border = BorderStroke(1.dp, FediColors.Danger.copy(alpha = 0.6f)),
                                     modifier = Modifier
@@ -434,6 +465,43 @@ fun SettingsScreen(
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showClearFailedDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearFailedDialog = false },
+            containerColor = FediColors.Surface,
+            title = { Text("Clear failed scrobbles?") },
+            text = {
+                Text(
+                    text = "Permanently remove $failedCount failed scrobble${if (failedCount == 1) "" else "s"} from the offline queue? You can inspect or retry them from View queue instead.",
+                    color = FediColors.Muted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearFailedDialog = false
+                        onClearFailed()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = FediColors.Danger,
+                        contentColor = Color(0xFF2B070C),
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Clear failed")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showClearFailedDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     if (showSignOutDialog) {

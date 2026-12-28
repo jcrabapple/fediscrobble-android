@@ -12,6 +12,7 @@ import app.fediscrobble.android.auth.AuthCallbackResult
 import app.fediscrobble.android.auth.PkceHelper
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.local.CachedSpinEntity
+import app.fediscrobble.android.data.local.PendingScrobbleEntity
 import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.remote.ApiException
 import app.fediscrobble.android.scrobble.ActiveTrackUiState
@@ -69,6 +70,10 @@ class MainViewModel(
     val failedCount: StateFlow<Int> = container.database.pendingScrobbleDao()
         .observeFailedCount()
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    val pendingScrobbles: StateFlow<List<PendingScrobbleEntity>> = container.database.pendingScrobbleDao()
+        .observeAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val diagnostics: StateFlow<ListenerDiagnostics> = ListenerStateBus.diagnostics
 
@@ -272,6 +277,7 @@ class MainViewModel(
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken() ?: return@launch
             if (!cur.isConnected) return@launch
+            container.enqueueSync()
             _uiState.value = _uiState.value.copy(refreshing = true)
             try {
                 val home = container.api.fetchHome(cur.serverOrigin, token, cur.username)
@@ -519,6 +525,54 @@ class MainViewModel(
             bannerMessage = "Queued offline sync",
             bannerIsError = false,
         )
+    }
+
+    fun retryPendingItem(id: Long) {
+        viewModelScope.launch {
+            container.database.pendingScrobbleDao().resetAttempts(id)
+            container.enqueueSync()
+            _uiState.value = _uiState.value.copy(
+                bannerMessage = "Retrying queued spin",
+                bannerIsError = false,
+            )
+        }
+    }
+
+    fun retryAllFailed() {
+        viewModelScope.launch {
+            container.database.pendingScrobbleDao().resetAllFailed()
+            container.enqueueSync()
+            _uiState.value = _uiState.value.copy(
+                bannerMessage = "Retrying failed spins",
+                bannerIsError = false,
+            )
+        }
+    }
+
+    fun editAndRetryPendingItem(id: Long, artist: String, track: String, album: String) {
+        val cleanArtist = artist.trim()
+        val cleanTrack = track.trim()
+        val cleanAlbum = album.trim()
+        if (cleanArtist.isEmpty() || cleanTrack.isEmpty()) return
+        viewModelScope.launch {
+            container.database.pendingScrobbleDao().updateMetadataAndReset(
+                id = id,
+                artist = cleanArtist,
+                track = cleanTrack,
+                album = cleanAlbum,
+            )
+            container.enqueueSync()
+            _uiState.value = _uiState.value.copy(
+                bannerMessage = "Updated tags and queued retry",
+                bannerIsError = false,
+            )
+        }
+    }
+
+    fun deletePendingItem(id: Long) {
+        viewModelScope.launch {
+            container.database.pendingScrobbleDao().deleteById(id)
+        }
     }
 
     fun clearFailedQueue() {

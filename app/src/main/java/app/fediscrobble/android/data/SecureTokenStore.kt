@@ -26,7 +26,7 @@ private val Context.tokenDataStore: DataStore<Preferences> by preferencesDataSto
     name = "fediscrobble_secure_token"
 )
 
-class SecureTokenStore(private val context: Context) {
+open class SecureTokenStore(private val context: Context) {
     private val keyAlias = "fediscrobble_token_aes_key"
     private val encryptedTokenKey = stringPreferencesKey("encrypted_token_v1")
     private val mutex = Mutex()
@@ -36,7 +36,7 @@ class SecureTokenStore(private val context: Context) {
         decryptSafe(encoded)
     }
 
-    suspend fun getToken(): String? = tokenFlow.first()
+    open suspend fun getToken(): String? = tokenFlow.first()
 
     suspend fun saveToken(token: String) {
         val clean = token.trim()

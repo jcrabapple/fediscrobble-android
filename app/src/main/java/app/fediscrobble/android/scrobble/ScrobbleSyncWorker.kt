@@ -16,8 +16,11 @@ class ScrobbleSyncWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
 
+    internal var containerOverride: app.fediscrobble.android.AppContainer? = null
+
     override suspend fun doWork(): Result {
-        val container = (applicationContext as FediScrobbleApplication).container
+        val container = containerOverride
+            ?: (applicationContext as FediScrobbleApplication).container
         val settings = container.settingsRepository.current()
         val token = container.tokenStore.getToken()
 
@@ -95,6 +98,23 @@ class ScrobbleSyncWorker(
             var cursorListenedAt: Long? = null
             var cursorId: Long? = null
 
+            suspend fun finishRetry(errorMessage: String): Result {
+                if (syncedCount > 0) {
+                    onRefreshHome()
+                }
+                ListenerStateBus.update {
+                    it.copy(
+                        lastSyncSummary = if (syncedCount > 0) {
+                            "Synced $syncedCount spin${if (syncedCount == 1) "" else "s"}"
+                        } else {
+                            it.lastSyncSummary
+                        },
+                        lastSyncError = errorMessage,
+                    )
+                }
+                return Result.retry()
+            }
+
             while (true) {
                 val batch = if (cursorListenedAt != null && cursorId != null) {
                     dao.listEligibleOldestAfter(
@@ -127,8 +147,11 @@ class ScrobbleSyncWorker(
                         is SingleItemOutcome.NonTransientFailure -> {
                             hadNonTransientFailure = true
                         }
-                        is SingleItemOutcome.Abort -> {
-                            return outcome.result
+                        is SingleItemOutcome.AbortAuth -> {
+                            return Result.failure()
+                        }
+                        is SingleItemOutcome.AbortRetry -> {
+                            return finishRetry(outcome.errorMessage)
                         }
                     }
                 } else {
@@ -153,23 +176,25 @@ class ScrobbleSyncWorker(
                                         hadNonTransientFailure = true
                                     }
                                 }
-                                is IsolationOutcome.Abort -> {
-                                    return isolated.result
+                                is IsolationOutcome.AbortAuth -> {
+                                    return Result.failure()
+                                }
+                                is IsolationOutcome.AbortRetry -> {
+                                    syncedCount += isolated.syncedCount
+                                    return finishRetry(isolated.errorMessage)
                                 }
                             }
+                        } else if (err.isTransient()) {
+                            dao.recordTransientErrorByIds(batch.map { it.id }, err.message)
+                            return finishRetry(err.message)
                         } else {
                             dao.recordFailureByIds(batch.map { it.id }, err.message)
-                            if (err.isTransient()) {
-                                ListenerStateBus.update { it.copy(lastSyncError = err.message) }
-                                return Result.retry()
-                            }
                             hadNonTransientFailure = true
                         }
                     } catch (err: Exception) {
                         val msg = err.message ?: "Sync failed"
-                        dao.recordFailureByIds(batch.map { it.id }, msg)
-                        ListenerStateBus.update { it.copy(lastSyncError = msg) }
-                        return Result.retry()
+                        dao.recordTransientErrorByIds(batch.map { it.id }, msg)
+                        return finishRetry(msg)
                     }
                 }
 
@@ -211,11 +236,20 @@ class ScrobbleSyncWorker(
                     is SingleItemOutcome.NonTransientFailure -> {
                         hadNonTransientFailure = true
                     }
-                    is SingleItemOutcome.Abort -> {
+                    is SingleItemOutcome.AbortAuth -> {
                         if (succeededIds.isNotEmpty()) {
                             dao.deleteByIds(succeededIds)
                         }
-                        return IsolationOutcome.Abort(outcome.result)
+                        return IsolationOutcome.AbortAuth
+                    }
+                    is SingleItemOutcome.AbortRetry -> {
+                        if (succeededIds.isNotEmpty()) {
+                            dao.deleteByIds(succeededIds)
+                        }
+                        return IsolationOutcome.AbortRetry(
+                            syncedCount = succeededIds.size,
+                            errorMessage = outcome.errorMessage,
+                        )
                     }
                 }
             }
@@ -253,19 +287,18 @@ class ScrobbleSyncWorker(
             } catch (err: ApiException) {
                 if (err.isAuthError) {
                     handleAuthExpired(onAuthExpired)
-                    return SingleItemOutcome.Abort(Result.failure())
+                    return SingleItemOutcome.AbortAuth
+                }
+                if (err.isTransient()) {
+                    dao.recordTransientError(item.id, err.message)
+                    return SingleItemOutcome.AbortRetry(err.message)
                 }
                 dao.recordFailure(item.id, err.message)
-                if (err.isTransient()) {
-                    ListenerStateBus.update { it.copy(lastSyncError = err.message) }
-                    return SingleItemOutcome.Abort(Result.retry())
-                }
                 SingleItemOutcome.NonTransientFailure
             } catch (err: Exception) {
                 val msg = err.message ?: "Sync failed"
-                dao.recordFailure(item.id, msg)
-                ListenerStateBus.update { it.copy(lastSyncError = msg) }
-                SingleItemOutcome.Abort(Result.retry())
+                dao.recordTransientError(item.id, msg)
+                SingleItemOutcome.AbortRetry(msg)
             }
         }
 
@@ -292,7 +325,8 @@ class ScrobbleSyncWorker(
         private sealed interface SingleItemOutcome {
             data object Synced : SingleItemOutcome
             data object NonTransientFailure : SingleItemOutcome
-            data class Abort(val result: Result) : SingleItemOutcome
+            data object AbortAuth : SingleItemOutcome
+            data class AbortRetry(val errorMessage: String) : SingleItemOutcome
         }
 
         private sealed interface IsolationOutcome {
@@ -300,7 +334,11 @@ class ScrobbleSyncWorker(
                 val syncedCount: Int,
                 val hadNonTransientFailure: Boolean,
             ) : IsolationOutcome
-            data class Abort(val result: Result) : IsolationOutcome
+            data object AbortAuth : IsolationOutcome
+            data class AbortRetry(
+                val syncedCount: Int,
+                val errorMessage: String,
+            ) : IsolationOutcome
         }
     }
 }

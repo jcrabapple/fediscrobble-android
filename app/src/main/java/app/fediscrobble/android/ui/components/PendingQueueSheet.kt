@@ -1,0 +1,501 @@
+package app.fediscrobble.android.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.fediscrobble.android.data.local.PendingScrobbleEntity
+import app.fediscrobble.android.scrobble.ScrobbleSyncWorker
+import app.fediscrobble.android.ui.screens.fediTextFieldColors
+import app.fediscrobble.android.ui.theme.FediColors
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PendingQueueSheet(
+    items: List<PendingScrobbleEntity>,
+    onDismiss: () -> Unit,
+    onSyncNow: () -> Unit,
+    onRetryAll: () -> Unit,
+    onRetryItem: (Long) -> Unit,
+    onEditAndRetry: (id: Long, artist: String, track: String, album: String) -> Unit,
+    onDeleteItem: (Long) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = FediColors.Surface,
+        contentColor = FediColors.Ink,
+        scrimColor = FediColors.Bg.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(color = FediColors.ControlBorder)
+        },
+    ) {
+        PendingQueueSheetContent(
+            items = items,
+            onSyncNow = onSyncNow,
+            onRetryAll = onRetryAll,
+            onRetryItem = onRetryItem,
+            onEditAndRetry = onEditAndRetry,
+            onDeleteItem = onDeleteItem,
+        )
+    }
+}
+
+@Composable
+internal fun PendingQueueSheetContent(
+    items: List<PendingScrobbleEntity>,
+    onSyncNow: () -> Unit,
+    onRetryAll: () -> Unit,
+    onRetryItem: (Long) -> Unit,
+    onEditAndRetry: (id: Long, artist: String, track: String, album: String) -> Unit,
+    onDeleteItem: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var editingItem by remember { mutableStateOf<PendingScrobbleEntity?>(null) }
+
+    val failedCount = items.count { it.attempts >= ScrobbleSyncWorker.MAX_ATTEMPTS }
+    val queuedCount = (items.size - failedCount).coerceAtLeast(0)
+    val hasRetryableErrors = items.any { it.attempts > 0 || !it.lastError.isNullOrBlank() }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Pending queue",
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (failedCount > 0) {
+                        "$queuedCount queued · $failedCount failed"
+                    } else {
+                        "$queuedCount queued"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FediColors.Muted,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+
+            OutlinedButton(
+                onClick = onSyncNow,
+                enabled = items.isNotEmpty(),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, FediColors.ControlBorder),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Sync now", maxLines = 1)
+            }
+
+            Button(
+                onClick = onRetryAll,
+                enabled = hasRetryableErrors,
+                shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = FediColors.Accent,
+                    contentColor = FediColors.AccentInk,
+                ),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Retry all", maxLines = 1)
+            }
+        }
+
+        if (items.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Queue is empty",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = "All offline scrobbles have been synced.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FediColors.Muted,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(items, key = { it.id }) { item ->
+                    PendingQueueItemCard(
+                        item = item,
+                        onRetry = { onRetryItem(item.id) },
+                        onEdit = { editingItem = item },
+                        onDelete = { onDeleteItem(item.id) },
+                    )
+                }
+            }
+        }
+    }
+
+    editingItem?.let { target ->
+        FixTagDialog(
+            initialArtist = target.artist,
+            initialTrack = target.track,
+            initialAlbum = target.album,
+            title = "Edit & retry",
+            subtitle = "Updates track tags, resets retry attempts, and syncs this spin.",
+            confirmLabel = "Save & retry",
+            onDismiss = { editingItem = null },
+            onSave = { artist, track, album ->
+                onEditAndRetry(target.id, artist, track, album)
+                editingItem = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun PendingQueueItemCard(
+    item: PendingScrobbleEntity,
+    onRetry: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val isFailed = item.attempts >= ScrobbleSyncWorker.MAX_ATTEMPTS
+    val hasError = isFailed || item.attempts > 0 || !item.lastError.isNullOrBlank()
+    val metadataLine = listOfNotNull(
+        item.artist.takeIf { it.isNotBlank() },
+        item.album.takeIf { it.isNotBlank() },
+        formatRelativeEpochSec(item.listenedAtEpochSec).takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
+
+    Surface(
+        shape = FediColors.PanelShape,
+        color = FediColors.SurfaceRaised,
+        border = BorderStroke(
+            1.dp,
+            if (hasError) FediColors.Warm.copy(alpha = 0.45f) else FediColors.Line,
+        ),
+    ) {
+        if (hasError) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.track,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = metadataLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FediColors.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Surface(
+                        color = FediColors.Warm.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            text = if (isFailed) {
+                                "Failed (${item.attempts}/${ScrobbleSyncWorker.MAX_ATTEMPTS})"
+                            } else {
+                                "Retrying (${item.attempts}/${ScrobbleSyncWorker.MAX_ATTEMPTS})"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = FediColors.Warm,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                if (!item.lastError.isNullOrBlank()) {
+                    Text(
+                        text = item.lastError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FediColors.Warm,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                HorizontalDivider(color = FediColors.Line)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TextButton(
+                            onClick = onRetry,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = FediColors.Accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Retry",
+                                color = FediColors.Accent,
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                        TextButton(
+                            onClick = onEdit,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = null,
+                                tint = FediColors.Ink,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Edit",
+                                color = FediColors.Ink,
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete ${item.track}",
+                            tint = FediColors.Danger,
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.track,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = metadataLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FediColors.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Queued · waiting for connection",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = FediColors.Muted.copy(alpha = 0.85f),
+                    )
+                }
+
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "Edit ${item.track}",
+                        tint = FediColors.Muted,
+                    )
+                }
+
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Delete ${item.track}",
+                        tint = FediColors.Muted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FixTagDialog(
+    initialArtist: String,
+    initialTrack: String,
+    initialAlbum: String,
+    onDismiss: () -> Unit,
+    onSave: (artist: String, track: String, album: String) -> Unit,
+    title: String = "Fix track tags",
+    subtitle: String = "Applies before this spin commits to FediScrobble.",
+    confirmLabel: String = "Save",
+) {
+    var artist by remember(initialArtist) { mutableStateOf(initialArtist) }
+    var track by remember(initialTrack) { mutableStateOf(initialTrack) }
+    var album by remember(initialAlbum) { mutableStateOf(initialAlbum) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FediColors.Surface,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FediColors.Muted,
+                )
+                OutlinedTextField(
+                    value = track,
+                    onValueChange = { track = it },
+                    label = { Text("Track") },
+                    singleLine = true,
+                    colors = fediTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = artist,
+                    onValueChange = { artist = it },
+                    label = { Text("Artist") },
+                    singleLine = true,
+                    colors = fediTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = album,
+                    onValueChange = { album = it },
+                    label = { Text("Album (optional)") },
+                    singleLine = true,
+                    colors = fediTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(artist, track, album) },
+                enabled = artist.isNotBlank() && track.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = FediColors.Accent,
+                    contentColor = FediColors.AccentInk,
+                ),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+internal fun formatRelativeEpochSec(epochSec: Long, nowMs: Long = System.currentTimeMillis()): String {
+    if (epochSec <= 0L) return ""
+    val instant = Instant.ofEpochSecond(epochSec)
+    val diffSec = ((nowMs - instant.toEpochMilli()) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "just now"
+        diffSec < 3600L -> "${diffSec / 60L}m ago"
+        diffSec < 86_400L -> "${diffSec / 3600L}h ago"
+        diffSec < 2_592_000L -> "${diffSec / 86_400L}d ago"
+        else -> DateTimeFormatter.ofPattern("MMM d")
+            .withZone(ZoneId.systemDefault())
+            .format(instant)
+    }
+}
