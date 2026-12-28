@@ -1,6 +1,13 @@
 package app.fediscrobble.android.data.remote
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -14,6 +21,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ApiException(
     val statusCode: Int?,
@@ -875,9 +883,21 @@ class FediScrobbleApi(
         executeCall(builder.build())
     }
 
-    private fun executeCall(request: Request): String {
+    private suspend fun executeCall(request: Request): String = coroutineScope {
+        val call = client.newCall(request)
+        val completed = AtomicBoolean(false)
+        val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!completed.get()) {
+                    call.cancel()
+                }
+            }
+        }
         try {
-            client.newCall(request).execute().use { response ->
+            currentCoroutineContext().ensureActive()
+            call.execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val parsedError = runCatching {
@@ -888,12 +908,19 @@ class FediScrobbleApi(
                         ?: text.take(200).ifBlank { "HTTP ${response.code}" }
                     throw ApiException(response.code, snippet)
                 }
-                return text
+                text
             }
+        } catch (ce: CancellationException) {
+            call.cancel()
+            throw ce
         } catch (err: ApiException) {
             throw err
         } catch (err: IOException) {
+            currentCoroutineContext().ensureActive()
             throw ApiException(null, err.message ?: "Network error")
+        } finally {
+            completed.set(true)
+            cancelWatcher.cancel()
         }
     }
 

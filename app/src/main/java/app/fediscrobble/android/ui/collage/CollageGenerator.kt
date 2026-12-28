@@ -13,12 +13,25 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 data class CollageTileData(
@@ -43,6 +56,9 @@ data class CollageSpec(
 }
 
 object CollageGenerator {
+    const val MAX_CONCURRENT_COVER_FETCHES = 6
+    const val MAX_COVER_URLS = 25
+
     private val VINYL_LABEL_COLORS = listOf(
         0xFF2EE5B5.toInt() to 0xFF0E7C61.toInt(),
         0xFFFF8A5B.toInt() to 0xFFB8421B.toInt(),
@@ -229,22 +245,75 @@ object CollageGenerator {
         urls: List<String>,
         maxEdgePx: Int = 300,
     ): Map<String, Bitmap> = withContext(Dispatchers.IO) {
-        val result = LinkedHashMap<String, Bitmap>()
-        for (url in urls.distinct().take(25)) {
-            if (!url.startsWith("https://") && !url.startsWith("http://")) continue
-            runCatching {
-                val req = Request.Builder().url(url).get().build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val bytes = resp.body?.bytes() ?: return@use
-                    val decoded = decodeSampledBitmap(bytes, maxEdgePx)
-                    if (decoded != null) {
-                        result[url] = decoded
+        val validUrls = urls
+            .asSequence()
+            .filter { it.startsWith("https://") || it.startsWith("http://") }
+            .distinct()
+            .take(MAX_COVER_URLS)
+            .toList()
+        if (validUrls.isEmpty()) return@withContext emptyMap()
+
+        val semaphore = Semaphore(MAX_CONCURRENT_COVER_FETCHES)
+        val entries = coroutineScope {
+            validUrls.map { url ->
+                async {
+                    semaphore.withPermit {
+                        fetchSingleCoverBitmap(client, url, maxEdgePx)?.let { url to it }
                     }
                 }
+            }.awaitAll()
+        }
+        val result = LinkedHashMap<String, Bitmap>(entries.size)
+        for (entry in entries) {
+            if (entry != null) {
+                result[entry.first] = entry.second
             }
         }
         result
+    }
+
+    private suspend fun fetchSingleCoverBitmap(
+        client: OkHttpClient,
+        url: String,
+        maxEdgePx: Int,
+    ): Bitmap? = coroutineScope {
+        val req = Request.Builder().url(url).get().build()
+        val call = client.newCall(req)
+        val completed = AtomicBoolean(false)
+        val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!completed.get()) {
+                    call.cancel()
+                }
+            }
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            call.execute().use { resp ->
+                currentCoroutineContext().ensureActive()
+                if (!resp.isSuccessful) return@coroutineScope null
+                val bytes = resp.body?.bytes() ?: return@coroutineScope null
+                if (bytes.isEmpty()) return@coroutineScope null
+                currentCoroutineContext().ensureActive()
+                val decoded = decodeSampledBitmap(bytes, maxEdgePx)
+                if (decoded != null && !currentCoroutineContext().isActive) {
+                    decoded.recycle()
+                    currentCoroutineContext().ensureActive()
+                }
+                decoded
+            }
+        } catch (ce: CancellationException) {
+            call.cancel()
+            throw ce
+        } catch (_: Throwable) {
+            currentCoroutineContext().ensureActive()
+            null
+        } finally {
+            completed.set(true)
+            cancelWatcher.cancel()
+        }
     }
 
     fun decodeSampledBitmap(bytes: ByteArray, maxEdgePx: Int): Bitmap? {

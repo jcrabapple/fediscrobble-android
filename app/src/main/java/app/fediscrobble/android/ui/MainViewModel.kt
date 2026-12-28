@@ -2,6 +2,7 @@ package app.fediscrobble.android.ui
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.os.Build
 import androidx.lifecycle.ViewModel
@@ -47,7 +48,9 @@ import app.fediscrobble.android.ui.screens.HistoryUiState
 import app.fediscrobble.android.ui.screens.SearchUiState
 import app.fediscrobble.android.ui.screens.utcDatePickerMillisToLocalDate
 import app.fediscrobble.android.ui.widget.WidgetRefreshWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -101,6 +104,16 @@ data class NotificationBlockRequest(
 
 class MainViewModel(
     private val container: AppContainer,
+    private val isNotificationAccessGranted: () -> Boolean = {
+        ListenerStateBus.isNotificationAccessGranted(container.appContext)
+    },
+    private val isBatteryUnrestrictedProvider: () -> Boolean = {
+        ListenerStateBus.isBatteryOptimizationIgnored(container.appContext)
+    },
+    private val requestRebindAction: () -> Boolean = {
+        ListenerStateBus.requestListenerRebind(container.appContext)
+    },
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = container.settingsRepository.settingsFlow
@@ -152,10 +165,13 @@ class MainViewModel(
     private val _players = MutableStateFlow<List<DiscoveredPlayerUi>>(emptyList())
     val players: StateFlow<List<DiscoveredPlayerUi>> = _players.asStateFlow()
 
-    private val _listenerGranted = MutableStateFlow(
-        ListenerStateBus.isNotificationAccessGranted(container.appContext)
-    )
+    private val _listenerGranted = MutableStateFlow(isNotificationAccessGranted())
     val listenerGranted: StateFlow<Boolean> = _listenerGranted.asStateFlow()
+
+    private val _batteryUnrestricted = MutableStateFlow(isBatteryUnrestrictedProvider())
+    val batteryUnrestricted: StateFlow<Boolean> = _batteryUnrestricted.asStateFlow()
+
+    private var lastAutoRebindAtMs: Long? = null
 
     private val _launchBrowserEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val launchBrowserEvents: SharedFlow<String> = _launchBrowserEvents.asSharedFlow()
@@ -184,6 +200,21 @@ class MainViewModel(
 
     private val _collageState = MutableStateFlow(CollageUiState())
     val collageState: StateFlow<CollageUiState> = _collageState.asStateFlow()
+
+    private data class CollageDataKey(
+        val category: String,
+        val period: String,
+        val gridSize: Int,
+        val tileSizePx: Int,
+        val serverOrigin: String,
+        val handle: String,
+    )
+
+    private var collageJob: Job? = null
+    private var collageGeneration: Long = 0L
+    private var cachedCollageKey: CollageDataKey? = null
+    private var cachedCollageTiles: List<CollageTileData>? = null
+    private var cachedCollageBitmaps: Map<String, Bitmap>? = null
 
     private val _automationSecretPreview = MutableStateFlow<String?>(null)
     val automationSecretPreview: StateFlow<String?> = _automationSecretPreview.asStateFlow()
@@ -219,7 +250,34 @@ class MainViewModel(
     }
 
     fun recheckPermissions() {
-        _listenerGranted.value = ListenerStateBus.isNotificationAccessGranted(container.appContext)
+        val granted = isNotificationAccessGranted()
+        _listenerGranted.value = granted
+        _batteryUnrestricted.value = isBatteryUnrestrictedProvider()
+        if (granted && !diagnostics.value.listenerBound) {
+            val now = clockMs()
+            val last = lastAutoRebindAtMs
+            if (last == null || now - last >= AUTO_REBIND_COOLDOWN_MS) {
+                lastAutoRebindAtMs = now
+                requestRebindAction()
+            }
+        }
+    }
+
+    fun requestListenerRebind() {
+        lastAutoRebindAtMs = clockMs()
+        val requested = requestRebindAction()
+        if (requested) {
+            setBanner("Requested Android to reconnect the playback listener.")
+        } else {
+            setBanner(
+                "Could not reconnect listener automatically. Open Notification Access settings to toggle it.",
+                isError = true,
+            )
+        }
+    }
+
+    companion object {
+        internal const val AUTO_REBIND_COOLDOWN_MS = 30_000L
     }
 
     fun clearBanner() {
@@ -1875,13 +1933,62 @@ class MainViewModel(
 
     // ==================== Wave 2: Collage Generator ====================
 
-    fun generateCollage(spec: CollageSpec) {
-        _collageState.value = _collageState.value.copy(spec = spec, loading = true, error = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            val handle = cur.handle.ifBlank { cur.username }
-            runCatching {
+    fun generateCollage(spec: CollageSpec, forceRefresh: Boolean = false) {
+        val generation = ++collageGeneration
+        collageJob?.cancel()
+        val canReuseLikely = !forceRefresh &&
+            cachedCollageTiles != null &&
+            cachedCollageBitmaps != null &&
+            cachedCollageKey?.let {
+                it.category == spec.category &&
+                    it.period == spec.period &&
+                    it.gridSize == spec.clampedGridSize &&
+                    it.tileSizePx == spec.tileSizePx
+            } == true
+        _collageState.value = _collageState.value.copy(
+            spec = spec,
+            loading = !canReuseLikely,
+            error = null,
+        )
+        collageJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val handle = cur.handle.ifBlank { cur.username }
+                val dataKey = CollageDataKey(
+                    category = spec.category,
+                    period = spec.period,
+                    gridSize = spec.clampedGridSize,
+                    tileSizePx = spec.tileSizePx,
+                    serverOrigin = cur.serverOrigin,
+                    handle = handle,
+                )
+
+                val existingTiles = cachedCollageTiles
+                val existingBitmaps = cachedCollageBitmaps
+                if (!forceRefresh && cachedCollageKey == dataKey && existingTiles != null && existingBitmaps != null) {
+                    val rendered = withContext(Dispatchers.Default) {
+                        CollageGenerator.renderCollageBitmap(spec, existingTiles, existingBitmaps)
+                    }
+                    if (collageGeneration == generation) {
+                        _collageState.value = _collageState.value.copy(
+                            spec = spec,
+                            loading = false,
+                            items = existingTiles,
+                            previewBitmap = rendered,
+                            error = null,
+                        )
+                    }
+                    return@launch
+                }
+
+                if (cachedCollageKey != dataKey) {
+                    clearCollageCache()
+                }
+                if (collageGeneration == generation && !_collageState.value.loading) {
+                    _collageState.value = _collageState.value.copy(loading = true)
+                }
+
+                val token = container.tokenStore.getToken()
                 val chart = container.api.fetchActorCharts(
                     origin = cur.serverOrigin,
                     token = token,
@@ -1904,23 +2011,43 @@ class MainViewModel(
                     )
                 }
                 val urls = tiles.mapNotNull { it.coverUrl }
-                val bitmaps = CollageGenerator.fetchCoverBitmaps(container.okHttpClient, urls, maxEdgePx = spec.tileSizePx)
+                val bitmaps = CollageGenerator.fetchCoverBitmaps(
+                    client = container.coverArtOkHttpClient,
+                    urls = urls,
+                    maxEdgePx = spec.tileSizePx,
+                )
                 val rendered = withContext(Dispatchers.Default) {
                     CollageGenerator.renderCollageBitmap(spec, tiles, bitmaps)
                 }
-                _collageState.value = _collageState.value.copy(
-                    loading = false,
-                    items = tiles,
-                    previewBitmap = rendered,
-                    error = null,
-                )
-            }.onFailure { err ->
-                _collageState.value = _collageState.value.copy(
-                    loading = false,
-                    error = err.message ?: "Could not generate collage.",
-                )
+                if (collageGeneration == generation) {
+                    cachedCollageKey = dataKey
+                    cachedCollageTiles = tiles
+                    cachedCollageBitmaps = bitmaps
+                    _collageState.value = _collageState.value.copy(
+                        spec = spec,
+                        loading = false,
+                        items = tiles,
+                        previewBitmap = rendered,
+                        error = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (collageGeneration == generation) {
+                    _collageState.value = _collageState.value.copy(
+                        loading = false,
+                        error = err.message ?: "Could not generate collage.",
+                    )
+                }
             }
         }
+    }
+
+    private fun clearCollageCache() {
+        cachedCollageKey = null
+        cachedCollageTiles = null
+        cachedCollageBitmaps = null
     }
 
     // ==================== Wave 2: Appearance, Digests, Automation, Proxy ====================
@@ -2330,6 +2457,10 @@ class MainViewModel(
             container.database.cachedSpinDao().clearAll()
             container.database.pendingScrobbleDao().clearAll()
             container.tracker.reset()
+            collageJob?.cancel()
+            collageJob = null
+            clearCollageCache()
+            _collageState.value = CollageUiState()
         }
     }
 
@@ -2415,6 +2546,13 @@ class MainViewModel(
     }
 
     private fun skipBlank(s: String): String = s.trim().ifEmpty { AppSettings.DEFAULT_ORIGIN }
+
+    override fun onCleared() {
+        collageJob?.cancel()
+        collageJob = null
+        clearCollageCache()
+        super.onCleared()
+    }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

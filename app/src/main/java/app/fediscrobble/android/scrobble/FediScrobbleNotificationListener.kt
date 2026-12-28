@@ -10,6 +10,7 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
@@ -56,6 +57,18 @@ object ListenerStateBus {
 
     fun isNotificationAccessGranted(context: Context): Boolean =
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+
+    fun isBatteryOptimizationIgnored(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
+    }
+
+    fun requestListenerRebind(context: Context): Boolean = runCatching {
+        NotificationListenerService.requestRebind(
+            ComponentName(context, FediScrobbleNotificationListener::class.java)
+        )
+        true
+    }.getOrDefault(false)
 }
 
 class FediScrobbleNotificationListener : NotificationListenerService() {
