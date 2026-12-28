@@ -53,7 +53,7 @@ class OngoingNotificationActionReceiver : BroadcastReceiver() {
                 ) {
                     container.tracker.skipCurrent()
                     val updated = container.tracker.activeState.value
-                    container.ongoingNotificationManager.update(
+                    container.ongoingNotificationManager.updateOnBackground(
                         active = updated,
                         enabled = settings.showOngoingNotification,
                         paused = settings.scrobblingPaused,
@@ -80,7 +80,7 @@ class OngoingNotificationActionReceiver : BroadcastReceiver() {
                     )
                     if (active != null && active.artist == targetArtist && active.track == targetTrack) {
                         container.setNowPlayingLoved(nextLoved)
-                        container.ongoingNotificationManager.update(
+                        container.ongoingNotificationManager.updateOnBackground(
                             active = active,
                             enabled = settings.showOngoingNotification,
                             paused = settings.scrobblingPaused,

@@ -8,6 +8,8 @@ import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
@@ -21,6 +23,7 @@ import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.data.remote.ApiException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,18 +59,33 @@ object ListenerStateBus {
 }
 
 class FediScrobbleNotificationListener : NotificationListenerService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal var containerOverride: AppContainer? = null
+    internal var workerDispatcherOverride: CoroutineDispatcher? = null
+    internal var onTickCompleted: (() -> Unit)? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var scope: CoroutineScope
     private lateinit var container: AppContainer
 
     private var sessionManager: MediaSessionManager? = null
+    @Volatile
     private var latestSettings = AppSettings()
+    @Volatile
     private var latestSimpleRules: List<SimpleTagRuleEntity> = emptyList()
+    @Volatile
     private var latestRegexRules: List<RegexTagRuleEntity> = emptyList()
+    @Volatile
     private var latestBlocklist: List<BlocklistEntryEntity> = emptyList()
+    @Volatile
     private var latestPendingCount: Int = 0
+    @Volatile
     private var latestLoved: Boolean = false
+    private val callbacksLock = Any()
     private val callbacks = LinkedHashMap<MediaSession.Token, RegisteredController>()
     private var tickerJob: Job? = null
+
+    internal val isTickerActive: Boolean
+        get() = tickerJob?.isActive == true
 
     private var lastSkippedIdentity: String? = null
     private var lastTrackedIdentityForLove: String? = null
@@ -79,6 +97,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     )
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
+        if (!::scope.isInitialized) return@OnActiveSessionsChangedListener
         scope.launch {
             syncControllers(list.orEmpty())
         }
@@ -86,7 +105,9 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
 
     override fun onCreate() {
         super.onCreate()
-        container = (application as FediScrobbleApplication).container
+        container = containerOverride ?: (application as FediScrobbleApplication).container
+        val dispatcher = workerDispatcherOverride ?: container.ongoingNotificationManager.dispatcher
+        scope = CoroutineScope(SupervisorJob() + dispatcher)
         scope.launch {
             container.settingsRepository.settingsFlow.collect { settings ->
                 latestSettings = settings
@@ -115,11 +136,18 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         scope.launch {
             container.database.pendingScrobbleDao().observeCount().collect { count ->
                 latestPendingCount = count
+                updateOngoingNotification()
             }
         }
         scope.launch {
             container.nowPlayingLoved.collect { loved ->
                 latestLoved = loved
+                updateOngoingNotification()
+            }
+        }
+        scope.launch {
+            container.tracker.activeState.collect { active ->
+                syncTickerState(active)
                 updateOngoingNotification()
             }
         }
@@ -147,11 +175,14 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         ListenerStateBus.update {
             it.copy(listenerBound = false, activePackage = null, activeAppName = null)
         }
-        container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
-        container.ongoingNotificationManager.cancel()
+        if (::container.isInitialized) {
+            container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
+            container.ongoingNotificationManager.cancelAsync()
+        }
         clearControllers()
-        tickerJob?.cancel()
-        tickerJob = null
+        if (::scope.isInitialized) {
+            scope.launch { stopTicker() }
+        }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -241,33 +272,44 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) = Unit
 
     override fun onDestroy() {
-        container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
-        container.ongoingNotificationManager.cancel()
-        clearControllers()
+        if (::scope.isInitialized) {
+            scope.cancel()
+        }
         tickerJob?.cancel()
+        tickerJob = null
+        if (::container.isInitialized) {
+            container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
+            container.ongoingNotificationManager.cancelAsync()
+        }
+        clearControllers()
         sessionManager?.removeOnActiveSessionsChangedListener(sessionsListener)
-        scope.cancel()
         super.onDestroy()
     }
 
     private fun clearControllers() {
-        for (entry in callbacks.values) {
-            runCatching { entry.controller.unregisterCallback(entry.callback) }
+        synchronized(callbacksLock) {
+            for (entry in callbacks.values) {
+                runCatching { entry.controller.unregisterCallback(entry.callback) }
+            }
+            callbacks.clear()
         }
-        callbacks.clear()
     }
 
     private suspend fun syncControllers(controllers: List<MediaController>) {
         val nextTokens = controllers.map { it.sessionToken }.toSet()
-        val removed = callbacks.keys.filter { it !in nextTokens }
-        for (tok in removed) {
-            callbacks.remove(tok)?.let { entry ->
-                runCatching { entry.controller.unregisterCallback(entry.callback) }
+        synchronized(callbacksLock) {
+            val removed = callbacks.keys.filter { it !in nextTokens }
+            for (tok in removed) {
+                callbacks.remove(tok)?.let { entry ->
+                    runCatching { entry.controller.unregisterCallback(entry.callback) }
+                }
             }
         }
 
+        val addedPackages = mutableListOf<String>()
         for (controller in controllers) {
-            if (controller.sessionToken !in callbacks) {
+            val shouldRegister = synchronized(callbacksLock) { controller.sessionToken !in callbacks }
+            if (shouldRegister) {
                 val cb = object : MediaController.Callback() {
                     override fun onPlaybackStateChanged(state: PlaybackState?) {
                         scope.launch { evaluateActiveSessions() }
@@ -279,15 +321,23 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
 
                     override fun onSessionDestroyed() {
                         scope.launch {
-                            callbacks.remove(controller.sessionToken)
+                            synchronized(callbacksLock) {
+                                callbacks.remove(controller.sessionToken)
+                            }
                             evaluateActiveSessions()
                         }
                     }
                 }
-                controller.registerCallback(cb)
-                callbacks[controller.sessionToken] = RegisteredController(controller, cb)
-                ensurePlayerRuleRecorded(controller.packageName)
+                controller.registerCallback(cb, mainHandler)
+                synchronized(callbacksLock) {
+                    callbacks[controller.sessionToken] = RegisteredController(controller, cb)
+                }
+                addedPackages += controller.packageName
             }
+        }
+
+        for (pkg in addedPackages) {
+            ensurePlayerRuleRecorded(pkg)
         }
 
         evaluateActiveSessions()
@@ -315,7 +365,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     }
 
     private suspend fun evaluateActiveSessions() {
-        val activeList = callbacks.values.map { it.controller }
+        val activeList = synchronized(callbacksLock) { callbacks.values.map { it.controller } }
         val playingControllers = activeList.filter { isPlayingState(it.playbackState?.state) }
         val candidates = playingControllers.ifEmpty { activeList }
 
@@ -434,12 +484,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         }
 
         updateOngoingNotification()
-
-        if (snapshot != null && isPlaying && !latestSettings.scrobblingPaused) {
-            startTicker()
-        } else {
-            stopTicker()
-        }
+        syncTickerState(active)
     }
 
     private fun syncPlayerRating(artist: String, track: String, album: String, loved: Boolean) {
@@ -468,23 +513,41 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         }
     }
 
+    internal fun syncTickerState(active: ActiveTrackUiState? = container.tracker.activeState.value) {
+        if (shouldRunTicker(active, latestSettings.scrobblingPaused)) {
+            startTicker()
+        } else {
+            stopTicker()
+        }
+    }
+
     private fun startTicker() {
         if (tickerJob?.isActive == true) return
         tickerJob = scope.launch {
-            while (isActive) {
-                delay(1_000L)
-                val config = TrackerConfig(
-                    paused = latestSettings.scrobblingPaused,
-                    privateSession = latestSettings.privateSession,
-                    thresholdPercent = latestSettings.thresholdPercent,
-                    cleanYouTubeTags = latestSettings.cleanYouTubeTags,
-                    simpleRules = latestSimpleRules,
-                    regexRules = latestRegexRules,
-                    blocklistEntries = latestBlocklist,
-                )
-                val effects = container.tracker.tick(config)
-                handleEffects(effects)
-                updateOngoingNotification()
+            try {
+                while (isActive) {
+                    delay(1_000L)
+                    val config = TrackerConfig(
+                        paused = latestSettings.scrobblingPaused,
+                        privateSession = latestSettings.privateSession,
+                        thresholdPercent = latestSettings.thresholdPercent,
+                        cleanYouTubeTags = latestSettings.cleanYouTubeTags,
+                        simpleRules = latestSimpleRules,
+                        regexRules = latestRegexRules,
+                        blocklistEntries = latestBlocklist,
+                    )
+                    val effects = container.tracker.tick(config)
+                    handleEffects(effects)
+                    updateOngoingNotification()
+                    onTickCompleted?.invoke()
+                    if (!shouldRunTicker(container.tracker.activeState.value, latestSettings.scrobblingPaused)) {
+                        break
+                    }
+                }
+            } finally {
+                if (tickerJob === coroutineContext[Job]) {
+                    tickerJob = null
+                }
             }
         }
     }
@@ -604,6 +667,19 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             packageManager.getApplicationLabel(info).toString()
         } catch (_: Throwable) {
             pkg
+        }
+    }
+
+    companion object {
+        internal fun shouldRunTicker(
+            active: ActiveTrackUiState?,
+            scrobblingPaused: Boolean,
+        ): Boolean {
+            if (scrobblingPaused) return false
+            if (active == null) return false
+            if (!active.isPlaying) return false
+            if (active.scrobbled || active.skipped || active.tooShort) return false
+            return true
         }
     }
 }

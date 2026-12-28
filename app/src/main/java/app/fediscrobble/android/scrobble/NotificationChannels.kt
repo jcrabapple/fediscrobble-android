@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import app.fediscrobble.android.R
+import java.util.concurrent.atomic.AtomicBoolean
 
 object NotificationChannels {
     const val CHANNEL_SCROBBLE_ONGOING = "scrobble_ongoing"
@@ -11,8 +12,20 @@ object NotificationChannels {
 
     const val ONGOING_NOTIFICATION_ID = 1001
 
+    private val created = AtomicBoolean(false)
+
+    internal var createChannelsInvoker: (NotificationManager, List<NotificationChannel>) -> Unit =
+        { mgr, channels -> mgr.createNotificationChannels(channels) }
+
+    internal fun resetForTest() {
+        created.set(false)
+        createChannelsInvoker = { mgr, channels -> mgr.createNotificationChannels(channels) }
+    }
+
     fun ensureCreated(context: Context) {
+        if (created.get()) return
         val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (!created.compareAndSet(false, true)) return
 
         val ongoing = NotificationChannel(
             CHANNEL_SCROBBLE_ONGOING,
@@ -34,6 +47,6 @@ object NotificationChannels {
             setShowBadge(true)
         }
 
-        mgr.createNotificationChannels(listOf(ongoing, digests))
+        createChannelsInvoker(mgr, listOf(ongoing, digests))
     }
 }
