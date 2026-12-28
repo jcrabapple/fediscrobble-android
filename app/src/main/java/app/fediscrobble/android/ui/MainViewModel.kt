@@ -1225,10 +1225,10 @@ class MainViewModel(
         viewModelScope.launch {
             container.settingsRepository.setShowOngoingNotification(enabled)
             if (!enabled) {
-                container.ongoingNotificationManager.cancel()
+                container.ongoingNotificationManager.cancelOnBackground()
             } else {
                 val cur = container.settingsRepository.current()
-                container.ongoingNotificationManager.update(
+                container.ongoingNotificationManager.updateOnBackground(
                     active = container.tracker.activeState.value,
                     enabled = true,
                     paused = cur.scrobblingPaused,
@@ -2451,7 +2451,7 @@ class MainViewModel(
                 runCatching { container.api.logoutMobileToken(cur.serverOrigin, token) }
             }
             container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
-            container.ongoingNotificationManager.cancel()
+            container.ongoingNotificationManager.cancelOnBackground()
             container.tokenStore.clearToken()
             container.settingsRepository.clearAccountSession()
             container.database.cachedSpinDao().clearAll()

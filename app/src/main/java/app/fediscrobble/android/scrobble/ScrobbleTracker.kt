@@ -94,9 +94,26 @@ sealed interface TrackerEffect {
     ) : TrackerEffect
 }
 
-class ScrobbleTracker(
+class ScrobbleTracker internal constructor(
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val blocklistMatcher: (
+        artist: String,
+        track: String,
+        album: String,
+        albumArtist: String,
+        packageName: String,
+        entries: List<BlocklistEntryEntity>,
+        rawArtist: String,
+        rawTrack: String,
+        rawAlbum: String,
+        rawAlbumArtist: String,
+    ) -> BlocklistMatch? = BlocklistEngine::findMatch,
 ) {
+    constructor(clockMs: () -> Long = System::currentTimeMillis) : this(
+        clockMs = clockMs,
+        blocklistMatcher = BlocklistEngine::findMatch,
+    )
+
     private data class InternalTrack(
         val identityKey: String,
         val packageName: String,
@@ -129,6 +146,9 @@ class ScrobbleTracker(
         var blockedByRule: Boolean,
         var blockAction: String?,
         var privateOverride: Boolean,
+        var metadataVersion: Int = 0,
+        var lastEvaluatedBlocklist: List<BlocklistEntryEntity>? = null,
+        var lastEvaluatedMetadataVersion: Int = -1,
     )
 
     private val _activeState = MutableStateFlow<ActiveTrackUiState?>(null)
@@ -136,6 +156,7 @@ class ScrobbleTracker(
 
     private var current: InternalTrack? = null
     private var lastThresholdPercent: Int = 50
+    private var lastBlocklistEntries: List<BlocklistEntryEntity> = emptyList()
 
     @Synchronized
     fun updatePlayback(
@@ -145,6 +166,7 @@ class ScrobbleTracker(
         config: TrackerConfig,
     ): List<TrackerEffect> {
         lastThresholdPercent = config.thresholdPercent.coerceIn(30, 90)
+        lastBlocklistEntries = config.blocklistEntries
         val now = clockMs()
         val effects = mutableListOf<TrackerEffect>()
 
@@ -213,6 +235,7 @@ class ScrobbleTracker(
                 existing.blockedByRule = false
                 existing.blockAction = null
                 existing.privateOverride = config.privateSession
+                existing.metadataVersion++
             }
 
             existing.isPlaying = isPlaying
@@ -292,6 +315,7 @@ class ScrobbleTracker(
     @Synchronized
     fun tick(config: TrackerConfig): List<TrackerEffect> {
         lastThresholdPercent = config.thresholdPercent.coerceIn(30, 90)
+        lastBlocklistEntries = config.blocklistEntries
         val track = current ?: return emptyList()
         val now = clockMs()
         val effects = mutableListOf<TrackerEffect>()
@@ -335,6 +359,8 @@ class ScrobbleTracker(
         if (albumArtist.isNotBlank()) {
             track.albumArtist = cleaned.albumArtist
         }
+        track.metadataVersion++
+        applyBlocklistEvaluation(track, lastBlocklistEntries)
         publish(track, TrackerConfig(thresholdPercent = lastThresholdPercent))
     }
 
@@ -362,18 +388,25 @@ class ScrobbleTracker(
         track: InternalTrack,
         entries: List<BlocklistEntryEntity>,
     ) {
-        val match = BlocklistEngine.findMatch(
-            artist = track.artist,
-            track = track.track,
-            album = track.album,
-            albumArtist = track.albumArtist,
-            packageName = track.packageName,
-            entries = entries,
-            rawArtist = track.rawArtist,
-            rawTrack = track.rawTrack,
-            rawAlbum = track.rawAlbum,
-            rawAlbumArtist = track.rawAlbumArtist,
+        if (track.lastEvaluatedBlocklist === entries &&
+            track.lastEvaluatedMetadataVersion == track.metadataVersion
+        ) {
+            return
+        }
+        val match = blocklistMatcher(
+            track.artist,
+            track.track,
+            track.album,
+            track.albumArtist,
+            track.packageName,
+            entries,
+            track.rawArtist,
+            track.rawTrack,
+            track.rawAlbum,
+            track.rawAlbumArtist,
         )
+        track.lastEvaluatedBlocklist = entries
+        track.lastEvaluatedMetadataVersion = track.metadataVersion
         if (match != null) {
             track.blockedByRule = true
             track.blockAction = match.action

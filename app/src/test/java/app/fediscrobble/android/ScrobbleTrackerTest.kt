@@ -294,4 +294,104 @@ class ScrobbleTrackerTest {
         )
         assertEquals("scrobble-server-42", tracker.activeState.value?.committedScrobbleId)
     }
+
+    @Test
+    fun `tick skips BlocklistEngine findMatch on unchanged ticks and re-evaluates on blocklist change, editCurrent, and repeat restart`() {
+        val clock = FakeClock()
+        var findMatchCalls = 0
+        val tracker = ScrobbleTracker(
+            clockMs = { clock.nowMs },
+            blocklistMatcher = { artist, track, album, albumArtist, packageName, entries, rawArtist, rawTrack, rawAlbum, rawAlbumArtist ->
+                findMatchCalls++
+                app.fediscrobble.android.scrobble.BlocklistEngine.findMatch(
+                    artist = artist,
+                    track = track,
+                    album = album,
+                    albumArtist = albumArtist,
+                    packageName = packageName,
+                    entries = entries,
+                    rawArtist = rawArtist,
+                    rawTrack = rawTrack,
+                    rawAlbum = rawAlbum,
+                    rawAlbumArtist = rawAlbumArtist,
+                )
+            },
+        )
+
+        val unrelatedRule = app.fediscrobble.android.scrobble.BlocklistEngine.createEntry(
+            kind = app.fediscrobble.android.scrobble.BlocklistEngine.KIND_ARTIST,
+            artist = "Other Artist",
+        )
+        val initialBlocklist = listOf(unrelatedRule)
+        val config = TrackerConfig(blocklistEntries = initialBlocklist)
+        val song = track(durationMs = 120_000L)
+
+        // Initial playback evaluates once
+        tracker.updatePlayback(song, isPlaying = true, positionMs = 0L, config = config)
+        assertEquals(1, findMatchCalls)
+        assertFalse(tracker.activeState.value!!.blockedByRule)
+
+        // Repeated ticks with same blocklist reference and unchanged metadata skip findMatch
+        repeat(5) {
+            clock.advance(1_000L)
+            tracker.tick(config)
+        }
+        assertEquals(1, findMatchCalls)
+
+        // Changing blocklist list reference triggers immediate re-evaluation
+        val blockingRule = app.fediscrobble.android.scrobble.BlocklistEngine.createEntry(
+            kind = app.fediscrobble.android.scrobble.BlocklistEngine.KIND_TRACK,
+            artist = "Kate Bush",
+            track = "Edited Blocked Title",
+        )
+        val updatedBlocklist = listOf(unrelatedRule, blockingRule)
+        val updatedConfig = config.copy(blocklistEntries = updatedBlocklist)
+        clock.advance(1_000L)
+        tracker.tick(updatedConfig)
+        assertEquals(2, findMatchCalls)
+        assertFalse(tracker.activeState.value!!.blockedByRule)
+
+        // Subsequent unchanged tick with updatedBlocklist skips findMatch
+        clock.advance(1_000L)
+        tracker.tick(updatedConfig)
+        assertEquals(2, findMatchCalls)
+
+        // editCurrent increments metadata version and re-evaluates immediately
+        tracker.editCurrent(
+            artist = "Kate Bush",
+            trackName = "Edited Blocked Title",
+            album = "Hounds of Love",
+        )
+        assertEquals(3, findMatchCalls)
+        assertTrue(tracker.activeState.value!!.blockedByRule)
+        assertTrue(tracker.activeState.value!!.skipped)
+
+        // Next tick with same blocklist reference skips redundant evaluation
+        clock.advance(1_000L)
+        tracker.tick(updatedConfig)
+        assertEquals(3, findMatchCalls)
+
+        // Removing the blocking rule (new list reference) immediately unblocks the track
+        val clearedConfig = config.copy(blocklistEntries = listOf(unrelatedRule))
+        clock.advance(1_000L)
+        tracker.tick(clearedConfig)
+        assertEquals(4, findMatchCalls)
+        assertFalse(tracker.activeState.value!!.blockedByRule)
+        assertFalse(tracker.activeState.value!!.skipped)
+
+        // Complete scrobble and trigger same-track repeat restart -> metadataVersion increments and re-evaluates
+        clock.advance(60_000L)
+        tracker.tick(clearedConfig)
+        assertTrue(tracker.activeState.value!!.scrobbled)
+        assertEquals(4, findMatchCalls)
+
+        clock.advance(55_000L)
+        tracker.updatePlayback(song, isPlaying = true, positionMs = 115_000L, config = clearedConfig)
+        assertEquals(4, findMatchCalls)
+
+        clock.advance(2_000L)
+        tracker.updatePlayback(song, isPlaying = true, positionMs = 1_000L, config = clearedConfig)
+        assertFalse(tracker.activeState.value!!.scrobbled)
+        assertEquals(5, findMatchCalls)
+    }
 }
