@@ -2417,6 +2417,10 @@ class MainViewModel(
             container.database.cachedSpinDao().clearAll()
             container.database.pendingScrobbleDao().clearAll()
             container.tracker.reset()
+            collageJob?.cancel()
+            collageJob = null
+            clearCollageCache()
+            _collageState.value = CollageUiState()
         }
     }
 
