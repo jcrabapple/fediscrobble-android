@@ -205,30 +205,60 @@ class FediScrobbleApi(
         visibilityOverride: String?,
     ): SubmitListensResponse {
         val cleanOrigin = normalizeServerOrigin(origin)
+        val item = ScrobbleSubmission(
+            artist = artist,
+            track = track,
+            album = album,
+            durationMs = durationMs,
+            listenedAtEpochSec = listenedAtEpochSec,
+            visibilityOverride = visibilityOverride,
+        )
         val body = json.encodeToString(
             SubmitListensRequest.serializer(),
             SubmitListensRequest(
                 listenType = "single",
-                payload = listOf(
-                    SubmitListenItemDto(
-                        listenedAt = listenedAtEpochSec,
-                        trackMetadata = TrackMetadataDto(
-                            artistName = artist,
-                            trackName = track,
-                            releaseName = album.takeIf { it.isNotBlank() },
-                            additionalInfo = AdditionalInfoDto(
-                                durationMs = durationMs?.takeIf { it > 0 },
-                                submissionClient = "FediScrobble Android",
-                                fediscrobbleVisibility = visibilityOverride,
-                            )
-                        )
-                    )
-                )
+                payload = listOf(item.toSubmitListenItemDto()),
             )
         )
         val respText = executeJsonMutation("POST", "$cleanOrigin/1/submit-listens", token, body)
         return json.decodeFromString(SubmitListensResponse.serializer(), respText)
     }
+
+    suspend fun submitImportBatch(
+        origin: String,
+        token: String,
+        items: List<ScrobbleSubmission>,
+    ): SubmitListensResponse {
+        require(items.isNotEmpty()) { "Import batch must contain at least 1 scrobble." }
+        require(items.size <= MAX_IMPORT_BATCH_SIZE) {
+            "Import batch size ${items.size} exceeds maximum $MAX_IMPORT_BATCH_SIZE."
+        }
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val body = json.encodeToString(
+            SubmitListensRequest.serializer(),
+            SubmitListensRequest(
+                listenType = "import",
+                payload = items.map { it.toSubmitListenItemDto() },
+            )
+        )
+        val respText = executeJsonMutation("POST", "$cleanOrigin/1/submit-listens", token, body)
+        return json.decodeFromString(SubmitListensResponse.serializer(), respText)
+    }
+
+    private fun ScrobbleSubmission.toSubmitListenItemDto(): SubmitListenItemDto =
+        SubmitListenItemDto(
+            listenedAt = listenedAtEpochSec,
+            trackMetadata = TrackMetadataDto(
+                artistName = artist,
+                trackName = track,
+                releaseName = album.takeIf { it.isNotBlank() },
+                additionalInfo = AdditionalInfoDto(
+                    durationMs = durationMs?.takeIf { it > 0 },
+                    submissionClient = "FediScrobble Android",
+                    fediscrobbleVisibility = visibilityOverride,
+                )
+            )
+        )
 
     suspend fun setFeedback(
         origin: String,
@@ -355,6 +385,8 @@ class FediScrobbleApi(
     }
 
     companion object {
+        const val MAX_IMPORT_BATCH_SIZE = 100
+
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)

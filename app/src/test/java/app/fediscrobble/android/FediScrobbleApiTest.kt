@@ -2,6 +2,7 @@ package app.fediscrobble.android
 
 import app.fediscrobble.android.data.remote.ApiException
 import app.fediscrobble.android.data.remote.FediScrobbleApi
+import app.fediscrobble.android.data.remote.ScrobbleSubmission
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -233,6 +234,73 @@ class FediScrobbleApiTest {
         val body = req.body.readUtf8()
         assertTrue(body.contains("\"listen_type\":\"single\""))
         assertTrue(body.contains("\"fediscrobble_visibility\":\"followers\""))
+    }
+
+    @Test
+    fun `submitImportBatch sends listen_type import with all items and enforces 100-item cap`() = runTest {
+        server.enqueue(
+            MockResponse().setBody("""{"status":"ok","accepted":2,"skipped":0,"recording_msid":"msid-2"}""")
+        )
+
+        val origin = server.url("/").toString().trimEnd('/')
+        val res = api.submitImportBatch(
+            origin = origin,
+            token = "tok-batch",
+            items = listOf(
+                ScrobbleSubmission(
+                    artist = "Portishead",
+                    track = "Glory Box",
+                    album = "Dummy",
+                    durationMs = 306_000L,
+                    listenedAtEpochSec = 1_700_000_100L,
+                    visibilityOverride = "followers",
+                ),
+                ScrobbleSubmission(
+                    artist = "Massive Attack",
+                    track = "Teardrop",
+                    album = "Mezzanine",
+                    durationMs = 329_000L,
+                    listenedAtEpochSec = 1_700_000_500L,
+                    visibilityOverride = null,
+                ),
+            ),
+        )
+
+        assertEquals(2, res.accepted)
+        assertEquals("msid-2", res.recordingMsid)
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/1/submit-listens", req.path)
+        assertEquals("Token tok-batch", req.getHeader("Authorization"))
+        val body = req.body.readUtf8()
+        assertTrue(body.contains("\"listen_type\":\"import\""))
+        assertTrue(body.contains("\"track_name\":\"Glory Box\""))
+        assertTrue(body.contains("\"track_name\":\"Teardrop\""))
+        assertTrue(body.contains("\"fediscrobble_visibility\":\"followers\""))
+
+        try {
+            api.submitImportBatch(origin, "tok-batch", emptyList())
+            fail("Expected IllegalArgumentException for empty batch")
+        } catch (_: IllegalArgumentException) {
+            // Expected
+        }
+
+        val oversized = (1..101).map { idx ->
+            ScrobbleSubmission(
+                artist = "Artist",
+                track = "Track $idx",
+                album = "",
+                durationMs = null,
+                listenedAtEpochSec = 1_700_000_000L + idx,
+                visibilityOverride = null,
+            )
+        }
+        try {
+            api.submitImportBatch(origin, "tok-batch", oversized)
+            fail("Expected IllegalArgumentException for >100 items")
+        } catch (_: IllegalArgumentException) {
+            // Expected
+        }
     }
 
     @Test
