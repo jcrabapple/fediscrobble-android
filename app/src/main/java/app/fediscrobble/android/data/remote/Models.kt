@@ -116,6 +116,15 @@ data class AdditionalInfoDto(
     @SerialName("fediscrobble_visibility") val fediscrobbleVisibility: String? = null,
 )
 
+data class ScrobbleSubmission(
+    val artist: String,
+    val track: String,
+    val album: String,
+    val durationMs: Long?,
+    val listenedAtEpochSec: Long,
+    val visibilityOverride: String?,
+)
+
 @Serializable
 data class SubmitListensResponse(
     val status: String = "",

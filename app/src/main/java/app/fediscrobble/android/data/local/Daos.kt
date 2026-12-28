@@ -18,14 +18,39 @@ interface PendingScrobbleDao {
     @Query("SELECT COUNT(*) FROM pending_scrobbles WHERE attempts >= 5")
     fun observeFailedCount(): Flow<Int>
 
-    @Query("SELECT * FROM pending_scrobbles ORDER BY listenedAtEpochSec ASC, id ASC LIMIT :limit")
-    suspend fun listOldest(limit: Int = 50): List<PendingScrobbleEntity>
+    @Query(
+        "SELECT * FROM pending_scrobbles WHERE attempts < :maxAttempts " +
+            "ORDER BY listenedAtEpochSec ASC, id ASC LIMIT :limit"
+    )
+    suspend fun listEligibleOldest(
+        maxAttempts: Int = 5,
+        limit: Int = 100,
+    ): List<PendingScrobbleEntity>
+
+    @Query(
+        "SELECT * FROM pending_scrobbles WHERE attempts < :maxAttempts " +
+            "AND (listenedAtEpochSec > :afterListenedAtEpochSec " +
+            "OR (listenedAtEpochSec = :afterListenedAtEpochSec AND id > :afterId)) " +
+            "ORDER BY listenedAtEpochSec ASC, id ASC LIMIT :limit"
+    )
+    suspend fun listEligibleOldestAfter(
+        maxAttempts: Int = 5,
+        afterListenedAtEpochSec: Long,
+        afterId: Long,
+        limit: Int = 100,
+    ): List<PendingScrobbleEntity>
 
     @Query("UPDATE pending_scrobbles SET attempts = attempts + 1, lastError = :error WHERE id = :id")
     suspend fun recordFailure(id: Long, error: String)
 
+    @Query("UPDATE pending_scrobbles SET attempts = attempts + 1, lastError = :error WHERE id IN (:ids)")
+    suspend fun recordFailureByIds(ids: List<Long>, error: String)
+
     @Query("DELETE FROM pending_scrobbles WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM pending_scrobbles WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
 
     @Query("DELETE FROM pending_scrobbles WHERE attempts >= 5")
     suspend fun clearFailed()
