@@ -584,8 +584,9 @@ private fun FediScrobbleRoot(
             CollageScreen(
                 state = collageState,
                 onBack = { showCollage = false },
-                onGenerate = viewModel::generateCollage,
+                onGenerate = { spec -> viewModel.generateCollage(spec) },
                 onShareError = { msg -> viewModel.setBanner(msg, isError = true) },
+                onRefresh = { viewModel.generateCollage(collageState.spec, forceRefresh = true) },
             )
         }
 

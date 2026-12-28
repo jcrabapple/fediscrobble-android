@@ -23,7 +23,9 @@ import coil.ImageLoader
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.Cache
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class AppContainer(
@@ -42,8 +44,17 @@ class AppContainer(
 ) {
     val appContext: Context = context.applicationContext
 
+    private val coverArtCache: Cache = Cache(
+        directory = File(appContext.cacheDir, COVER_ART_CACHE_DIR),
+        maxSize = COVER_ART_CACHE_MAX_BYTES,
+    )
+
     @Volatile
     var okHttpClient: OkHttpClient = FediScrobbleApi.defaultOkHttpClient()
+        private set
+
+    @Volatile
+    var coverArtOkHttpClient: OkHttpClient = buildCoverArtOkHttpClient(okHttpClient)
         private set
 
     @Volatile
@@ -68,9 +79,18 @@ class AppContainer(
         )
         val newClient = ProxyClientFactory.buildOkHttpClient(config)
         okHttpClient = newClient
+        coverArtOkHttpClient = buildCoverArtOkHttpClient(newClient)
         api.updateClient(newClient)
         imageLoader = ProxyClientFactory.buildImageLoader(appContext, newClient)
     }
+
+    private fun buildCoverArtOkHttpClient(baseClient: OkHttpClient): OkHttpClient =
+        baseClient.newBuilder()
+            .cache(coverArtCache)
+            .connectTimeout(COVER_ART_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(COVER_ART_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(COVER_ART_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
 
     fun enqueueSync() {
         enqueueSyncOverride?.let {
@@ -89,5 +109,13 @@ class AppContainer(
             ExistingWorkPolicy.APPEND_OR_REPLACE,
             request
         )
+    }
+
+    companion object {
+        const val COVER_ART_CACHE_DIR = "collage_http_cache"
+        const val COVER_ART_CACHE_MAX_BYTES = 25L * 1024L * 1024L
+        const val COVER_ART_CONNECT_TIMEOUT_SECONDS = 8L
+        const val COVER_ART_READ_TIMEOUT_SECONDS = 8L
+        const val COVER_ART_CALL_TIMEOUT_SECONDS = 12L
     }
 }
