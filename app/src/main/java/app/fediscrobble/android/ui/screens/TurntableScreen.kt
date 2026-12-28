@@ -87,6 +87,8 @@ import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
 import app.fediscrobble.android.ui.TurntableUiState
 import app.fediscrobble.android.ui.components.EqualizerBars
+import app.fediscrobble.android.ui.components.FeedbackBanner
+import app.fediscrobble.android.ui.components.FixTagDialog
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.components.VinylSleeveArt
 import app.fediscrobble.android.ui.theme.FediColors
@@ -221,35 +223,11 @@ fun TurntableScreen(
 
                 if (!uiState.bannerMessage.isNullOrBlank()) {
                     item("feedback_banner") {
-                        Surface(
-                            shape = FediColors.ControlShape,
-                            color = if (uiState.bannerIsError) FediColors.Danger.copy(alpha = 0.14f) else FediColors.Accent.copy(alpha = 0.12f),
-                            border = BorderStroke(
-                                1.dp,
-                                if (uiState.bannerIsError) FediColors.Danger.copy(alpha = 0.5f) else FediColors.Accent.copy(alpha = 0.4f),
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = uiState.bannerMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (uiState.bannerIsError) FediColors.Danger else FediColors.Accent,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = onDismissBanner,
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text("OK")
-                                }
-                            }
-                        }
+                        FeedbackBanner(
+                            message = uiState.bannerMessage,
+                            isError = uiState.bannerIsError,
+                            onDismiss = onDismissBanner,
+                        )
                     }
                 }
 
@@ -490,6 +468,8 @@ fun TurntableScreen(
             initialArtist = activeTrack.artist,
             initialTrack = activeTrack.track,
             initialAlbum = activeTrack.album,
+            maxFieldLength = TagRuleEngine.MAX_FIELD_LENGTH,
+            showRememberOption = true,
             defaultRemember = true,
             onDismiss = { showEditDialog = false },
             onSave = { artist, track, album, rememberRule ->
@@ -506,6 +486,8 @@ fun TurntableScreen(
             initialArtist = candidate.artist,
             initialTrack = candidate.track,
             initialAlbum = candidate.album.orEmpty(),
+            maxFieldLength = TagRuleEngine.MAX_FIELD_LENGTH,
+            showRememberOption = true,
             defaultRemember = false,
             onDismiss = { editSpinCandidate = null },
             onSave = { artist, track, album, rememberRule ->
@@ -1252,116 +1234,6 @@ private fun BlockConfirmationDialog(
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text("Confirm block")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Cancel")
-            }
-        },
-    )
-}
-
-@Composable
-private fun FixTagDialog(
-    title: String,
-    subtitle: String,
-    initialArtist: String,
-    initialTrack: String,
-    initialAlbum: String,
-    defaultRemember: Boolean,
-    onDismiss: () -> Unit,
-    onSave: (artist: String, track: String, album: String, rememberRule: Boolean) -> Unit,
-) {
-    var artist by remember { mutableStateOf(initialArtist) }
-    var track by remember { mutableStateOf(initialTrack) }
-    var album by remember { mutableStateOf(initialAlbum) }
-    var rememberRule by remember { mutableStateOf(defaultRemember) }
-
-    val canSave = artist.isNotBlank() &&
-        track.isNotBlank() &&
-        artist.trim().length <= TagRuleEngine.MAX_FIELD_LENGTH &&
-        track.trim().length <= TagRuleEngine.MAX_FIELD_LENGTH &&
-        album.trim().length <= TagRuleEngine.MAX_FIELD_LENGTH
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = FediColors.Surface,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FediColors.Muted,
-                )
-                OutlinedTextField(
-                    value = track,
-                    onValueChange = { track = it.take(TagRuleEngine.MAX_FIELD_LENGTH) },
-                    label = { Text("Track") },
-                    singleLine = true,
-                    colors = fediTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = artist,
-                    onValueChange = { artist = it.take(TagRuleEngine.MAX_FIELD_LENGTH) },
-                    label = { Text("Artist") },
-                    singleLine = true,
-                    colors = fediTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = album,
-                    onValueChange = { album = it.take(TagRuleEngine.MAX_FIELD_LENGTH) },
-                    label = { Text("Album (optional)") },
-                    singleLine = true,
-                    colors = fediTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .toggleable(
-                            value = rememberRule,
-                            role = Role.Checkbox,
-                            onValueChange = { rememberRule = it },
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Checkbox(
-                        checked = rememberRule,
-                        onCheckedChange = null,
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = FediColors.Accent,
-                            checkmarkColor = FediColors.AccentInk,
-                            uncheckedColor = FediColors.ControlBorder,
-                        ),
-                    )
-                    Text(
-                        text = "Remember this edit for future plays",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FediColors.Ink,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(artist, track, album, rememberRule) },
-                enabled = canSave,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = FediColors.Accent,
-                    contentColor = FediColors.AccentInk,
-                ),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Save")
             }
         },
         dismissButton = {

@@ -58,6 +58,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.ui.TurntableUiState
+import app.fediscrobble.android.ui.components.FeedbackBanner
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.theme.FediColors
 
@@ -114,35 +115,15 @@ fun OnboardingScreen(
             }
 
             if (!uiState.bannerMessage.isNullOrBlank()) {
-                Surface(
-                    shape = FediColors.ControlShape,
-                    color = if (uiState.bannerIsError) FediColors.Danger.copy(alpha = 0.14f) else FediColors.Accent.copy(alpha = 0.14f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (uiState.bannerIsError) FediColors.Danger.copy(alpha = 0.5f) else FediColors.Accent.copy(alpha = 0.45f),
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = uiState.bannerMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (uiState.bannerIsError) FediColors.Danger else FediColors.Accent,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            onClick = onDismissBanner,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Text("Dismiss")
-                        }
-                    }
-                }
+                FeedbackBanner(
+                    message = uiState.bannerMessage,
+                    isError = uiState.bannerIsError,
+                    onDismiss = onDismissBanner,
+                    dismissLabel = "Dismiss",
+                    verticalPadding = 10.dp,
+                    infoBackgroundAlpha = 0.14f,
+                    infoBorderAlpha = 0.45f,
+                )
             }
 
             if (!settings.isConnected) {

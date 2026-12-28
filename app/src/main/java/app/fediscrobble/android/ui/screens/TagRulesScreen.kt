@@ -95,6 +95,7 @@ import app.fediscrobble.android.scrobble.SamplePreviewResult
 import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.ui.DiscoveredPlayerUi
 import app.fediscrobble.android.ui.TurntableUiState
+import app.fediscrobble.android.ui.components.FeedbackBanner
 import app.fediscrobble.android.ui.theme.FediColors
 
 enum class TagRulesTab {
@@ -341,35 +342,11 @@ fun TagRulesScreen(
             ) {
                 if (!uiState.bannerMessage.isNullOrBlank()) {
                     item("banner") {
-                        Surface(
-                            shape = FediColors.ControlShape,
-                            color = if (uiState.bannerIsError) FediColors.Danger.copy(alpha = 0.14f) else FediColors.Accent.copy(alpha = 0.12f),
-                            border = BorderStroke(
-                                1.dp,
-                                if (uiState.bannerIsError) FediColors.Danger.copy(alpha = 0.5f) else FediColors.Accent.copy(alpha = 0.4f),
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = uiState.bannerMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (uiState.bannerIsError) FediColors.Danger else FediColors.Accent,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = onDismissBanner,
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text("OK")
-                                }
-                            }
-                        }
+                        FeedbackBanner(
+                            message = uiState.bannerMessage,
+                            isError = uiState.bannerIsError,
+                            onDismiss = onDismissBanner,
+                        )
                     }
                 }
 
