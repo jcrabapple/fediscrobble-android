@@ -293,8 +293,8 @@ class OngoingNotificationManager internal constructor(
             .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .addAction(0, formatActionLabel("Edit", active.track), editPending)
-            .addAction(0, formatActionLabel(if (loved) "Unlove" else "Love", active.track), lovePending)
+            .addAction(0, "Edit", editPending)
+            .addAction(0, if (loved) "Unlove" else "Love", lovePending)
 
         if (!active.scrobbled && !active.skipped && !active.tooShort && active.targetScrobbleMs > 0L) {
             val max = active.targetScrobbleMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -307,10 +307,10 @@ class OngoingNotificationManager internal constructor(
         // 3rd action slot: Block (when enabled) OR Cancel (only while pending)
         if (showBlockAction) {
             val blockPending = getOrCreateBlockPending(active)
-            builder.addAction(0, formatActionLabel("Block", active.track), blockPending)
+            builder.addAction(0, "Block", blockPending)
         } else if (!active.scrobbled && !active.skipped) {
             val cancelPending = getOrCreateCancelPending(active)
-            builder.addAction(0, formatActionLabel("Cancel", active.track), cancelPending)
+            builder.addAction(0, "Cancel", cancelPending)
         }
 
         return builder.build()
@@ -484,11 +484,6 @@ class OngoingNotificationManager internal constructor(
             val mins = totalSec / 60L
             val secs = totalSec % 60L
             return "%d:%02d".format(mins, secs)
-        }
-
-        internal fun formatActionLabel(verb: String, track: String): String {
-            val clean = track.trim()
-            return if (clean.isNotEmpty()) "$verb $clean" else verb
         }
     }
 }

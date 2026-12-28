@@ -82,7 +82,7 @@ class OngoingNotificationTest {
     )
 
     @Test
-    fun `pending notification has Edit, Love, Cancel with track name and committed notification removes Cancel`() {
+    fun `pending notification has Edit, Love, Cancel and committed notification removes Cancel`() {
         val pendingNotif = manager.buildNotification(
             active = sampleTrack(scrobbled = false),
             paused = false,
@@ -90,7 +90,7 @@ class OngoingNotificationTest {
             showBlockAction = false,
         )
         assertEquals(
-            listOf("Edit Roygbiv", "Love Roygbiv", "Cancel Roygbiv"),
+            listOf("Edit", "Love", "Cancel"),
             pendingNotif.actions.map { it.title.toString() },
         )
 
@@ -101,7 +101,7 @@ class OngoingNotificationTest {
             showBlockAction = false,
         )
         assertEquals(
-            listOf("Edit Roygbiv", "Unlove Roygbiv"),
+            listOf("Edit", "Unlove"),
             committedNotif.actions.map { it.title.toString() },
         )
 
@@ -112,7 +112,7 @@ class OngoingNotificationTest {
             showBlockAction = true,
         )
         assertEquals(
-            listOf("Edit Roygbiv", "Love Roygbiv", "Block Roygbiv"),
+            listOf("Edit", "Love", "Block"),
             blockNotif.actions.map { it.title.toString() },
         )
     }
@@ -338,7 +338,7 @@ class OngoingNotificationTest {
         assertSame(n2.contentIntent, n3.contentIntent)
         assertSame(n2.actions[0].actionIntent, n3.actions[0].actionIntent) // Edit reused
         assertSame(n2.actions[2].actionIntent, n3.actions[2].actionIntent) // Cancel reused
-        assertEquals("Unlove Roygbiv", n3.actions[1].title.toString())
+        assertEquals("Unlove", n3.actions[1].title.toString())
         createdPendingRequests.clear()
 
         // Settled track with unchanged rendered state (even if activePlayMs advances) skips notify()
