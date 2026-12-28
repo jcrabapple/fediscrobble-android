@@ -82,6 +82,7 @@ import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.local.CachedSpinEntity
 import app.fediscrobble.android.scrobble.ActiveTrackUiState
 import app.fediscrobble.android.scrobble.BlocklistEngine
+import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
@@ -89,6 +90,7 @@ import app.fediscrobble.android.ui.TurntableUiState
 import app.fediscrobble.android.ui.components.EqualizerBars
 import app.fediscrobble.android.ui.components.FeedbackBanner
 import app.fediscrobble.android.ui.components.FixTagDialog
+import app.fediscrobble.android.ui.components.ListenerFixItSheet
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.components.VinylSleeveArt
 import app.fediscrobble.android.ui.theme.FediColors
@@ -128,6 +130,10 @@ fun TurntableScreen(
     onShowStaleTrackNotice: (String) -> Unit = {},
     onOpenHistory: () -> Unit = {},
     onOpenEntityInfo: (EntityLookupTarget) -> Unit = {},
+    diagnostics: ListenerDiagnostics = ListenerDiagnostics(),
+    batteryUnrestricted: Boolean = true,
+    onRequestRebind: () -> Unit = {},
+    onOpenUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -136,6 +142,7 @@ fun TurntableScreen(
     var shareTarget by remember { mutableStateOf<ShareTarget?>(null) }
     var deleteCandidate by remember { mutableStateOf<CachedSpinEntity?>(null) }
     var blockTarget by remember { mutableStateOf<BlockTarget?>(null) }
+    var showFixItSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingNotificationEdit) {
         val req = pendingNotificationEdit ?: return@LaunchedEffect
@@ -195,6 +202,16 @@ fun TurntableScreen(
                             actionLabel = "Enable",
                             isWarning = true,
                             onAction = { openNotificationListenerSettings(context) },
+                        )
+                    }
+                } else if (!diagnostics.listenerBound) {
+                    item("listener_disconnected_banner") {
+                        StatusBannerCard(
+                            title = "Playback listener disconnected",
+                            subtitle = "Android stopped background scrobbling. Tap Fix it to reconnect.",
+                            actionLabel = "Fix it",
+                            isWarning = true,
+                            onAction = { showFixItSheet = true },
                         )
                     }
                 }
@@ -455,6 +472,17 @@ fun TurntableScreen(
                 }
             }
         }
+    }
+
+    if (showFixItSheet) {
+        ListenerFixItSheet(
+            listenerGranted = listenerGranted,
+            diagnostics = diagnostics,
+            batteryUnrestricted = batteryUnrestricted,
+            onDismiss = { showFixItSheet = false },
+            onRequestRebind = onRequestRebind,
+            onOpenUrl = onOpenUrl,
+        )
     }
 
     if (showEditDialog && activeTrack != null) {

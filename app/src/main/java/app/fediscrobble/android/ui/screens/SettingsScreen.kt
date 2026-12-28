@@ -136,6 +136,9 @@ fun SettingsScreen(
     onSaveProxySettings: (type: String, host: String, port: Int, username: String, password: String) -> Unit = { _, _, _, _, _ -> },
     onClearProxyCredentials: () -> Unit = {},
     onTestProxyConnection: () -> Unit = {},
+    listenerBound: Boolean = false,
+    batteryUnrestricted: Boolean = false,
+    onRequestRebind: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -505,11 +508,36 @@ fun SettingsScreen(
                             text = "Offline queue & system",
                             style = MaterialTheme.typography.titleMedium,
                         )
+                        val listenerStatusLabel = when {
+                            !listenerGranted -> "not enabled"
+                            listenerBound -> "active"
+                            else -> "disconnected"
+                        }
                         Text(
-                            text = "$pendingCount queued · $failedCount needing attention · Listener ${if (listenerGranted) "active" else "not enabled"}",
+                            text = "$pendingCount queued · $failedCount needing attention · Listener $listenerStatusLabel",
                             style = MaterialTheme.typography.bodySmall,
-                            color = FediColors.Muted,
+                            color = if (listenerGranted && !listenerBound) FediColors.Warm else FediColors.Muted,
                         )
+                        Text(
+                            text = "Battery optimization: ${if (batteryUnrestricted) "Unrestricted" else "Restricted"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (batteryUnrestricted) FediColors.Accent else FediColors.Warm,
+                        )
+                        if (listenerGranted && !listenerBound) {
+                            Button(
+                                onClick = onRequestRebind,
+                                shape = FediColors.ControlShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = FediColors.Accent,
+                                    contentColor = FediColors.AccentInk,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                            ) {
+                                Text("Reconnect listener")
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
