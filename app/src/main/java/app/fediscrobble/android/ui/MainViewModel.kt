@@ -14,11 +14,16 @@ import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.local.CachedSpinEntity
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
 import app.fediscrobble.android.data.local.PlayerRuleEntity
+import app.fediscrobble.android.data.local.RegexTagRuleEntity
+import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.data.remote.ApiException
 import app.fediscrobble.android.scrobble.ActiveTrackUiState
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.ListenerStateBus
 import app.fediscrobble.android.scrobble.PlayerCatalog
+import app.fediscrobble.android.scrobble.RegexValidationResult
+import app.fediscrobble.android.scrobble.TagRuleEngine
+import app.fediscrobble.android.scrobble.TagRulesCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +77,14 @@ class MainViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     val pendingScrobbles: StateFlow<List<PendingScrobbleEntity>> = container.database.pendingScrobbleDao()
+        .observeAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val simpleTagRules: StateFlow<List<SimpleTagRuleEntity>> = container.database.simpleTagRuleDao()
+        .observeAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val regexTagRules: StateFlow<List<RegexTagRuleEntity>> = container.database.regexTagRuleDao()
         .observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -363,12 +376,399 @@ class MainViewModel(
         )
     }
 
-    fun editActiveTrack(artist: String, track: String, album: String) {
-        container.tracker.editCurrent(artist, track, album)
-        _uiState.value = _uiState.value.copy(
-            bannerMessage = "Updated track tags before scrobbling",
-            bannerIsError = false,
+    fun editActiveTrack(artist: String, track: String, album: String, rememberRule: Boolean = true) {
+        val active = activeTrack.value ?: return
+        val cleanArtist = artist.trim()
+        val cleanTrack = track.trim()
+        val cleanAlbum = album.trim()
+        val validationError = validateScrobbleFields(cleanArtist, cleanTrack, cleanAlbum)
+        if (validationError != null) {
+            _uiState.value = _uiState.value.copy(
+                bannerMessage = validationError,
+                bannerIsError = true,
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            if (rememberRule) {
+                upsertSimpleRule(
+                    origArtist = active.rawArtist,
+                    origTrack = active.rawTrack,
+                    origAlbum = active.rawAlbum,
+                    newArtist = cleanArtist,
+                    newTrack = cleanTrack,
+                    newAlbum = cleanAlbum,
+                )
+            }
+
+            if (!active.scrobbled) {
+                container.tracker.editCurrent(cleanArtist, cleanTrack, cleanAlbum)
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = if (rememberRule) {
+                        "Updated track tags and saved rule for future plays"
+                    } else {
+                        "Updated track tags before scrobbling"
+                    },
+                    bannerIsError = false,
+                )
+                return@launch
+            }
+
+            val scrobbleId = active.committedScrobbleId
+            if (scrobbleId.isNullOrBlank()) {
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = if (rememberRule) {
+                        "Saved rule for future plays. Wait for sync to edit this committed spin."
+                    } else {
+                        "Wait for this spin to finish syncing before editing."
+                    },
+                    bannerIsError = true,
+                )
+                return@launch
+            }
+
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            try {
+                val updated = container.api.updateScrobble(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    scrobbleId = scrobbleId,
+                    artist = cleanArtist,
+                    track = cleanTrack,
+                    album = cleanAlbum,
+                )
+                container.tracker.editCurrent(updated.artist, updated.track, updated.album.orEmpty())
+                container.database.cachedSpinDao().updateMetadata(
+                    id = updated.id,
+                    track = updated.track,
+                    artist = updated.artist,
+                    album = updated.album,
+                    coverUrl = updated.coverUrl,
+                )
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = if (rememberRule) {
+                        "Updated scrobble and saved rule for future plays"
+                    } else {
+                        "Updated scrobble tags"
+                    },
+                    bannerIsError = false,
+                )
+            } catch (err: ApiException) {
+                if (err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = formatScrobbleEditError(err, rememberRule),
+                    bannerIsError = true,
+                )
+            } catch (err: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = err.message ?: "Could not update scrobble",
+                    bannerIsError = true,
+                )
+            }
+        }
+    }
+
+    fun editRecentSpin(
+        spin: CachedSpinEntity,
+        artist: String,
+        track: String,
+        album: String,
+        rememberRule: Boolean,
+    ) {
+        val cleanArtist = artist.trim()
+        val cleanTrack = track.trim()
+        val cleanAlbum = album.trim()
+        val validationError = validateScrobbleFields(cleanArtist, cleanTrack, cleanAlbum)
+        if (validationError != null) {
+            _uiState.value = _uiState.value.copy(
+                bannerMessage = validationError,
+                bannerIsError = true,
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            if (rememberRule) {
+                upsertSimpleRule(
+                    origArtist = spin.artist,
+                    origTrack = spin.track,
+                    origAlbum = spin.album.orEmpty(),
+                    newArtist = cleanArtist,
+                    newTrack = cleanTrack,
+                    newAlbum = cleanAlbum,
+                )
+            }
+
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            try {
+                val updated = container.api.updateScrobble(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    scrobbleId = spin.id,
+                    artist = cleanArtist,
+                    track = cleanTrack,
+                    album = cleanAlbum,
+                )
+                val nextCover = updated.coverUrl ?: if (updated.album == spin.album) spin.coverUrl else null
+                container.database.cachedSpinDao().updateMetadata(
+                    id = updated.id,
+                    track = updated.track,
+                    artist = updated.artist,
+                    album = updated.album,
+                    coverUrl = nextCover,
+                )
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = if (rememberRule) {
+                        "Updated spin and saved rule for future plays"
+                    } else {
+                        "Updated spin tags"
+                    },
+                    bannerIsError = false,
+                )
+            } catch (err: ApiException) {
+                if (err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = formatScrobbleEditError(err, rememberRule),
+                    bannerIsError = true,
+                )
+            } catch (err: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = err.message ?: "Could not update scrobble",
+                    bannerIsError = true,
+                )
+            }
+        }
+    }
+
+    fun saveSimpleTagRule(
+        existingId: Long? = null,
+        origArtist: String,
+        origTrack: String,
+        origAlbum: String,
+        newArtist: String,
+        newTrack: String,
+        newAlbum: String,
+        enabled: Boolean = true,
+    ) {
+        val cleanOrigArtist = origArtist.trim()
+        val cleanOrigTrack = origTrack.trim()
+        val cleanOrigAlbum = origAlbum.trim()
+        val cleanNewArtist = newArtist.trim()
+        val cleanNewTrack = newTrack.trim()
+        val cleanNewAlbum = newAlbum.trim()
+
+        val err1 = validateScrobbleFields(cleanOrigArtist, cleanOrigTrack, cleanOrigAlbum)
+        val err2 = validateScrobbleFields(cleanNewArtist, cleanNewTrack, cleanNewAlbum)
+        val err = err1 ?: err2
+        if (err != null) {
+            _uiState.value = _uiState.value.copy(bannerMessage = err, bannerIsError = true)
+            return
+        }
+
+        viewModelScope.launch {
+            container.database.simpleTagRuleDao().upsert(
+                SimpleTagRuleEntity(
+                    id = existingId ?: 0L,
+                    origArtistNormalized = TagRuleEngine.normalizeKeyPart(cleanOrigArtist),
+                    origTrackNormalized = TagRuleEngine.normalizeKeyPart(cleanOrigTrack),
+                    origAlbumNormalized = TagRuleEngine.normalizeKeyPart(cleanOrigAlbum),
+                    origArtist = cleanOrigArtist,
+                    origTrack = cleanOrigTrack,
+                    origAlbum = cleanOrigAlbum,
+                    newArtist = cleanNewArtist,
+                    newTrack = cleanNewTrack,
+                    newAlbum = cleanNewAlbum,
+                    enabled = enabled,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+            )
+            _uiState.value = _uiState.value.copy(
+                bannerMessage = "Saved simple edit rule",
+                bannerIsError = false,
+            )
+        }
+    }
+
+    fun toggleSimpleTagRule(id: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            container.database.simpleTagRuleDao().setEnabled(id, enabled)
+        }
+    }
+
+    fun deleteSimpleTagRule(id: Long) {
+        viewModelScope.launch {
+            container.database.simpleTagRuleDao().deleteById(id)
+        }
+    }
+
+    fun saveRegexTagRule(
+        existingId: Long? = null,
+        name: String,
+        pattern: String,
+        replacement: String,
+        applyToTrack: Boolean,
+        applyToArtist: Boolean,
+        applyToAlbum: Boolean,
+        caseSensitive: Boolean,
+        packageFilter: String?,
+        enabled: Boolean = true,
+    ) {
+        val validation = TagRuleEngine.validateRegexRule(
+            pattern = pattern,
+            replacement = replacement,
+            caseSensitive = caseSensitive,
         )
+        if (validation is RegexValidationResult.Invalid) {
+            _uiState.value = _uiState.value.copy(bannerMessage = validation.message, bannerIsError = true)
+            return
+        }
+        if (!applyToTrack && !applyToArtist && !applyToAlbum) {
+            _uiState.value = _uiState.value.copy(
+                bannerMessage = "Select at least one target field (Track, Artist, or Album).",
+                bannerIsError = true,
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            val currentList = container.database.regexTagRuleDao().listAll()
+            val existing = existingId?.let { id -> currentList.firstOrNull { it.id == id } }
+            val nextOrder = existing?.orderIndex ?: ((currentList.maxOfOrNull { it.orderIndex } ?: -1) + 1)
+            container.database.regexTagRuleDao().upsert(
+                RegexTagRuleEntity(
+                    id = existingId ?: 0L,
+                    name = name.trim().ifEmpty { pattern.take(40) },
+                    pattern = pattern,
+                    replacement = replacement,
+                    applyToTrack = applyToTrack,
+                    applyToArtist = applyToArtist,
+                    applyToAlbum = applyToAlbum,
+                    caseSensitive = caseSensitive,
+                    packageFilter = packageFilter?.trim()?.takeIf { it.isNotEmpty() },
+                    enabled = enabled,
+                    orderIndex = nextOrder,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+            )
+            _uiState.value = _uiState.value.copy(
+                bannerMessage = "Saved regex rule",
+                bannerIsError = false,
+            )
+        }
+    }
+
+    fun toggleRegexTagRule(id: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            container.database.regexTagRuleDao().setEnabled(id, enabled)
+        }
+    }
+
+    fun deleteRegexTagRule(id: Long) {
+        viewModelScope.launch {
+            container.database.regexTagRuleDao().deleteById(id)
+        }
+    }
+
+    fun moveRegexTagRule(fromIndex: Int, toIndex: Int) {
+        val currentList = regexTagRules.value.toMutableList()
+        if (fromIndex !in currentList.indices || toIndex !in currentList.indices || fromIndex == toIndex) {
+            return
+        }
+        val moved = currentList.removeAt(fromIndex)
+        currentList.add(toIndex, moved)
+        val orderedIds = currentList.map { it.id }
+        viewModelScope.launch {
+            container.database.regexTagRuleDao().reorder(orderedIds)
+        }
+    }
+
+    suspend fun exportTagRulesJson(): String = withContext(Dispatchers.IO) {
+        val simple = container.database.simpleTagRuleDao().listAll()
+        val regex = container.database.regexTagRuleDao().listAll()
+        TagRulesCodec.exportToJson(simple, regex)
+    }
+
+    fun importTagRulesJson(rawJson: String) {
+        viewModelScope.launch {
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    TagRulesCodec.importFromJson(rawJson)
+                }
+                if (parsed.simpleRules.isNotEmpty()) {
+                    container.database.simpleTagRuleDao().upsertAll(parsed.simpleRules)
+                }
+                if (parsed.regexRules.isNotEmpty()) {
+                    container.database.regexTagRuleDao().replaceAll(parsed.regexRules)
+                }
+                val skippedNote = if (parsed.skippedInvalidCount > 0) {
+                    " (${parsed.skippedInvalidCount} invalid skipped)"
+                } else {
+                    ""
+                }
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = "Imported ${parsed.simpleRules.size} simple & ${parsed.regexRules.size} regex rules$skippedNote",
+                    bannerIsError = false,
+                )
+            } catch (err: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = "Import failed: ${err.message ?: "invalid JSON"}",
+                    bannerIsError = true,
+                )
+            }
+        }
+    }
+
+    private suspend fun upsertSimpleRule(
+        origArtist: String,
+        origTrack: String,
+        origAlbum: String,
+        newArtist: String,
+        newTrack: String,
+        newAlbum: String,
+    ) {
+        container.database.simpleTagRuleDao().upsert(
+            SimpleTagRuleEntity(
+                origArtistNormalized = TagRuleEngine.normalizeKeyPart(origArtist),
+                origTrackNormalized = TagRuleEngine.normalizeKeyPart(origTrack),
+                origAlbumNormalized = TagRuleEngine.normalizeKeyPart(origAlbum),
+                origArtist = origArtist.trim(),
+                origTrack = origTrack.trim(),
+                origAlbum = origAlbum.trim(),
+                newArtist = newArtist.trim(),
+                newTrack = newTrack.trim(),
+                newAlbum = newAlbum.trim(),
+                enabled = true,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    private fun validateScrobbleFields(artist: String, track: String, album: String): String? = when {
+        track.isBlank() -> "Track name is required."
+        artist.isBlank() -> "Artist name is required."
+        track.length > TagRuleEngine.MAX_FIELD_LENGTH -> "Track name must be ${TagRuleEngine.MAX_FIELD_LENGTH} characters or fewer."
+        artist.length > TagRuleEngine.MAX_FIELD_LENGTH -> "Artist name must be ${TagRuleEngine.MAX_FIELD_LENGTH} characters or fewer."
+        album.length > TagRuleEngine.MAX_FIELD_LENGTH -> "Album name must be ${TagRuleEngine.MAX_FIELD_LENGTH} characters or fewer."
+        else -> null
+    }
+
+    private fun formatScrobbleEditError(err: ApiException, savedLocalRule: Boolean): String {
+        val localNote = if (savedLocalRule) " Local tag rule was still saved." else ""
+        return when {
+            err.statusCode == 404 && !err.message.contains("Scrobble not found", ignoreCase = true) ->
+                "Server update required to edit past scrobbles.$localNote"
+            err.statusCode == 403 ->
+                "You can only edit your own scrobbles.$localNote"
+            else ->
+                "${err.message}$localNote"
+        }
     }
 
     fun shareActiveSpin(comment: String, postToMastodon: Boolean) {

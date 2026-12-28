@@ -249,4 +249,49 @@ class ScrobbleTrackerTest {
         assertEquals("Album Clean", commits.first().album)
         assertEquals("followers", commits.first().visibilityOverride)
     }
+
+    @Test
+    fun `saved simple and regex rules apply automatically while preserving raw tags and committed scrobble id`() {
+        val clock = FakeClock()
+        val tracker = ScrobbleTracker { clock.nowMs }
+        val simpleRule = app.fediscrobble.android.data.local.SimpleTagRuleEntity(
+            id = 1,
+            origArtistNormalized = "radiohead",
+            origTrackNormalized = "karma police (2017 remastered)",
+            origAlbumNormalized = "ok computer oknotok",
+            origArtist = "Radiohead",
+            origTrack = "Karma Police (2017 Remastered)",
+            origAlbum = "OK Computer OKNOTOK",
+            newArtist = "Radiohead",
+            newTrack = "Karma Police",
+            newAlbum = "OK Computer",
+        )
+        val config = TrackerConfig(simpleRules = listOf(simpleRule))
+
+        val rawSong = track(
+            artist = "Radiohead",
+            track = "Karma Police (2017 Remastered)",
+            album = "OK Computer OKNOTOK",
+            durationMs = 120_000L,
+        )
+        tracker.updatePlayback(rawSong, isPlaying = true, positionMs = 0L, config = config)
+
+        val active = tracker.activeState.value!!
+        assertEquals("Karma Police", active.track)
+        assertEquals("OK Computer", active.album)
+        assertEquals("Karma Police (2017 Remastered)", active.rawTrack)
+        assertEquals("OK Computer OKNOTOK", active.rawAlbum)
+
+        clock.advance(65_000L)
+        val commits = tracker.tick(config).filterIsInstance<TrackerEffect.CommitScrobble>()
+        assertEquals(1, commits.size)
+        assertEquals("Karma Police", commits.first().track)
+
+        tracker.markCommittedScrobbleId(
+            listenedAtEpochSec = commits.first().listenedAtEpochSec,
+            sourcePackage = commits.first().sourcePackage,
+            scrobbleId = "scrobble-server-42",
+        )
+        assertEquals("scrobble-server-42", tracker.activeState.value?.committedScrobbleId)
+    }
 }

@@ -16,6 +16,8 @@ import app.fediscrobble.android.FediScrobbleApplication
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
 import app.fediscrobble.android.data.local.PlayerRuleEntity
+import app.fediscrobble.android.data.local.RegexTagRuleEntity
+import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.data.remote.ApiException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +57,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
 
     private var sessionManager: MediaSessionManager? = null
     private var latestSettings = AppSettings()
+    private var latestSimpleRules: List<SimpleTagRuleEntity> = emptyList()
+    private var latestRegexRules: List<RegexTagRuleEntity> = emptyList()
     private val callbacks = LinkedHashMap<MediaSession.Token, RegisteredController>()
     private var tickerJob: Job? = null
 
@@ -76,6 +80,16 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             container.settingsRepository.settingsFlow.collect { settings ->
                 latestSettings = settings
                 evaluateActiveSessions()
+            }
+        }
+        scope.launch {
+            container.database.simpleTagRuleDao().observeAll().collect { rules ->
+                latestSimpleRules = rules
+            }
+        }
+        scope.launch {
+            container.database.regexTagRuleDao().observeAll().collect { rules ->
+                latestRegexRules = rules
             }
         }
     }
@@ -206,6 +220,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             privateSession = latestSettings.privateSession,
             thresholdPercent = latestSettings.thresholdPercent,
             cleanYouTubeTags = latestSettings.cleanYouTubeTags,
+            simpleRules = latestSimpleRules,
+            regexRules = latestRegexRules,
         )
 
         if (chosen == null || !chosenEnabled) {
@@ -265,6 +281,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                     privateSession = latestSettings.privateSession,
                     thresholdPercent = latestSettings.thresholdPercent,
                     cleanYouTubeTags = latestSettings.cleanYouTubeTags,
+                    simpleRules = latestSimpleRules,
+                    regexRules = latestRegexRules,
                 )
                 val effects = container.tracker.tick(config)
                 handleEffects(effects)

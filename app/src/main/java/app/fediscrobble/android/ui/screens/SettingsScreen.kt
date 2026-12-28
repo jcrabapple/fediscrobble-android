@@ -2,6 +2,7 @@ package app.fediscrobble.android.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material3.AlertDialog
@@ -73,9 +75,12 @@ fun SettingsScreen(
     settings: AppSettings,
     pendingCount: Int,
     failedCount: Int,
+    simpleRuleCount: Int,
+    regexRuleCount: Int,
     listenerGranted: Boolean,
     onBack: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenTagRules: () -> Unit,
     onUpdateVisibility: (String) -> Unit,
     onTogglePaused: () -> Unit,
     onThresholdChanged: (Int) -> Unit,
@@ -339,6 +344,37 @@ fun SettingsScreen(
                             checked = settings.cleanYouTubeTags,
                             onCheckedChange = { onCleanYouTubeChanged(!settings.cleanYouTubeTags) },
                         )
+
+                        HorizontalDivider(color = FediColors.Line)
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clip(FediColors.ControlShape)
+                                .clickable(onClick = onOpenTagRules)
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Tag rules",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "$simpleRuleCount simple · $regexRuleCount regex",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Muted,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = FediColors.Muted,
+                            )
+                        }
                     }
                 }
 

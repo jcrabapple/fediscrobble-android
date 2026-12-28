@@ -55,3 +55,46 @@ data class PlayerRuleEntity(
     val autoDetected: Boolean,
     val lastSeenAtMs: Long,
 )
+
+@Entity(
+    tableName = "simple_tag_rules",
+    indices = [
+        Index(
+            value = ["origArtistNormalized", "origTrackNormalized", "origAlbumNormalized"],
+            unique = true,
+        )
+    ],
+)
+data class SimpleTagRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val origArtistNormalized: String,
+    val origTrackNormalized: String,
+    val origAlbumNormalized: String,
+    val origArtist: String,
+    val origTrack: String,
+    val origAlbum: String,
+    val newArtist: String,
+    val newTrack: String,
+    val newAlbum: String,
+    val enabled: Boolean = true,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "regex_tag_rules",
+    indices = [Index(value = ["orderIndex"])],
+)
+data class RegexTagRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val pattern: String,
+    val replacement: String,
+    val applyToTrack: Boolean = true,
+    val applyToArtist: Boolean = false,
+    val applyToAlbum: Boolean = false,
+    val caseSensitive: Boolean = false,
+    val packageFilter: String? = null,
+    val enabled: Boolean = true,
+    val orderIndex: Int = 0,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+)

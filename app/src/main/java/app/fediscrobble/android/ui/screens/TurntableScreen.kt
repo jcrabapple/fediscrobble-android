@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -38,6 +39,8 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.local.CachedSpinEntity
 import app.fediscrobble.android.scrobble.ActiveTrackUiState
+import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.ui.TurntableUiState
 import app.fediscrobble.android.ui.components.EqualizerBars
 import app.fediscrobble.android.ui.components.FixTagDialog
@@ -99,7 +103,8 @@ fun TurntableScreen(
     onOpenPendingQueue: () -> Unit,
     onToggleNowPlayingLove: () -> Unit,
     onSkipActive: () -> Unit,
-    onEditActive: (artist: String, track: String, album: String) -> Unit,
+    onEditActive: (artist: String, track: String, album: String, rememberRule: Boolean) -> Unit,
+    onEditRecentSpin: (spin: CachedSpinEntity, artist: String, track: String, album: String, rememberRule: Boolean) -> Unit,
     onShareActive: (comment: String, postToMastodon: Boolean) -> Unit,
     onShareRecent: (spinId: String, comment: String, postToMastodon: Boolean) -> Unit,
     onToggleSpinLove: (CachedSpinEntity) -> Unit,
@@ -110,6 +115,7 @@ fun TurntableScreen(
 ) {
     val context = LocalContext.current
     var showEditDialog by remember { mutableStateOf(false) }
+    var editSpinCandidate by remember { mutableStateOf<CachedSpinEntity?>(null) }
     var shareTarget by remember { mutableStateOf<ShareTarget?>(null) }
     var deleteCandidate by remember { mutableStateOf<CachedSpinEntity?>(null) }
 
@@ -351,6 +357,7 @@ fun TurntableScreen(
                         SpinRowCard(
                             spin = spin,
                             onToggleLove = { onToggleSpinLove(spin) },
+                            onEdit = { editSpinCandidate = spin },
                             onShare = {
                                 shareTarget = ShareTarget.RecentSpin(
                                     id = spin.id,
@@ -371,13 +378,36 @@ fun TurntableScreen(
 
     if (showEditDialog && activeTrack != null) {
         FixTagDialog(
+            title = if (activeTrack.scrobbled) "Edit scrobble tags" else "Fix track tags",
+            subtitle = if (activeTrack.scrobbled) {
+                "Updates this scrobble on your FediScrobble server."
+            } else {
+                "Applies before this spin commits to FediScrobble."
+            },
             initialArtist = activeTrack.artist,
             initialTrack = activeTrack.track,
             initialAlbum = activeTrack.album,
+            defaultRemember = true,
             onDismiss = { showEditDialog = false },
-            onSave = { artist, track, album ->
-                onEditActive(artist, track, album)
+            onSave = { artist, track, album, rememberRule ->
+                onEditActive(artist, track, album, rememberRule)
                 showEditDialog = false
+            },
+        )
+    }
+
+    editSpinCandidate?.let { candidate ->
+        FixTagDialog(
+            title = "Edit scrobble tags",
+            subtitle = "Updates this scrobble on your FediScrobble server.",
+            initialArtist = candidate.artist,
+            initialTrack = candidate.track,
+            initialAlbum = candidate.album.orEmpty(),
+            defaultRemember = false,
+            onDismiss = { editSpinCandidate = null },
+            onSave = { artist, track, album, rememberRule ->
+                onEditRecentSpin(candidate, artist, track, album, rememberRule)
+                editSpinCandidate = null
             },
         )
     }
@@ -665,7 +695,7 @@ private fun NowPlayingHeroCard(
                             icon = Icons.Rounded.Edit,
                             label = "Fix tag",
                             tint = FediColors.Ink,
-                            enabled = !active.scrobbled && !active.skipped,
+                            enabled = !active.skipped && (!active.scrobbled || active.committedScrobbleId != null),
                             onClick = onEdit,
                         )
                         TurntableActionButton(
@@ -826,6 +856,7 @@ private fun StatusBannerCard(
 private fun SpinRowCard(
     spin: CachedSpinEntity,
     onToggleLove: () -> Unit,
+    onEdit: () -> Unit,
     onShare: () -> Unit,
     onRequestDelete: () -> Unit,
 ) {
@@ -914,6 +945,14 @@ private fun SpinRowCard(
                     containerColor = FediColors.SurfaceRaised,
                 ) {
                     DropdownMenuItem(
+                        text = { Text("Edit tags") },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onEdit()
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text("Share spin") },
                         leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
                         onClick = {
@@ -939,6 +978,116 @@ private fun SpinRowCard(
             }
         }
     }
+}
+
+@Composable
+private fun FixTagDialog(
+    title: String,
+    subtitle: String,
+    initialArtist: String,
+    initialTrack: String,
+    initialAlbum: String,
+    defaultRemember: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (artist: String, track: String, album: String, rememberRule: Boolean) -> Unit,
+) {
+    var artist by remember { mutableStateOf(initialArtist) }
+    var track by remember { mutableStateOf(initialTrack) }
+    var album by remember { mutableStateOf(initialAlbum) }
+    var rememberRule by remember { mutableStateOf(defaultRemember) }
+
+    val canSave = artist.isNotBlank() &&
+        track.isNotBlank() &&
+        artist.trim().length <= TagRuleEngine.MAX_FIELD_LENGTH &&
+        track.trim().length <= TagRuleEngine.MAX_FIELD_LENGTH &&
+        album.trim().length <= TagRuleEngine.MAX_FIELD_LENGTH
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FediColors.Surface,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FediColors.Muted,
+                )
+                OutlinedTextField(
+                    value = track,
+                    onValueChange = { track = it.take(TagRuleEngine.MAX_FIELD_LENGTH) },
+                    label = { Text("Track") },
+                    singleLine = true,
+                    colors = fediTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = artist,
+                    onValueChange = { artist = it.take(TagRuleEngine.MAX_FIELD_LENGTH) },
+                    label = { Text("Artist") },
+                    singleLine = true,
+                    colors = fediTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = album,
+                    onValueChange = { album = it.take(TagRuleEngine.MAX_FIELD_LENGTH) },
+                    label = { Text("Album (optional)") },
+                    singleLine = true,
+                    colors = fediTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .toggleable(
+                            value = rememberRule,
+                            role = Role.Checkbox,
+                            onValueChange = { rememberRule = it },
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Checkbox(
+                        checked = rememberRule,
+                        onCheckedChange = null,
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = FediColors.Accent,
+                            checkmarkColor = FediColors.AccentInk,
+                            uncheckedColor = FediColors.ControlBorder,
+                        ),
+                    )
+                    Text(
+                        text = "Remember this edit for future plays",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FediColors.Ink,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(artist, track, album, rememberRule) },
+                enabled = canSave,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = FediColors.Accent,
+                    contentColor = FediColors.AccentInk,
+                ),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Cancel")
+            }
+        },
+    )
 }
 
 @Composable
