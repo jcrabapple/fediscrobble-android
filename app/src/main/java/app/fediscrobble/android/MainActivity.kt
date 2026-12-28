@@ -274,6 +274,7 @@ private fun FediScrobbleRoot(
     val players by viewModel.players.collectAsState()
     val diagnostics by viewModel.diagnostics.collectAsState()
     val listenerGranted by viewModel.listenerGranted.collectAsState()
+    val batteryUnrestricted by viewModel.batteryUnrestricted.collectAsState()
     val pendingNotifEdit by viewModel.notificationEditRequest.collectAsState()
     val pendingNotifBlock by viewModel.notificationBlockRequest.collectAsState()
 
@@ -491,6 +492,7 @@ private fun FediScrobbleRoot(
             onRecheckPermission = viewModel::recheckPermissions,
             onFinish = viewModel::finishOnboarding,
             onDismissBanner = viewModel::clearBanner,
+            batteryUnrestricted = batteryUnrestricted,
         )
         return
     }
@@ -713,6 +715,9 @@ private fun FediScrobbleRoot(
                 onSaveProxySettings = viewModel::saveProxySettings,
                 onClearProxyCredentials = viewModel::clearProxyCredentials,
                 onTestProxyConnection = viewModel::testProxyConnection,
+                listenerBound = diagnostics.listenerBound,
+                batteryUnrestricted = batteryUnrestricted,
+                onRequestRebind = viewModel::requestListenerRebind,
             )
         }
 
@@ -858,6 +863,10 @@ private fun FediScrobbleRoot(
                                 onShowStaleTrackNotice = { msg -> viewModel.setBanner(msg) },
                                 onOpenHistory = { showHistory = true },
                                 onOpenEntityInfo = viewModel::openEntityInfo,
+                                diagnostics = diagnostics,
+                                batteryUnrestricted = batteryUnrestricted,
+                                onRequestRebind = viewModel::requestListenerRebind,
+                                onOpenUrl = onOpenUrl,
                                 modifier = Modifier.padding(innerPadding),
                             )
 
@@ -893,6 +902,8 @@ private fun FediScrobbleRoot(
                                 diagnostics = diagnostics,
                                 listenerGranted = listenerGranted,
                                 onTogglePlayer = viewModel::togglePlayerEnabled,
+                                batteryUnrestricted = batteryUnrestricted,
+                                onRequestRebind = viewModel::requestListenerRebind,
                                 modifier = Modifier.padding(innerPadding),
                             )
                         }
