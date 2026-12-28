@@ -14,8 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlayerRuleEntity::class,
         SimpleTagRuleEntity::class,
         RegexTagRuleEntity::class,
+        BlocklistEntryEntity::class,
+        LocalScrobbleLogEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -24,6 +26,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun playerRuleDao(): PlayerRuleDao
     abstract fun simpleTagRuleDao(): SimpleTagRuleDao
     abstract fun regexTagRuleDao(): RegexTagRuleDao
+    abstract fun blocklistDao(): BlocklistDao
+    abstract fun localScrobbleLogDao(): LocalScrobbleLogDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -89,12 +93,105 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `pending_scrobbles` ADD COLUMN `albumArtist` TEXT")
+                db.execSQL("ALTER TABLE `pending_scrobbles` ADD COLUMN `mediaPlayer` TEXT")
+                db.execSQL("ALTER TABLE `pending_scrobbles` ADD COLUMN `recordingMbid` TEXT")
+                db.execSQL("ALTER TABLE `pending_scrobbles` ADD COLUMN `releaseMbid` TEXT")
+                db.execSQL("ALTER TABLE `pending_scrobbles` ADD COLUMN `trackMbid` TEXT")
+                db.execSQL("ALTER TABLE `pending_scrobbles` ADD COLUMN `artistMbidsJson` TEXT")
+                db.execSQL("ALTER TABLE `pending_scrobbles` ADD COLUMN `isrc` TEXT")
+                db.execSQL("ALTER TABLE `pending_scrobbles` ADD COLUMN `originUrl` TEXT")
+
+                db.execSQL("ALTER TABLE `cached_spins` ADD COLUMN `albumArtist` TEXT")
+                db.execSQL("ALTER TABLE `cached_spins` ADD COLUMN `mediaPlayer` TEXT")
+                db.execSQL("ALTER TABLE `cached_spins` ADD COLUMN `sourcePackage` TEXT")
+
+                db.execSQL("ALTER TABLE `regex_tag_rules` ADD COLUMN `applyToAlbumArtist` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `regex_tag_rules` ADD COLUMN `extractMode` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `regex_tag_rules` ADD COLUMN `extractSourceField` TEXT NOT NULL DEFAULT 'track'")
+                db.execSQL("ALTER TABLE `regex_tag_rules` ADD COLUMN `remoteRuleId` TEXT")
+
+                db.execSQL("ALTER TABLE `simple_tag_rules` ADD COLUMN `remoteRuleId` TEXT")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `blocklist_entries` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `track` TEXT NOT NULL,
+                        `album` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `normalizedArtist` TEXT NOT NULL,
+                        `normalizedTrack` TEXT NOT NULL,
+                        `normalizedAlbum` TEXT NOT NULL,
+                        `action` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS `index_blocklist_entries_kind_normalizedArtist_normalizedTrack_normalizedAlbum`
+                    ON `blocklist_entries` (`kind`, `normalizedArtist`, `normalizedTrack`, `normalizedAlbum`)
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_blocklist_entries_enabled`
+                    ON `blocklist_entries` (`enabled`)
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `local_scrobble_log` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `listenedAtEpochSec` INTEGER NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `track` TEXT NOT NULL,
+                        `album` TEXT NOT NULL,
+                        `albumArtist` TEXT NOT NULL,
+                        `normalizedArtist` TEXT NOT NULL,
+                        `normalizedTrack` TEXT NOT NULL,
+                        `durationMs` INTEGER,
+                        `sourcePackage` TEXT NOT NULL,
+                        `mediaPlayer` TEXT NOT NULL,
+                        `visibility` TEXT NOT NULL,
+                        `recordingMbid` TEXT,
+                        `releaseMbid` TEXT,
+                        `trackMbid` TEXT,
+                        `artistMbidsJson` TEXT,
+                        `isrc` TEXT,
+                        `originUrl` TEXT,
+                        `createdAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_local_scrobble_log_listenedAtEpochSec`
+                    ON `local_scrobble_log` (`listenedAtEpochSec`)
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_local_scrobble_log_normalizedArtist_normalizedTrack`
+                    ON `local_scrobble_log` (`normalizedArtist`, `normalizedTrack`)
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
             "fediscrobble.db"
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .build()
     }
 }

@@ -1,5 +1,9 @@
 package app.fediscrobble.android.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -64,7 +68,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.fediscrobble.android.BuildConfig
 import app.fediscrobble.android.data.AppSettings
+import app.fediscrobble.android.scrobble.RecognitionCatalog
 import app.fediscrobble.android.ui.theme.FediColors
 import coil.compose.AsyncImage
 import kotlin.math.roundToInt
@@ -90,6 +96,19 @@ fun SettingsScreen(
     onRetryFailed: () -> Unit,
     onClearFailed: () -> Unit,
     onSignOut: () -> Unit,
+    blocklistCount: Int = 0,
+    localLogCount: Int = 0,
+    postNotificationsGranted: Boolean = true,
+    onOpenBlocklist: () -> Unit = {},
+    onOpenLocalLogBackup: () -> Unit = {},
+    onToggleOngoingNotification: (Boolean) -> Unit = {},
+    onToggleNotificationShowBlock: (Boolean) -> Unit = {},
+    onToggleRecognitionScrobbling: (Boolean) -> Unit = {},
+    onToggleRecognitionPackage: (String, Boolean) -> Unit = { _, _ -> },
+    onRecognitionCooldownChanged: (Int) -> Unit = {},
+    onToggleSyncPlayerRating: (Boolean) -> Unit = {},
+    onToggleSyncPlayerUnlove: (Boolean) -> Unit = {},
+    onToggleSyncEditRulesToServer: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -97,6 +116,9 @@ fun SettingsScreen(
     var showClearFailedDialog by remember { mutableStateOf(false) }
     var sliderVal by remember(settings.thresholdPercent) {
         mutableFloatStateOf(settings.thresholdPercent.toFloat())
+    }
+    var recognitionCooldownVal by remember(settings.recognitionCooldownMinutes) {
+        mutableFloatStateOf(settings.recognitionCooldownMinutes.toFloat())
     }
 
     Scaffold(
@@ -136,7 +158,8 @@ fun SettingsScreen(
                     .widthIn(max = 720.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // Account & Web links
+                // Group 1: Account & privacy
+                SectionLabel("Account & privacy")
                 Surface(
                     shape = FediColors.PanelShape,
                     color = FediColors.Surface,
@@ -235,7 +258,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // Default play scope (synced with server)
                 Surface(
                     shape = FediColors.PanelShape,
                     color = FediColors.Surface,
@@ -280,7 +302,8 @@ fun SettingsScreen(
                     }
                 }
 
-                // Scrobble Behavior
+                // Group 2: Scrobbling
+                SectionLabel("Scrobbling")
                 Surface(
                     shape = FediColors.PanelShape,
                     color = FediColors.Surface,
@@ -290,11 +313,6 @@ fun SettingsScreen(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = "Scrobbling",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-
                         SettingsSwitchRow(
                             title = "Pause scrobbling",
                             subtitle = "Stop detecting and queuing plays across all apps",
@@ -347,38 +365,96 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = FediColors.Line)
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .clip(FediColors.ControlShape)
-                                .clickable(onClick = onOpenTagRules)
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Tag rules",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = "$simpleRuleCount simple · $regexRuleCount regex",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = FediColors.Muted,
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = FediColors.Muted,
+                        SettingsSwitchRow(
+                            title = "Sync player likes to FediScrobble love",
+                            subtitle = "Heart or thumbs-up in supported players marks the track loved",
+                            checked = settings.syncPlayerRatingToLove,
+                            onCheckedChange = { onToggleSyncPlayerRating(!settings.syncPlayerRatingToLove) },
+                        )
+
+                        if (settings.syncPlayerRatingToLove) {
+                            SettingsSwitchRow(
+                                title = "Also unlove when rating removed",
+                                subtitle = "Remove FediScrobble love when thumbs-down or unhearted",
+                                checked = settings.syncPlayerUnlove,
+                                onCheckedChange = { onToggleSyncPlayerUnlove(!settings.syncPlayerUnlove) },
                             )
                         }
                     }
                 }
 
-                // Queue & System
+                // Music recognition scrobbling
+                Surface(
+                    shape = FediColors.PanelShape,
+                    color = FediColors.Surface,
+                    border = FediColors.PanelBorder,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Music recognition",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        SettingsSwitchRow(
+                            title = "Scrobble recognized songs",
+                            subtitle = "Log songs identified by Shazam, Audile, Ambient Music Mod, or Now Playing notifications",
+                            checked = settings.recognitionScrobblingEnabled,
+                            onCheckedChange = { onToggleRecognitionScrobbling(!settings.recognitionScrobblingEnabled) },
+                        )
+                        if (settings.recognitionScrobblingEnabled) {
+                            HorizontalDivider(color = FediColors.Line)
+                            for (spec in RecognitionCatalog.SUPPORTED_APPS) {
+                                SettingsSwitchRow(
+                                    title = spec.displayName,
+                                    subtitle = spec.note ?: spec.packageName,
+                                    checked = spec.packageName in settings.recognitionEnabledPackages,
+                                    onCheckedChange = {
+                                        onToggleRecognitionPackage(
+                                            spec.packageName,
+                                            spec.packageName !in settings.recognitionEnabledPackages,
+                                        )
+                                    },
+                                )
+                            }
+                            HorizontalDivider(color = FediColors.Line)
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "Duplicate cooldown",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "${recognitionCooldownVal.roundToInt()} min",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FediColors.Accent,
+                                    )
+                                }
+                                Slider(
+                                    value = recognitionCooldownVal,
+                                    onValueChange = { recognitionCooldownVal = it },
+                                    onValueChangeFinished = {
+                                        onRecognitionCooldownChanged(recognitionCooldownVal.roundToInt())
+                                    },
+                                    valueRange = 5f..120f,
+                                    steps = 22,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = FediColors.Accent,
+                                        activeTrackColor = FediColors.Accent,
+                                        inactiveTrackColor = Color(0xFF1A2231),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Offline queue & Android permissions
                 Surface(
                     shape = FediColors.PanelShape,
                     color = FediColors.Surface,
@@ -476,6 +552,126 @@ fun SettingsScreen(
                     }
                 }
 
+                // Group 3: Rules & blocklist
+                SectionLabel("Rules & blocklist")
+                Surface(
+                    shape = FediColors.PanelShape,
+                    color = FediColors.Surface,
+                    border = FediColors.PanelBorder,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SettingsLinkRow(
+                            title = "Tag rules",
+                            subtitle = "$simpleRuleCount simple · $regexRuleCount regex & extraction",
+                            onClick = onOpenTagRules,
+                        )
+                        HorizontalDivider(color = FediColors.Line)
+                        SettingsLinkRow(
+                            title = "Blocklist",
+                            subtitle = "$blocklistCount blocked · auto-skip & mute rules",
+                            onClick = onOpenBlocklist,
+                        )
+                        HorizontalDivider(color = FediColors.Line)
+                        SettingsSwitchRow(
+                            title = "Sync regex rules with server",
+                            subtitle = "Save rules to your FediScrobble account when supported",
+                            checked = settings.syncEditRulesToServer,
+                            onCheckedChange = { onToggleSyncEditRulesToServer(!settings.syncEditRulesToServer) },
+                        )
+                    }
+                }
+
+                // Group 4: Notifications
+                SectionLabel("Notifications")
+                Surface(
+                    shape = FediColors.PanelShape,
+                    color = FediColors.Surface,
+                    border = FediColors.PanelBorder,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SettingsSwitchRow(
+                            title = "Ongoing scrobble notification",
+                            subtitle = "Show live track progress with Edit, Love, and Cancel/Block actions",
+                            checked = settings.showOngoingNotification,
+                            onCheckedChange = { onToggleOngoingNotification(!settings.showOngoingNotification) },
+                        )
+                        if (!postNotificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            OutlinedButton(
+                                onClick = { openAppNotificationSettings(context) },
+                                shape = FediColors.ControlShape,
+                                border = BorderStroke(1.dp, FediColors.ControlBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                            ) {
+                                Text("Open notification settings")
+                            }
+                        }
+                        if (settings.showOngoingNotification) {
+                            HorizontalDivider(color = FediColors.Line)
+                            SettingsSwitchRow(
+                                title = "Show Block button instead of Cancel",
+                                subtitle = "Android caps notifications at 3 actions (Edit, Love, Cancel or Block)",
+                                checked = settings.notificationShowBlockAction,
+                                onCheckedChange = { onToggleNotificationShowBlock(!settings.notificationShowBlockAction) },
+                            )
+                        }
+                    }
+                }
+
+                // Group 5: Data & backup
+                SectionLabel("Data & backup")
+                Surface(
+                    shape = FediColors.PanelShape,
+                    color = FediColors.Surface,
+                    border = FediColors.PanelBorder,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SettingsLinkRow(
+                            title = "Local log & JSON backup",
+                            subtitle = if (settings.localLogEnabled) {
+                                "$localLogCount local entries · CSV/JSONL export & settings restore"
+                            } else {
+                                "Local log off · JSON backup & restore available"
+                            },
+                            onClick = onOpenLocalLogBackup,
+                        )
+                    }
+                }
+
+                // Group 6: Appearance & app
+                SectionLabel("Appearance & app")
+                Surface(
+                    shape = FediColors.PanelShape,
+                    color = FediColors.Surface,
+                    border = FediColors.PanelBorder,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "FediScrobble Android v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Nocturnal theme · ListenBrainz /1/ & FediScrobble mobile API · Zero telemetry",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FediColors.Muted,
+                        )
+                    }
+                }
+
                 // Sign out
                 OutlinedButton(
                     onClick = { showSignOutDialog = true },
@@ -522,7 +718,7 @@ fun SettingsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = FediColors.Danger,
-                        contentColor = Color(0xFF2B070C),
+                        contentColor = FediColors.OnDanger,
                     ),
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
@@ -559,7 +755,7 @@ fun SettingsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = FediColors.Danger,
-                        contentColor = Color(0xFF2B070C),
+                        contentColor = FediColors.OnDanger,
                     ),
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
@@ -574,6 +770,52 @@ fun SettingsScreen(
                     Text("Cancel")
                 }
             },
+        )
+    }
+}
+
+@Composable
+private fun SectionLabel(title: String) {
+    Text(
+        text = title.uppercase(),
+        style = MaterialTheme.typography.labelMedium,
+        color = FediColors.Muted,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
+}
+
+@Composable
+private fun SettingsLinkRow(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(FediColors.ControlShape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = FediColors.Muted,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = FediColors.Muted,
         )
     }
 }
@@ -665,4 +907,12 @@ private fun SettingsSwitchRow(
             ),
         )
     }
+}
+
+internal fun openAppNotificationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
 }

@@ -1,0 +1,196 @@
+package app.fediscrobble.android
+
+import app.fediscrobble.android.data.AppSettings
+import app.fediscrobble.android.data.backup.AppBackupCodec
+import app.fediscrobble.android.data.backup.LocalLogExporter
+import app.fediscrobble.android.data.local.LocalScrobbleLogEntity
+import app.fediscrobble.android.data.local.PlayerRuleEntity
+import app.fediscrobble.android.data.local.RegexTagRuleEntity
+import app.fediscrobble.android.data.local.SimpleTagRuleEntity
+import app.fediscrobble.android.scrobble.BlocklistEngine
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LocalLogAndBackupTest {
+
+    @Test
+    fun `REDCHECK-2 CSV export neutralizes spreadsheet formula injection and escapes RFC 4180 cells`() {
+        val entries = listOf(
+            LocalScrobbleLogEntity(
+                listenedAtEpochSec = 1_700_000_000L,
+                artist = "=CMD|'/C calc'!A0",
+                track = "+SUM(A1:A2), \"Live\"",
+                album = "-1+1",
+                albumArtist = "@evil",
+                normalizedArtist = "evil",
+                normalizedTrack = "sum",
+                durationMs = 215_000L,
+                sourcePackage = "com.spotify.music",
+                mediaPlayer = "Spotify",
+                visibility = "public",
+                recordingMbid = "11111111-2222-3333-4444-555555555555",
+                trackMbid = "22222222-3333-4444-5555-666666666666",
+                artistMbidsJson = """["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"]""",
+                isrc = "USRC17607839",
+                originUrl = "https://fediscrobble.app/tracks/1",
+            )
+        )
+
+        val csv = LocalLogExporter.toCsv(entries)
+        val lines = csv.trimEnd().split("\r\n")
+        assertEquals(2, lines.size)
+        assertTrue(lines[0].startsWith("listened_at,artist,track,album,album_artist"))
+        assertTrue(lines[1].contains("'=CMD|'/C calc'!A0"))
+        assertTrue(lines[1].contains("\"'+" + "SUM(A1:A2), \"\"Live\"\"\""))
+        assertTrue(lines[1].contains("'-1+1"))
+        assertTrue(lines[1].contains("'@evil"))
+        assertTrue(lines[1].contains("22222222-3333-4444-5555-666666666666"))
+    }
+
+    @Test
+    fun `JSONL export outputs ListenBrainz-compatible NDJSON lines with MBIDs and media_player`() {
+        val entries = listOf(
+            LocalScrobbleLogEntity(
+                listenedAtEpochSec = 1_700_000_123L,
+                artist = "Boards of Canada",
+                track = "Roygbiv",
+                album = "Music Has the Right to Children",
+                albumArtist = "Boards of Canada",
+                normalizedArtist = "boards of canada",
+                normalizedTrack = "roygbiv",
+                durationMs = 151_000L,
+                sourcePackage = "com.spotify.music",
+                mediaPlayer = "Spotify",
+                visibility = "followers",
+                recordingMbid = "11111111-2222-3333-4444-555555555555",
+                releaseMbid = "33333333-4444-5555-6666-777777777777",
+                trackMbid = "44444444-5555-6666-7777-888888888888",
+                artistMbidsJson = """["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"]""",
+                isrc = "GBBKS9800012",
+                originUrl = "https://warp.net/roygbiv",
+            )
+        )
+
+        val jsonl = LocalLogExporter.toJsonl(entries).trim()
+        val obj = Json.parseToJsonElement(jsonl).jsonObject
+        assertEquals("1700000123", obj["listened_at"]!!.jsonPrimitive.content)
+        val meta = obj["track_metadata"]!!.jsonObject
+        assertEquals("Boards of Canada", meta["artist_name"]!!.jsonPrimitive.content)
+        assertEquals("Roygbiv", meta["track_name"]!!.jsonPrimitive.content)
+        val info = meta["additional_info"]!!.jsonObject
+        assertEquals("Spotify", info["media_player"]!!.jsonPrimitive.content)
+        assertEquals("GBBKS9800012", info["isrc"]!!.jsonPrimitive.content)
+        assertEquals("44444444-5555-6666-7777-888888888888", info["track_mbid"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `REDCHECK-1 full JSON backup round-trips non-secret state, rejects ReDoS, and leaks zero secrets`() {
+        val secretToken = "fstok_super_secret_token_987654321"
+        val secretVerifier = "pkce_verifier_secret_xyz"
+        val secretState = "pkce_state_secret_abc"
+
+        val settings = AppSettings(
+            serverOrigin = "https://scrobble.example.org",
+            username = "alice",
+            defaultVisibility = "unlisted",
+            thresholdPercent = 65,
+            cleanYouTubeTags = false,
+            showOngoingNotification = true,
+            notificationShowBlockAction = true,
+            recognitionScrobblingEnabled = true,
+            recognitionEnabledPackages = setOf("com.shazam.android", "com.mrsep.musicrecognizer"),
+            recognitionCooldownMinutes = 45,
+            syncPlayerRatingToLove = true,
+            syncPlayerUnlove = true,
+            blocklistDefaultAction = BlocklistEngine.ACTION_MUTE_PLAYBACK,
+            localLogEnabled = true,
+            pendingPkceVerifier = secretVerifier,
+            pendingPkceState = secretState,
+        )
+
+        val players = listOf(
+            PlayerRuleEntity("com.spotify.music", "Spotify", enabled = true, autoDetected = false, lastSeenAtMs = 1L)
+        )
+        val simple = listOf(
+            SimpleTagRuleEntity(
+                origArtistNormalized = "bjork",
+                origTrackNormalized = "army of me",
+                origAlbumNormalized = "",
+                origArtist = "Bjork",
+                origTrack = "Army of Me",
+                origAlbum = "",
+                newArtist = "Björk",
+                newTrack = "Army of Me",
+                newAlbum = "Post",
+            )
+        )
+        val regex = listOf(
+            RegexTagRuleEntity(
+                name = "Split Artist - Track",
+                pattern = """^(?<artist>.+?)\s+-\s+(?<track>.+)$""",
+                replacement = "",
+                extractMode = true,
+                extractSourceField = "track",
+                orderIndex = 0,
+            )
+        )
+        val blocklist = listOf(
+            BlocklistEngine.createEntry(
+                kind = BlocklistEngine.KIND_ARTIST,
+                artist = "Ad Track",
+                action = BlocklistEngine.ACTION_MUTE_PLAYBACK,
+            )
+        )
+
+        val exported = AppBackupCodec.exportToJson(
+            settings = settings,
+            playerRules = players,
+            simpleRules = simple,
+            regexRules = regex,
+            blocklistEntries = blocklist,
+            nowMs = 1_700_000_000_000L,
+        )
+
+        // Zero secret leakage
+        assertFalse(exported.contains(secretToken))
+        assertFalse(exported.contains(secretVerifier))
+        assertFalse(exported.contains(secretState))
+        assertFalse(exported.contains("encrypted_token"))
+        assertFalse(exported.contains("pending_pkce"))
+
+        // Round-trip
+        val imported = AppBackupCodec.importFromJson(exported)
+        assertEquals(0, imported.skippedInvalidCount)
+        assertEquals("https://scrobble.example.org", imported.settings.serverOrigin)
+        assertEquals("unlisted", imported.settings.defaultVisibility)
+        assertEquals(65, imported.settings.thresholdPercent)
+        assertTrue(imported.settings.showOngoingNotification)
+        assertTrue(imported.settings.notificationShowBlockAction)
+        assertTrue(imported.settings.recognitionScrobblingEnabled)
+        assertEquals(setOf("com.shazam.android", "com.mrsep.musicrecognizer"), imported.settings.recognitionEnabledPackages)
+        assertEquals(45, imported.settings.recognitionCooldownMinutes)
+        assertTrue(imported.settings.syncPlayerRatingToLove)
+        assertTrue(imported.settings.syncPlayerUnlove)
+        assertEquals(BlocklistEngine.ACTION_MUTE_PLAYBACK, imported.settings.blocklistDefaultAction)
+        assertTrue(imported.settings.localLogEnabled)
+        assertEquals(1, imported.playerRules.size)
+        assertEquals(1, imported.simpleRules.size)
+        assertEquals(1, imported.regexRules.size)
+        assertTrue(imported.regexRules.first().extractMode)
+        assertEquals(1, imported.blocklistEntries.size)
+
+        // Malicious ReDoS regex inside backup JSON is rejected during import
+        val poisonedJson = exported.replace(
+            """^(?<artist>.+?)\s+-\s+(?<track>.+)$""".replace("\\", "\\\\"),
+            """(a+)+b""",
+        )
+        val poisonedImport = AppBackupCodec.importFromJson(poisonedJson)
+        assertEquals(1, poisonedImport.skippedInvalidCount)
+        assertTrue(poisonedImport.regexRules.isEmpty())
+    }
+}

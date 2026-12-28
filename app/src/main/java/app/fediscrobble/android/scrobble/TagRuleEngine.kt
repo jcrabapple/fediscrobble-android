@@ -11,6 +11,31 @@ sealed interface RegexValidationResult {
     data class Invalid(val message: String) : RegexValidationResult
 }
 
+data class RegexStarterPreset(
+    val id: String,
+    val title: String,
+    val description: String,
+    val pattern: String,
+    val replacement: String,
+    val applyToTrack: Boolean,
+    val applyToArtist: Boolean,
+    val applyToAlbum: Boolean,
+    val applyToAlbumArtist: Boolean = false,
+    val extractMode: Boolean = false,
+    val extractSourceField: String = "track",
+    val sampleArtist: String,
+    val sampleTrack: String,
+    val sampleAlbum: String = "",
+)
+
+data class SamplePreviewResult(
+    val artist: String,
+    val track: String,
+    val album: String,
+    val albumArtist: String,
+    val matchedRuleNames: List<String>,
+)
+
 object TagRuleEngine {
     const val MAX_FIELD_LENGTH = 300
     const val MAX_PATTERN_LENGTH = 200
@@ -19,8 +44,61 @@ object TagRuleEngine {
     private const val REGEX_TIMEOUT_MS = 50L
     private const val DEADLINE_CHECK_MASK = 0xFF
 
+    const val SOURCE_TRACK = "track"
+    const val SOURCE_ARTIST = "artist"
+    const val SOURCE_ALBUM = "album"
+    const val SOURCE_COMBINED = "combined"
+
+    val VALID_EXTRACT_SOURCES = setOf(SOURCE_TRACK, SOURCE_ARTIST, SOURCE_ALBUM, SOURCE_COMBINED)
+    private val VALID_CAPTURE_NAMES = setOf("artist", "track", "album", "albumArtist")
+
     private val WHITESPACE_RE = Regex("""\s+""")
     private val NAMED_GROUP_DEF_RE = Regex("""\(\?<([a-zA-Z][a-zA-Z0-9]*)>""")
+    private val BACKREFERENCE_RE = Regex("""(?<!\\)\\[1-9]""")
+
+    val STARTER_PRESETS: List<RegexStarterPreset> = listOf(
+        RegexStarterPreset(
+            id = "strip_remastered",
+            title = "Strip Remastered / Deluxe",
+            description = "Removes edition tags like (2017 Remastered) or [Deluxe Edition] from track and album titles.",
+            pattern = """\s*[\(\[]\s*(?:\d{4}\s+)?(?:remaster(?:ed)?|deluxe(?:\s+edition)?|expanded(?:\s+edition)?|bonus\s+track(?:\s+version)?)\s*[\)\]]""",
+            replacement = "",
+            applyToTrack = true,
+            applyToArtist = false,
+            applyToAlbum = true,
+            sampleArtist = "Radiohead",
+            sampleTrack = "Karma Police (2017 Remastered)",
+            sampleAlbum = "OK Computer (Deluxe Edition)",
+        ),
+        RegexStarterPreset(
+            id = "extract_first_artist",
+            title = "Extract first artist",
+            description = "Keeps the primary artist when players join featured artists with feat., ft., comma, or &.",
+            pattern = """\s*(?:,|feat\.?|ft\.?|&|with)\s+.+$""",
+            replacement = "",
+            applyToTrack = false,
+            applyToArtist = true,
+            applyToAlbum = false,
+            sampleArtist = "Kendrick Lamar feat. SZA",
+            sampleTrack = "All The Stars",
+            sampleAlbum = "Black Panther",
+        ),
+        RegexStarterPreset(
+            id = "split_artist_track",
+            title = "Split Artist - Track",
+            description = "Extracts artist and track when a radio stream or uploader puts \"Artist - Track\" into the title.",
+            pattern = """^(?<artist>.+?)\s+[-—–]\s+(?<track>.+)$""",
+            replacement = "",
+            applyToTrack = true,
+            applyToArtist = true,
+            applyToAlbum = false,
+            extractMode = true,
+            extractSourceField = SOURCE_TRACK,
+            sampleArtist = "Unknown Stream",
+            sampleTrack = "Boards of Canada - Roygbiv",
+            sampleAlbum = "",
+        ),
+    )
 
     fun normalizeKeyPart(value: String): String =
         value.trim().replace(WHITESPACE_RE, " ").lowercase()
@@ -29,6 +107,8 @@ object TagRuleEngine {
         pattern: String,
         replacement: String,
         caseSensitive: Boolean = false,
+        extractMode: Boolean = false,
+        extractSourceField: String = SOURCE_TRACK,
     ): RegexValidationResult {
         if (pattern.isEmpty()) {
             return RegexValidationResult.Invalid("Search pattern cannot be empty.")
@@ -38,6 +118,13 @@ object TagRuleEngine {
         }
         if (replacement.length > MAX_REPLACEMENT_LENGTH) {
             return RegexValidationResult.Invalid("Replacement must be $MAX_REPLACEMENT_LENGTH characters or fewer.")
+        }
+        if (extractMode && extractSourceField !in VALID_EXTRACT_SOURCES) {
+            return RegexValidationResult.Invalid("Select a valid extraction source field.")
+        }
+        val redosError = checkStaticRedosRisk(pattern)
+        if (redosError != null) {
+            return RegexValidationResult.Invalid(redosError)
         }
 
         val flags = if (caseSensitive) 0 else Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
@@ -50,12 +137,21 @@ object TagRuleEngine {
         val groupCount = compiled.matcher("").groupCount()
         val namedGroups = NAMED_GROUP_DEF_RE.findAll(pattern).map { it.groupValues[1] }.toSet()
 
+        if (extractMode) {
+            val usable = namedGroups.intersect(VALID_CAPTURE_NAMES)
+            if (usable.isEmpty()) {
+                return RegexValidationResult.Invalid(
+                    "Add at least one named group, for example (?<track>...), so extraction has somewhere to put the result."
+                )
+            }
+            return RegexValidationResult.Valid
+        }
+
         val refError = validateReplacementReferences(replacement, groupCount, namedGroups)
         if (refError != null) {
             return RegexValidationResult.Invalid(refError)
         }
 
-        // Dry-run replacement validation via Matcher
         try {
             val m = compiled.matcher("")
             val sb = StringBuffer()
@@ -70,6 +166,88 @@ object TagRuleEngine {
         }
 
         return RegexValidationResult.Valid
+    }
+
+    /**
+     * Static ReDoS guard run BEFORE Pattern.compile: rejects nested quantifiers like `(a+)+` or `([a-z]+)*`,
+     * backreferences, and lookbehinds.
+     */
+    internal fun checkStaticRedosRisk(pattern: String): String? {
+        if (pattern.contains("(?<=") || pattern.contains("(?<!")) {
+            return "Lookbehind assertions are not supported in cleanup rules."
+        }
+        if (BACKREFERENCE_RE.containsMatchIn(pattern)) {
+            return "Backreferences such as \\1 are not supported in cleanup rules."
+        }
+
+        val stack = ArrayDeque<Boolean>() // true if current group contains a repeating quantifier
+        var inCharClass = false
+        var i = 0
+        while (i < pattern.length) {
+            val ch = pattern[i]
+            if (ch == '\\') {
+                i += 2
+                continue
+            }
+            if (inCharClass) {
+                if (ch == ']') inCharClass = false
+                i++
+                continue
+            }
+            if (ch == '[') {
+                inCharClass = true
+                i++
+                continue
+            }
+            if (ch == '(') {
+                stack.addLast(false)
+                i++
+                continue
+            }
+            if (ch == ')') {
+                val hadInnerQuantifier = if (stack.isNotEmpty()) stack.removeLast() else false
+                val nextIdx = i + 1
+                val hasOuterRepeat = nextIdx < pattern.length && isRepeatingQuantifierStart(pattern, nextIdx)
+                if (hadInnerQuantifier && hasOuterRepeat) {
+                    return "This pattern can take too long to evaluate. Simplify repeated groups such as (a+)+."
+                }
+                if (hasOuterRepeat && stack.isNotEmpty()) {
+                    stack[stack.lastIndex] = true
+                }
+                i++
+                continue
+            }
+            if ((ch == '+' || ch == '*' || ch == '{') && stack.isNotEmpty()) {
+                if (ch != '{' || isCurlyRepeatingQuantifier(pattern, i)) {
+                    stack[stack.lastIndex] = true
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun isRepeatingQuantifierStart(pattern: String, index: Int): Boolean {
+        return when (pattern[index]) {
+            '+', '*' -> true
+            '{' -> isCurlyRepeatingQuantifier(pattern, index)
+            else -> false
+        }
+    }
+
+    private fun isCurlyRepeatingQuantifier(pattern: String, openIdx: Int): Boolean {
+        val closeIdx = pattern.indexOf('}', startIndex = openIdx + 1)
+        if (closeIdx == -1) return false
+        val inner = pattern.substring(openIdx + 1, closeIdx)
+        val commaIdx = inner.indexOf(',')
+        if (commaIdx == -1) {
+            val exact = inner.toIntOrNull() ?: return false
+            return exact > 1
+        }
+        val maxPart = inner.substring(commaIdx + 1).trim()
+        if (maxPart.isEmpty()) return true // {n,}
+        val maxVal = maxPart.toIntOrNull() ?: return false
+        return maxVal > 1
     }
 
     private fun validateReplacementReferences(
@@ -136,46 +314,123 @@ object TagRuleEngine {
         cleanYouTubeTags: Boolean,
         regexRules: List<RegexTagRuleEntity>,
         simpleRules: List<SimpleTagRuleEntity>,
+        albumArtist: String = "",
     ): CleanedMetadata {
-        // Step 1: Base cleanup (optional YouTube tags + trim + 300-char clamp)
+        val (cleaned, _) = applyPipelineWithTrace(
+            artist = artist,
+            track = track,
+            album = album,
+            albumArtist = albumArtist,
+            packageName = packageName,
+            cleanYouTubeTags = cleanYouTubeTags,
+            regexRules = regexRules,
+            simpleRules = simpleRules,
+        )
+        return cleaned
+    }
+
+    fun applyPipelineWithTrace(
+        artist: String,
+        track: String,
+        album: String,
+        albumArtist: String = "",
+        packageName: String? = null,
+        cleanYouTubeTags: Boolean = false,
+        regexRules: List<RegexTagRuleEntity>,
+        simpleRules: List<SimpleTagRuleEntity> = emptyList(),
+        includeDisabled: Boolean = false,
+    ): Pair<CleanedMetadata, List<String>> {
         val base = MediaMetadataCleaner.clean(
             artist = artist,
             track = track,
             album = album,
             cleanYouTubeTags = cleanYouTubeTags,
+            albumArtist = albumArtist,
         )
 
         var workingArtist = base.artist
         var workingTrack = base.track
         var workingAlbum = base.album
+        var workingAlbumArtist = base.albumArtist
+        val matchedRuleNames = mutableListOf<String>()
 
-        // Step 2: Enabled regex rules in orderIndex order
         val orderedRegex = regexRules
             .asSequence()
-            .filter { it.enabled }
-            .filter { it.packageFilter.isNullOrBlank() || it.packageFilter == packageName }
+            .filter { includeDisabled || it.enabled }
+            .filter { packageName == null || it.packageFilter.isNullOrBlank() || it.packageFilter == packageName }
             .sortedBy { it.orderIndex }
 
         for (rule in orderedRegex) {
-            if (rule.applyToTrack && workingTrack.isNotBlank()) {
-                val next = applySingleRegexSafe(workingTrack, rule)
-                if (next.isNotBlank()) {
-                    workingTrack = next
+            if (rule.extractMode) {
+                val sourceInput = when (rule.extractSourceField) {
+                    SOURCE_ARTIST -> workingArtist
+                    SOURCE_ALBUM -> workingAlbum
+                    SOURCE_COMBINED -> when {
+                        workingArtist.isNotBlank() && workingTrack.isNotBlank() -> "$workingArtist — $workingTrack"
+                        workingTrack.isNotBlank() -> workingTrack
+                        else -> workingArtist
+                    }
+                    else -> workingTrack
                 }
-            }
-            if (rule.applyToArtist && workingArtist.isNotBlank()) {
-                val next = applySingleRegexSafe(workingArtist, rule)
-                if (next.isNotBlank()) {
-                    workingArtist = next
+                val extracted = applyExtractionSafe(sourceInput, rule)
+                if (extracted != null) {
+                    var changed = false
+                    extracted.artist?.takeIf { it.isNotBlank() }?.let {
+                        workingArtist = it
+                        changed = true
+                    }
+                    extracted.track?.takeIf { it.isNotBlank() }?.let {
+                        workingTrack = it
+                        changed = true
+                    }
+                    extracted.album?.let {
+                        workingAlbum = it
+                        changed = true
+                    }
+                    extracted.albumArtist?.let {
+                        workingAlbumArtist = it
+                        changed = true
+                    }
+                    if (changed && rule.name.isNotBlank()) {
+                        matchedRuleNames += rule.name
+                    }
                 }
-            }
-            if (rule.applyToAlbum && workingAlbum.isNotBlank()) {
-                workingAlbum = applySingleRegexSafe(workingAlbum, rule)
+            } else {
+                var ruleMatched = false
+                if (rule.applyToTrack && workingTrack.isNotBlank()) {
+                    val next = applySingleRegexSafe(workingTrack, rule)
+                    if (next.isNotBlank() && next != workingTrack) {
+                        workingTrack = next
+                        ruleMatched = true
+                    }
+                }
+                if (rule.applyToArtist && workingArtist.isNotBlank()) {
+                    val next = applySingleRegexSafe(workingArtist, rule)
+                    if (next.isNotBlank() && next != workingArtist) {
+                        workingArtist = next
+                        ruleMatched = true
+                    }
+                }
+                if (rule.applyToAlbum && workingAlbum.isNotBlank()) {
+                    val next = applySingleRegexSafe(workingAlbum, rule)
+                    if (next != workingAlbum) {
+                        workingAlbum = next
+                        ruleMatched = true
+                    }
+                }
+                if (rule.applyToAlbumArtist && workingAlbumArtist.isNotBlank()) {
+                    val next = applySingleRegexSafe(workingAlbumArtist, rule)
+                    if (next != workingAlbumArtist) {
+                        workingAlbumArtist = next
+                        ruleMatched = true
+                    }
+                }
+                if (ruleMatched && rule.name.isNotBlank()) {
+                    matchedRuleNames += rule.name
+                }
             }
         }
 
-        // Step 3: Enabled exact-match simple rules
-        // Match against current metadata OR against base cleaned metadata so saved rules match original player tags
         val matchedSimple = findMatchingSimpleRule(
             artist = workingArtist,
             track = workingTrack,
@@ -196,13 +451,15 @@ object TagRuleEngine {
                 workingTrack = matchedSimple.newTrack
             }
             workingAlbum = matchedSimple.newAlbum
+            matchedRuleNames += "Simple rule"
         }
 
         return CleanedMetadata(
             artist = clampField(workingArtist),
             track = clampField(workingTrack),
             album = clampField(workingAlbum),
-        )
+            albumArtist = clampField(workingAlbumArtist),
+        ) to matchedRuleNames
     }
 
     fun previewRegexOnSample(
@@ -215,14 +472,109 @@ object TagRuleEngine {
         val ordered = regexRules
             .asSequence()
             .filter { includeDisabled || it.enabled }
-            .filter { it.applyToTrack }
+            .filter { it.applyToTrack || it.extractMode }
             .filter { packageName == null || it.packageFilter.isNullOrBlank() || it.packageFilter == packageName }
             .sortedBy { it.orderIndex }
 
         for (rule in ordered) {
-            result = applySingleRegexSafe(result, rule)
+            if (rule.extractMode) {
+                val extracted = applyExtractionSafe(result, rule)
+                if (extracted?.track?.isNotBlank() == true) {
+                    result = extracted.track
+                }
+            } else {
+                result = applySingleRegexSafe(result, rule)
+            }
         }
         return clampField(result)
+    }
+
+    fun previewPipelineOnSample(
+        sampleArtist: String,
+        sampleTrack: String,
+        sampleAlbum: String = "",
+        sampleAlbumArtist: String = "",
+        regexRules: List<RegexTagRuleEntity>,
+        packageName: String? = null,
+        includeDisabled: Boolean = false,
+    ): SamplePreviewResult {
+        val (cleaned, matched) = applyPipelineWithTrace(
+            artist = sampleArtist,
+            track = sampleTrack,
+            album = sampleAlbum,
+            albumArtist = sampleAlbumArtist,
+            packageName = packageName,
+            cleanYouTubeTags = false,
+            regexRules = regexRules,
+            simpleRules = emptyList(),
+            includeDisabled = includeDisabled,
+        )
+        return SamplePreviewResult(
+            artist = cleaned.artist,
+            track = cleaned.track,
+            album = cleaned.album,
+            albumArtist = cleaned.albumArtist,
+            matchedRuleNames = matched,
+        )
+    }
+
+    data class ExtractedFields(
+        val artist: String? = null,
+        val track: String? = null,
+        val album: String? = null,
+        val albumArtist: String? = null,
+    )
+
+    fun applyExtractionSafe(
+        input: String,
+        rule: RegexTagRuleEntity,
+        timeoutMs: Long = REGEX_TIMEOUT_MS,
+    ): ExtractedFields? {
+        if (input.isEmpty() || rule.pattern.isEmpty() || rule.pattern.length > MAX_PATTERN_LENGTH) {
+            return null
+        }
+        if (checkStaticRedosRisk(rule.pattern) != null) {
+            return null
+        }
+        return try {
+            val flags = if (rule.caseSensitive) 0 else Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
+            val compiled = Pattern.compile(rule.pattern, flags)
+            val namedGroups = NAMED_GROUP_DEF_RE.findAll(rule.pattern).map { it.groupValues[1] }.toSet()
+            val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+            val guardedInput = TimeoutCharSequence(input, deadlineNanos)
+            val matcher: Matcher = compiled.matcher(guardedInput)
+            if (!matcher.find()) return null
+
+            fun extractGroup(name: String): String? {
+                if (name !in namedGroups) return null
+                return runCatching { matcher.group(name)?.trim() }.getOrNull()
+            }
+
+            val artist = extractGroup("artist")
+            val track = extractGroup("track")
+            val album = extractGroup("album")
+            val albumArtist = extractGroup("albumArtist")
+            if (artist == null && track == null && album == null && albumArtist == null) {
+                null
+            } else {
+                ExtractedFields(
+                    artist = artist,
+                    track = track,
+                    album = album,
+                    albumArtist = albumArtist,
+                )
+            }
+        } catch (_: RegexTimeoutException) {
+            null
+        } catch (_: PatternSyntaxException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: IndexOutOfBoundsException) {
+            null
+        } catch (_: StackOverflowError) {
+            null
+        }
     }
 
     fun applySingleRegexSafe(

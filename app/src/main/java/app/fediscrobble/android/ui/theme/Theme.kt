@@ -29,7 +29,7 @@ object FediColors {
     val SurfaceInput = Color(0xFF0D1118)
     val SurfaceCode = Color(0xFF090C11)
     val Line = Color(0xFF232D3F)
-    val ControlBorder = Color(0xFF566988)
+    val ControlBorder = Color(0xFF6B80A3)
 
     val Ink = Color(0xFFF4F7FB)
     val Muted = Color(0xFF9AA7BD)
@@ -37,9 +37,14 @@ object FediColors {
     val Accent = Color(0xFF2EE5B5)
     val AccentHover = Color(0xFF57F0C7)
     val AccentInk = Color(0xFF051C16)
+    val AccentContainer = Color(0xFF133831)
     val Warm = Color(0xFFFF8A5B)
+    val WarmContainer = Color(0xFF33201B)
     val Gold = Color(0xFFF7C95C)
+    val GoldContainer = Color(0xFF332C16)
     val Danger = Color(0xFFFF7A8A)
+    val DangerContainer = Color(0xFF3A171D)
+    val OnDanger = Color(0xFF2B070C)
 
     val PanelBorder = BorderStroke(1.dp, Line)
     val WarmPanelBorder = BorderStroke(1.dp, Accent.copy(alpha = 0.34f))
@@ -66,13 +71,15 @@ val InterFontFamily = FontFamily(
 private val FediDarkColorScheme = darkColorScheme(
     primary = FediColors.Accent,
     onPrimary = FediColors.AccentInk,
-    primaryContainer = Color(0xFF133831),
+    primaryContainer = FediColors.AccentContainer,
     onPrimaryContainer = FediColors.Accent,
     secondary = FediColors.Warm,
     onSecondary = Color(0xFF260E05),
-    secondaryContainer = Color(0xFF33201B),
+    secondaryContainer = FediColors.WarmContainer,
     onSecondaryContainer = FediColors.Warm,
     tertiary = FediColors.Gold,
+    tertiaryContainer = FediColors.GoldContainer,
+    onTertiaryContainer = FediColors.Gold,
     background = FediColors.Bg,
     onBackground = FediColors.Ink,
     surface = FediColors.Surface,
@@ -82,7 +89,9 @@ private val FediDarkColorScheme = darkColorScheme(
     outline = FediColors.ControlBorder,
     outlineVariant = FediColors.Line,
     error = FediColors.Danger,
-    onError = Color(0xFF2B070C),
+    onError = FediColors.OnDanger,
+    errorContainer = FediColors.DangerContainer,
+    onErrorContainer = FediColors.Danger,
 )
 
 private val FediTypography = Typography(
@@ -92,7 +101,6 @@ private val FediTypography = Typography(
         fontSize = 28.sp,
         lineHeight = 32.sp,
         letterSpacing = (-0.6).sp,
-        color = FediColors.Ink,
     ),
     titleLarge = TextStyle(
         fontFamily = InterFontFamily,
@@ -100,7 +108,6 @@ private val FediTypography = Typography(
         fontSize = 20.sp,
         lineHeight = 26.sp,
         letterSpacing = (-0.3).sp,
-        color = FediColors.Ink,
     ),
     titleMedium = TextStyle(
         fontFamily = InterFontFamily,
@@ -108,21 +115,18 @@ private val FediTypography = Typography(
         fontSize = 16.sp,
         lineHeight = 22.sp,
         letterSpacing = (-0.15).sp,
-        color = FediColors.Ink,
     ),
     bodyLarge = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 22.sp,
-        color = FediColors.Ink,
     ),
     bodyMedium = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
-        color = FediColors.Ink,
     ),
     bodySmall = TextStyle(
         fontFamily = InterFontFamily,
@@ -130,7 +134,6 @@ private val FediTypography = Typography(
         fontSize = 13.sp,
         lineHeight = 18.sp,
         fontFeatureSettings = "tnum",
-        color = FediColors.Muted,
     ),
     labelLarge = TextStyle(
         fontFamily = InterFontFamily,

@@ -67,12 +67,14 @@ data class MobileRecentSpinDto(
     val track: String,
     val artist: String,
     val album: String? = null,
+    @SerialName("album_artist") val albumArtist: String? = null,
     @SerialName("cover_url") val coverUrl: String? = null,
     @SerialName("duration_ms") val durationMs: Long? = null,
     val visibility: String = "public",
     @SerialName("listened_at") val listenedAt: String,
     val loved: Boolean = false,
     val source: String = "listenbrainz",
+    @SerialName("media_player") val mediaPlayer: String? = null,
 )
 
 @Serializable
@@ -114,6 +116,14 @@ data class AdditionalInfoDto(
     @SerialName("duration_ms") val durationMs: Long? = null,
     @SerialName("submission_client") val submissionClient: String? = null,
     @SerialName("fediscrobble_visibility") val fediscrobbleVisibility: String? = null,
+    @SerialName("media_player") val mediaPlayer: String? = null,
+    @SerialName("album_artist") val albumArtist: String? = null,
+    @SerialName("recording_mbid") val recordingMbid: String? = null,
+    @SerialName("release_mbid") val releaseMbid: String? = null,
+    @SerialName("track_mbid") val trackMbid: String? = null,
+    @SerialName("artist_mbids") val artistMbids: List<String>? = null,
+    val isrc: String? = null,
+    @SerialName("origin_url") val originUrl: String? = null,
 )
 
 data class ScrobbleSubmission(
@@ -123,6 +133,14 @@ data class ScrobbleSubmission(
     val durationMs: Long?,
     val listenedAtEpochSec: Long,
     val visibilityOverride: String?,
+    val albumArtist: String? = null,
+    val mediaPlayer: String? = null,
+    val recordingMbid: String? = null,
+    val releaseMbid: String? = null,
+    val trackMbid: String? = null,
+    val artistMbids: List<String>? = null,
+    val isrc: String? = null,
+    val originUrl: String? = null,
 )
 
 @Serializable
@@ -177,6 +195,9 @@ data class UpdateScrobbleRequest(
     val track: String,
     val artist: String,
     val album: String = "",
+    @SerialName("album_artist") val albumArtist: String? = null,
+    @SerialName("remember_rule") val rememberRule: Boolean? = null,
+    @SerialName("apply_to_matching") val applyToMatching: Boolean? = null,
 )
 
 @Serializable
@@ -185,7 +206,62 @@ data class UpdateScrobbleResponse(
     val track: String,
     val artist: String,
     val album: String? = null,
+    @SerialName("album_artist") val albumArtist: String? = null,
     @SerialName("cover_url") val coverUrl: String? = null,
+)
+
+@Serializable
+data class RemoteEditRuleDto(
+    val id: String,
+    val kind: String, // "exact" | "regex"
+    val name: String = "",
+    val enabled: Boolean = true,
+    val priority: Int = 0,
+    @SerialName("match_artist") val matchArtist: String? = null,
+    @SerialName("match_track") val matchTrack: String? = null,
+    @SerialName("match_album") val matchAlbum: String? = null,
+    @SerialName("regex_pattern") val regexPattern: String? = null,
+    @SerialName("regex_flags") val regexFlags: String = "i",
+    @SerialName("regex_fields") val regexFields: List<String> = listOf("track"),
+    @SerialName("extract_mode") val extractMode: Boolean = false,
+    @SerialName("extract_source_field") val extractSourceField: String = "track",
+    @SerialName("stop_after_match") val stopAfterMatch: Boolean = false,
+    @SerialName("replace_artist") val replaceArtist: String? = null,
+    @SerialName("replace_track") val replaceTrack: String? = null,
+    @SerialName("replace_album") val replaceAlbum: String? = null,
+    @SerialName("replace_album_artist") val replaceAlbumArtist: String? = null,
+)
+
+@Serializable
+data class RemoteEditRulesListResponse(
+    val rules: List<RemoteEditRuleDto> = emptyList(),
+    val total: Int = 0,
+)
+
+@Serializable
+data class RemoteEditRuleSingleResponse(
+    val rule: RemoteEditRuleDto,
+)
+
+@Serializable
+data class UpsertRemoteEditRuleRequest(
+    val kind: String,
+    val name: String,
+    val enabled: Boolean = true,
+    val priority: Int = 0,
+    @SerialName("match_artist") val matchArtist: String? = null,
+    @SerialName("match_track") val matchTrack: String? = null,
+    @SerialName("match_album") val matchAlbum: String? = null,
+    @SerialName("regex_pattern") val regexPattern: String? = null,
+    @SerialName("regex_flags") val regexFlags: String = "i",
+    @SerialName("regex_fields") val regexFields: List<String>? = null,
+    @SerialName("extract_mode") val extractMode: Boolean = false,
+    @SerialName("extract_source_field") val extractSourceField: String = "track",
+    @SerialName("stop_after_match") val stopAfterMatch: Boolean = false,
+    @SerialName("replace_artist") val replaceArtist: String? = null,
+    @SerialName("replace_track") val replaceTrack: String? = null,
+    @SerialName("replace_album") val replaceAlbum: String? = null,
+    @SerialName("replace_album_artist") val replaceAlbumArtist: String? = null,
 )
 
 @Serializable

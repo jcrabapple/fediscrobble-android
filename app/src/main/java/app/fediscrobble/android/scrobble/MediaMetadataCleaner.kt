@@ -4,6 +4,7 @@ data class CleanedMetadata(
     val artist: String,
     val track: String,
     val album: String,
+    val albumArtist: String = "",
 )
 
 object MediaMetadataCleaner {
@@ -19,6 +20,7 @@ object MediaMetadataCleaner {
         track: String,
         album: String,
         cleanYouTubeTags: Boolean,
+        albumArtist: String = "",
     ): CleanedMetadata {
         val cleanArtist = sanitize(
             if (cleanYouTubeTags) YOUTUBE_TOPIC_RE.replace(artist.trim(), "") else artist.trim()
@@ -31,10 +33,14 @@ object MediaMetadataCleaner {
         }
         val cleanTrack = sanitize(workingTrack)
         val cleanAlbum = sanitize(album.trim())
+        val cleanAlbumArtist = sanitize(
+            if (cleanYouTubeTags) YOUTUBE_TOPIC_RE.replace(albumArtist.trim(), "") else albumArtist.trim()
+        )
         return CleanedMetadata(
             artist = cleanArtist,
             track = cleanTrack,
             album = cleanAlbum,
+            albumArtist = cleanAlbumArtist,
         )
     }
 

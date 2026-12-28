@@ -6,3 +6,15 @@
 -keep,includedescriptorclasses class app.fediscrobble.android.data.remote.**$$serializer {
     *;
 }
+-keepclassmembers class app.fediscrobble.android.data.backup.** {
+    *;
+}
+-keep,includedescriptorclasses class app.fediscrobble.android.data.backup.**$$serializer {
+    *;
+}
+-keepclassmembers class app.fediscrobble.android.scrobble.** {
+    *;
+}
+-keep,includedescriptorclasses class app.fediscrobble.android.scrobble.**$$serializer {
+    *;
+}

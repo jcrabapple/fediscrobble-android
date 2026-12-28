@@ -429,4 +429,39 @@ class FediScrobbleApiTest {
             assertEquals(404, err.statusCode)
         }
     }
+
+    @Test
+    fun `submitSingleScrobble forwards media_player, album_artist, MBIDs, ISRC, and origin_url`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"status":"ok","accepted":1,"skipped":0,"recording_msid":"msid-rich"}"""))
+
+        val origin = server.url("/").toString().trimEnd('/')
+        api.submitSingleScrobble(
+            origin = origin,
+            token = "tok-rich",
+            artist = "Boards of Canada",
+            track = "Roygbiv",
+            album = "Music Has the Right to Children",
+            durationMs = 151_000L,
+            listenedAtEpochSec = 1_700_000_000L,
+            visibilityOverride = null,
+            albumArtist = "Boards of Canada",
+            mediaPlayer = "Symfonium",
+            recordingMbid = "11111111-2222-3333-4444-555555555555",
+            releaseMbid = "22222222-3333-4444-5555-666666666666",
+            trackMbid = "33333333-4444-5555-6666-777777777777",
+            artistMbids = listOf("44444444-5555-6666-7777-888888888888"),
+            isrc = "GBBKS9800012",
+            originUrl = "https://warp.net/roygbiv",
+        )
+
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"media_player\":\"Symfonium\""))
+        assertTrue(body.contains("\"album_artist\":\"Boards of Canada\""))
+        assertTrue(body.contains("\"recording_mbid\":\"11111111-2222-3333-4444-555555555555\""))
+        assertTrue(body.contains("\"release_mbid\":\"22222222-3333-4444-5555-666666666666\""))
+        assertTrue(body.contains("\"track_mbid\":\"33333333-4444-5555-6666-777777777777\""))
+        assertTrue(body.contains("\"artist_mbids\":[\"44444444-5555-6666-7777-888888888888\"]"))
+        assertTrue(body.contains("\"isrc\":\"GBBKS9800012\""))
+        assertTrue(body.contains("\"origin_url\":\"https://warp.net/roygbiv\""))
+    }
 }

@@ -80,6 +80,8 @@ class ScrobbleSyncWorker(
                     loved = spin.loved,
                     source = spin.source,
                     orderIndex = idx,
+                    albumArtist = spin.albumArtist,
+                    mediaPlayer = spin.mediaPlayer,
                 )
             }
             container.database.cachedSpinDao().replaceAll(entities)
@@ -322,6 +324,14 @@ class ScrobbleSyncWorker(
                     durationMs = item.durationMs,
                     listenedAtEpochSec = item.listenedAtEpochSec,
                     visibilityOverride = item.visibilityOverride,
+                    albumArtist = item.albumArtist,
+                    mediaPlayer = item.mediaPlayer,
+                    recordingMbid = item.recordingMbid,
+                    releaseMbid = item.releaseMbid,
+                    trackMbid = item.trackMbid,
+                    artistMbids = MetadataExtrasExtractor.decodeArtistMbidsJson(item.artistMbidsJson),
+                    isrc = item.isrc,
+                    originUrl = item.originUrl,
                 )
                 response.recordingMsid?.takeIf { it.isNotBlank() }?.let { scrobbleId ->
                     onCommittedScrobbleId(item, scrobbleId)
@@ -363,6 +373,14 @@ class ScrobbleSyncWorker(
                 durationMs = durationMs,
                 listenedAtEpochSec = listenedAtEpochSec,
                 visibilityOverride = visibilityOverride,
+                albumArtist = albumArtist,
+                mediaPlayer = mediaPlayer,
+                recordingMbid = recordingMbid,
+                releaseMbid = releaseMbid,
+                trackMbid = trackMbid,
+                artistMbids = MetadataExtrasExtractor.decodeArtistMbidsJson(artistMbidsJson),
+                isrc = isrc,
+                originUrl = originUrl,
             )
 
         private sealed interface SingleItemOutcome {

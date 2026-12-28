@@ -2,6 +2,7 @@ package app.fediscrobble.android.data.remote
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -24,9 +25,11 @@ class FediScrobbleApi(
     private val client: OkHttpClient = defaultOkHttpClient(),
     private val allowCleartextLocalhost: Boolean = false,
 ) {
+    @OptIn(ExperimentalSerializationApi::class)
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        explicitNulls = false
     }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -169,6 +172,14 @@ class FediScrobbleApi(
         album: String,
         durationMs: Long?,
         visibilityOverride: String?,
+        albumArtist: String? = null,
+        mediaPlayer: String? = null,
+        recordingMbid: String? = null,
+        releaseMbid: String? = null,
+        trackMbid: String? = null,
+        artistMbids: List<String>? = null,
+        isrc: String? = null,
+        originUrl: String? = null,
     ) {
         val cleanOrigin = normalizeServerOrigin(origin)
         val body = json.encodeToString(
@@ -185,6 +196,14 @@ class FediScrobbleApi(
                                 durationMs = durationMs?.takeIf { it > 0 },
                                 submissionClient = "FediScrobble Android",
                                 fediscrobbleVisibility = visibilityOverride,
+                                mediaPlayer = mediaPlayer?.takeIf { it.isNotBlank() },
+                                albumArtist = albumArtist?.takeIf { it.isNotBlank() },
+                                recordingMbid = recordingMbid?.takeIf { it.isNotBlank() },
+                                releaseMbid = releaseMbid?.takeIf { it.isNotBlank() },
+                                trackMbid = trackMbid?.takeIf { it.isNotBlank() },
+                                artistMbids = artistMbids?.takeIf { it.isNotEmpty() },
+                                isrc = isrc?.takeIf { it.isNotBlank() },
+                                originUrl = originUrl?.takeIf { it.isNotBlank() },
                             )
                         )
                     )
@@ -203,6 +222,14 @@ class FediScrobbleApi(
         durationMs: Long?,
         listenedAtEpochSec: Long,
         visibilityOverride: String?,
+        albumArtist: String? = null,
+        mediaPlayer: String? = null,
+        recordingMbid: String? = null,
+        releaseMbid: String? = null,
+        trackMbid: String? = null,
+        artistMbids: List<String>? = null,
+        isrc: String? = null,
+        originUrl: String? = null,
     ): SubmitListensResponse {
         val cleanOrigin = normalizeServerOrigin(origin)
         val item = ScrobbleSubmission(
@@ -212,6 +239,14 @@ class FediScrobbleApi(
             durationMs = durationMs,
             listenedAtEpochSec = listenedAtEpochSec,
             visibilityOverride = visibilityOverride,
+            albumArtist = albumArtist,
+            mediaPlayer = mediaPlayer,
+            recordingMbid = recordingMbid,
+            releaseMbid = releaseMbid,
+            trackMbid = trackMbid,
+            artistMbids = artistMbids,
+            isrc = isrc,
+            originUrl = originUrl,
         )
         val body = json.encodeToString(
             SubmitListensRequest.serializer(),
@@ -256,6 +291,14 @@ class FediScrobbleApi(
                     durationMs = durationMs?.takeIf { it > 0 },
                     submissionClient = "FediScrobble Android",
                     fediscrobbleVisibility = visibilityOverride,
+                    mediaPlayer = mediaPlayer?.takeIf { it.isNotBlank() },
+                    albumArtist = albumArtist?.takeIf { it.isNotBlank() },
+                    recordingMbid = recordingMbid?.takeIf { it.isNotBlank() },
+                    releaseMbid = releaseMbid?.takeIf { it.isNotBlank() },
+                    trackMbid = trackMbid?.takeIf { it.isNotBlank() },
+                    artistMbids = artistMbids?.takeIf { it.isNotEmpty() },
+                    isrc = isrc?.takeIf { it.isNotBlank() },
+                    originUrl = originUrl?.takeIf { it.isNotBlank() },
                 )
             )
         )
@@ -346,6 +389,9 @@ class FediScrobbleApi(
         artist: String,
         track: String,
         album: String,
+        albumArtist: String? = null,
+        rememberRule: Boolean? = null,
+        applyToMatching: Boolean? = null,
     ): UpdateScrobbleResponse {
         val cleanOrigin = normalizeServerOrigin(origin)
         val encodedId = URLEncoder.encode(scrobbleId, StandardCharsets.UTF_8.name())
@@ -355,6 +401,9 @@ class FediScrobbleApi(
                 track = track,
                 artist = artist,
                 album = album,
+                albumArtist = albumArtist?.trim()?.takeIf { it.isNotEmpty() },
+                rememberRule = rememberRule,
+                applyToMatching = applyToMatching,
             )
         )
         val respText = executeJsonMutation(
@@ -364,6 +413,42 @@ class FediScrobbleApi(
             jsonBody = body,
         )
         return json.decodeFromString(UpdateScrobbleResponse.serializer(), respText)
+    }
+
+    suspend fun listEditRules(origin: String, token: String): List<RemoteEditRuleDto> {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val body = executeGet("$cleanOrigin/api/v1/mobile/edit-rules", token)
+        return json.decodeFromString(RemoteEditRulesListResponse.serializer(), body).rules
+    }
+
+    suspend fun createEditRule(
+        origin: String,
+        token: String,
+        request: UpsertRemoteEditRuleRequest,
+    ): RemoteEditRuleDto {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val body = json.encodeToString(UpsertRemoteEditRuleRequest.serializer(), request)
+        val respText = executeJsonMutation("POST", "$cleanOrigin/api/v1/mobile/edit-rules", token, body)
+        return json.decodeFromString(RemoteEditRuleSingleResponse.serializer(), respText).rule
+    }
+
+    suspend fun updateEditRule(
+        origin: String,
+        token: String,
+        ruleId: String,
+        request: UpsertRemoteEditRuleRequest,
+    ): RemoteEditRuleDto {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encodedId = URLEncoder.encode(ruleId, StandardCharsets.UTF_8.name())
+        val body = json.encodeToString(UpsertRemoteEditRuleRequest.serializer(), request)
+        val respText = executeJsonMutation("PATCH", "$cleanOrigin/api/v1/mobile/edit-rules/$encodedId", token, body)
+        return json.decodeFromString(RemoteEditRuleSingleResponse.serializer(), respText).rule
+    }
+
+    suspend fun deleteEditRule(origin: String, token: String, ruleId: String) {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encodedId = URLEncoder.encode(ruleId, StandardCharsets.UTF_8.name())
+        executeJsonMutation("DELETE", "$cleanOrigin/api/v1/mobile/edit-rules/$encodedId", token, "{}")
     }
 
     private suspend fun executeGet(url: String, token: String?): String =

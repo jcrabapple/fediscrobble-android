@@ -22,6 +22,7 @@ data class SimpleTagRuleBackup(
     @SerialName("new_track") val newTrack: String,
     @SerialName("new_album") val newAlbum: String = "",
     val enabled: Boolean = true,
+    @SerialName("remote_rule_id") val remoteRuleId: String? = null,
 )
 
 @Serializable
@@ -32,10 +33,14 @@ data class RegexTagRuleBackup(
     @SerialName("apply_to_track") val applyToTrack: Boolean = true,
     @SerialName("apply_to_artist") val applyToArtist: Boolean = false,
     @SerialName("apply_to_album") val applyToAlbum: Boolean = false,
+    @SerialName("apply_to_album_artist") val applyToAlbumArtist: Boolean = false,
+    @SerialName("extract_mode") val extractMode: Boolean = false,
+    @SerialName("extract_source_field") val extractSourceField: String = TagRuleEngine.SOURCE_TRACK,
     @SerialName("case_sensitive") val caseSensitive: Boolean = false,
     @SerialName("package_filter") val packageFilter: String? = null,
     val enabled: Boolean = true,
     @SerialName("order_index") val orderIndex: Int = 0,
+    @SerialName("remote_rule_id") val remoteRuleId: String? = null,
 )
 
 data class TagRulesImportResult(
@@ -57,41 +62,54 @@ object TagRulesCodec {
     ): String {
         val backup = TagRulesBackup(
             version = 1,
-            simpleRules = simpleRules.map {
-                SimpleTagRuleBackup(
-                    origArtist = it.origArtist,
-                    origTrack = it.origTrack,
-                    origAlbum = it.origAlbum,
-                    newArtist = it.newArtist,
-                    newTrack = it.newTrack,
-                    newAlbum = it.newAlbum,
-                    enabled = it.enabled,
-                )
-            },
-            regexRules = regexRules.sortedBy { it.orderIndex }.mapIndexed { idx, it ->
-                RegexTagRuleBackup(
-                    name = it.name,
-                    pattern = it.pattern,
-                    replacement = it.replacement,
-                    applyToTrack = it.applyToTrack,
-                    applyToArtist = it.applyToArtist,
-                    applyToAlbum = it.applyToAlbum,
-                    caseSensitive = it.caseSensitive,
-                    packageFilter = it.packageFilter?.takeIf { pkg -> pkg.isNotBlank() },
-                    enabled = it.enabled,
-                    orderIndex = idx,
-                )
-            },
+            simpleRules = simpleRules.map { it.toBackup() },
+            regexRules = regexRules.sortedBy { it.orderIndex }.mapIndexed { idx, it -> it.toBackup(idx) },
         )
         return json.encodeToString(TagRulesBackup.serializer(), backup)
     }
 
+    fun SimpleTagRuleEntity.toBackup(): SimpleTagRuleBackup = SimpleTagRuleBackup(
+        origArtist = origArtist,
+        origTrack = origTrack,
+        origAlbum = origAlbum,
+        newArtist = newArtist,
+        newTrack = newTrack,
+        newAlbum = newAlbum,
+        enabled = enabled,
+        remoteRuleId = remoteRuleId,
+    )
+
+    fun RegexTagRuleEntity.toBackup(indexOverride: Int = orderIndex): RegexTagRuleBackup = RegexTagRuleBackup(
+        name = name,
+        pattern = pattern,
+        replacement = replacement,
+        applyToTrack = applyToTrack,
+        applyToArtist = applyToArtist,
+        applyToAlbum = applyToAlbum,
+        applyToAlbumArtist = applyToAlbumArtist,
+        extractMode = extractMode,
+        extractSourceField = extractSourceField,
+        caseSensitive = caseSensitive,
+        packageFilter = packageFilter?.takeIf { pkg -> pkg.isNotBlank() },
+        enabled = enabled,
+        orderIndex = indexOverride,
+        remoteRuleId = remoteRuleId,
+    )
+
     fun importFromJson(rawJson: String, nowMs: Long = System.currentTimeMillis()): TagRulesImportResult {
         val backup = json.decodeFromString(TagRulesBackup.serializer(), rawJson)
+        return sanitizeBackupRules(backup.simpleRules, backup.regexRules, nowMs)
+    }
+
+    fun sanitizeBackupRules(
+        simpleBackups: List<SimpleTagRuleBackup>,
+        regexBackups: List<RegexTagRuleBackup>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): TagRulesImportResult {
         var skipped = 0
 
         val simple = mutableListOf<SimpleTagRuleEntity>()
-        for (item in backup.simpleRules) {
+        for (item in simpleBackups) {
             val origArtist = item.origArtist.trim()
             val origTrack = item.origTrack.trim()
             val origAlbum = item.origAlbum.trim()
@@ -124,19 +142,24 @@ object TagRulesCodec {
                 newAlbum = newAlbum,
                 enabled = item.enabled,
                 updatedAtMs = nowMs,
+                remoteRuleId = item.remoteRuleId?.takeIf { it.isNotBlank() },
             )
         }
 
         val regex = mutableListOf<RegexTagRuleEntity>()
-        val orderedBackups = backup.regexRules.sortedBy { it.orderIndex }
+        val orderedBackups = regexBackups.sortedBy { it.orderIndex }
         for (item in orderedBackups) {
+            val sourceField = item.extractSourceField.takeIf { it in TagRuleEngine.VALID_EXTRACT_SOURCES }
+                ?: TagRuleEngine.SOURCE_TRACK
             val validation = TagRuleEngine.validateRegexRule(
                 pattern = item.pattern,
                 replacement = item.replacement,
                 caseSensitive = item.caseSensitive,
+                extractMode = item.extractMode,
+                extractSourceField = sourceField,
             )
             if (validation is RegexValidationResult.Invalid ||
-                (!item.applyToTrack && !item.applyToArtist && !item.applyToAlbum)
+                (!item.extractMode && !item.applyToTrack && !item.applyToArtist && !item.applyToAlbum && !item.applyToAlbumArtist)
             ) {
                 skipped++
                 continue
@@ -148,11 +171,15 @@ object TagRulesCodec {
                 applyToTrack = item.applyToTrack,
                 applyToArtist = item.applyToArtist,
                 applyToAlbum = item.applyToAlbum,
+                applyToAlbumArtist = item.applyToAlbumArtist,
+                extractMode = item.extractMode,
+                extractSourceField = sourceField,
                 caseSensitive = item.caseSensitive,
                 packageFilter = item.packageFilter?.trim()?.takeIf { it.isNotEmpty() },
                 enabled = item.enabled,
                 orderIndex = regex.size,
                 updatedAtMs = nowMs,
+                remoteRuleId = item.remoteRuleId?.takeIf { it.isNotBlank() },
             )
         }
 

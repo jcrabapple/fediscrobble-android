@@ -11,8 +11,15 @@ import app.fediscrobble.android.data.SecureTokenStore
 import app.fediscrobble.android.data.SettingsRepository
 import app.fediscrobble.android.data.local.AppDatabase
 import app.fediscrobble.android.data.remote.FediScrobbleApi
+import app.fediscrobble.android.scrobble.OngoingNotificationManager
+import app.fediscrobble.android.scrobble.PlaybackMuteGuard
+import app.fediscrobble.android.scrobble.RecognitionDeduplicator
 import app.fediscrobble.android.scrobble.ScrobbleSyncWorker
 import app.fediscrobble.android.scrobble.ScrobbleTracker
+import app.fediscrobble.android.scrobble.SystemAudioMuteController
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.TimeUnit
 
 class AppContainer(
@@ -25,8 +32,18 @@ class AppContainer(
     ),
     val tracker: ScrobbleTracker = ScrobbleTracker(),
     private val enqueueSyncOverride: (() -> Unit)? = null,
+    val ongoingNotificationManager: OngoingNotificationManager = OngoingNotificationManager(context.applicationContext),
+    val playbackMuteGuard: PlaybackMuteGuard = PlaybackMuteGuard(SystemAudioMuteController(context.applicationContext)),
+    val recognitionDeduplicator: RecognitionDeduplicator = RecognitionDeduplicator(),
 ) {
     val appContext: Context = context.applicationContext
+
+    private val _nowPlayingLoved = MutableStateFlow(false)
+    val nowPlayingLoved: StateFlow<Boolean> = _nowPlayingLoved.asStateFlow()
+
+    fun setNowPlayingLoved(loved: Boolean) {
+        _nowPlayingLoved.value = loved
+    }
 
     fun enqueueSync() {
         enqueueSyncOverride?.let {

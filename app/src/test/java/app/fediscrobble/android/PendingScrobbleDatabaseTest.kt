@@ -98,9 +98,9 @@ class PendingScrobbleDatabaseTest {
             helper.writableDatabase // triggers onCreate
         }
 
-        // Upgrade via Room using MIGRATION_1_2 + MIGRATION_2_3 (without destructive fallback)
+        // Upgrade via Room using MIGRATION_1_2 + MIGRATION_2_3 + MIGRATION_3_4 (without destructive fallback)
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
         db = migratedDb

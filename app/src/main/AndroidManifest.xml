@@ -3,6 +3,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <queries>
         <intent>
@@ -29,6 +30,12 @@
         <package android:name="com.metrolist.music" />
         <package android:name="org.mozilla.firefox" />
         <package android:name="com.android.chrome" />
+        <!-- Music recognition apps -->
+        <package android:name="com.shazam.android" />
+        <package android:name="com.shazam.encore.android" />
+        <package android:name="com.mrsep.musicrecognizer" />
+        <package android:name="com.kieronquinn.app.ambientmusicmod" />
+        <package android:name="com.google.android.as" />
     </queries>
 
     <application
@@ -82,6 +89,17 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".scrobble.OngoingNotificationActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="app.fediscrobble.android.internal.NOTIF_LOVE" />
+                <action android:name="app.fediscrobble.android.internal.NOTIF_CANCEL" />
+                <action android:name="app.fediscrobble.android.internal.NOTIF_BLOCK_ARTIST" />
+                <action android:name="app.fediscrobble.android.internal.NOTIF_BLOCK_TRACK" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

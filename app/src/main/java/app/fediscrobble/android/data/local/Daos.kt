@@ -126,14 +126,31 @@ interface PlayerRuleDao {
     @Query("SELECT * FROM player_rules ORDER BY enabled DESC, appName COLLATE NOCASE ASC")
     fun observeAll(): Flow<List<PlayerRuleEntity>>
 
+    @Query("SELECT * FROM player_rules ORDER BY enabled DESC, appName COLLATE NOCASE ASC")
+    suspend fun listAll(): List<PlayerRuleEntity>
+
     @Query("SELECT * FROM player_rules WHERE packageName = :packageName LIMIT 1")
     suspend fun getByPackage(packageName: String): PlayerRuleEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(rule: PlayerRuleEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(rules: List<PlayerRuleEntity>)
+
     @Query("UPDATE player_rules SET enabled = :enabled WHERE packageName = :packageName")
     suspend fun setEnabled(packageName: String, enabled: Boolean)
+
+    @Query("DELETE FROM player_rules")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(rules: List<PlayerRuleEntity>) {
+        clearAll()
+        if (rules.isNotEmpty()) {
+            upsertAll(rules)
+        }
+    }
 }
 
 @Dao
@@ -153,11 +170,22 @@ interface SimpleTagRuleDao {
     @Query("UPDATE simple_tag_rules SET enabled = :enabled, updatedAtMs = :updatedAtMs WHERE id = :id")
     suspend fun setEnabled(id: Long, enabled: Boolean, updatedAtMs: Long = System.currentTimeMillis())
 
+    @Query("UPDATE simple_tag_rules SET remoteRuleId = :remoteRuleId WHERE id = :id")
+    suspend fun setRemoteRuleId(id: Long, remoteRuleId: String?)
+
     @Query("DELETE FROM simple_tag_rules WHERE id = :id")
     suspend fun deleteById(id: Long)
 
     @Query("DELETE FROM simple_tag_rules")
     suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(rules: List<SimpleTagRuleEntity>) {
+        clearAll()
+        if (rules.isNotEmpty()) {
+            upsertAll(rules)
+        }
+    }
 }
 
 @Dao
@@ -176,6 +204,9 @@ interface RegexTagRuleDao {
 
     @Query("UPDATE regex_tag_rules SET enabled = :enabled, updatedAtMs = :updatedAtMs WHERE id = :id")
     suspend fun setEnabled(id: Long, enabled: Boolean, updatedAtMs: Long = System.currentTimeMillis())
+
+    @Query("UPDATE regex_tag_rules SET remoteRuleId = :remoteRuleId WHERE id = :id")
+    suspend fun setRemoteRuleId(id: Long, remoteRuleId: String?)
 
     @Query("UPDATE regex_tag_rules SET orderIndex = :orderIndex WHERE id = :id")
     suspend fun setOrderIndex(id: Long, orderIndex: Int)
@@ -200,4 +231,66 @@ interface RegexTagRuleDao {
             upsertAll(rules)
         }
     }
+}
+
+@Dao
+interface BlocklistDao {
+    @Query("SELECT * FROM blocklist_entries ORDER BY createdAtMs DESC, id DESC")
+    fun observeAll(): Flow<List<BlocklistEntryEntity>>
+
+    @Query("SELECT * FROM blocklist_entries ORDER BY createdAtMs DESC, id DESC")
+    suspend fun listAll(): List<BlocklistEntryEntity>
+
+    @Query("SELECT * FROM blocklist_entries WHERE enabled = 1 ORDER BY id ASC")
+    suspend fun listEnabled(): List<BlocklistEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: BlocklistEntryEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entries: List<BlocklistEntryEntity>)
+
+    @Query("UPDATE blocklist_entries SET enabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean)
+
+    @Query("UPDATE blocklist_entries SET action = :action WHERE id = :id")
+    suspend fun setAction(id: Long, action: String)
+
+    @Query("DELETE FROM blocklist_entries WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM blocklist_entries")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(entries: List<BlocklistEntryEntity>) {
+        clearAll()
+        if (entries.isNotEmpty()) {
+            upsertAll(entries)
+        }
+    }
+}
+
+@Dao
+interface LocalScrobbleLogDao {
+    @Query("SELECT * FROM local_scrobble_log ORDER BY listenedAtEpochSec DESC, id DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 200): Flow<List<LocalScrobbleLogEntity>>
+
+    @Query("SELECT COUNT(*) FROM local_scrobble_log")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT * FROM local_scrobble_log ORDER BY listenedAtEpochSec DESC, id DESC")
+    suspend fun listAllDesc(): List<LocalScrobbleLogEntity>
+
+    @Query("SELECT * FROM local_scrobble_log ORDER BY listenedAtEpochSec ASC, id ASC")
+    suspend fun listAllAsc(): List<LocalScrobbleLogEntity>
+
+    @Insert
+    suspend fun insert(entry: LocalScrobbleLogEntity): Long
+
+    @Query("DELETE FROM local_scrobble_log WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM local_scrobble_log")
+    suspend fun clearAll()
 }

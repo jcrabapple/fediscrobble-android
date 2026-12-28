@@ -1,5 +1,6 @@
 package app.fediscrobble.android.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -25,6 +26,14 @@ data class PendingScrobbleEntity(
     val attempts: Int = 0,
     val lastError: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
+    val albumArtist: String? = null,
+    val mediaPlayer: String? = null,
+    val recordingMbid: String? = null,
+    val releaseMbid: String? = null,
+    val trackMbid: String? = null,
+    val artistMbidsJson: String? = null,
+    val isrc: String? = null,
+    val originUrl: String? = null,
 ) {
     companion object {
         const val INDEX_ATTEMPTS_LISTENED_AT_ID =
@@ -45,6 +54,9 @@ data class CachedSpinEntity(
     val loved: Boolean,
     val source: String,
     val orderIndex: Int,
+    val albumArtist: String? = null,
+    val mediaPlayer: String? = null,
+    val sourcePackage: String? = null,
 )
 
 @Entity(tableName = "player_rules")
@@ -78,6 +90,7 @@ data class SimpleTagRuleEntity(
     val newAlbum: String,
     val enabled: Boolean = true,
     val updatedAtMs: Long = System.currentTimeMillis(),
+    val remoteRuleId: String? = null,
 )
 
 @Entity(
@@ -97,4 +110,65 @@ data class RegexTagRuleEntity(
     val enabled: Boolean = true,
     val orderIndex: Int = 0,
     val updatedAtMs: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "0")
+    val applyToAlbumArtist: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val extractMode: Boolean = false,
+    @ColumnInfo(defaultValue = "'track'")
+    val extractSourceField: String = "track",
+    val remoteRuleId: String? = null,
+)
+
+@Entity(
+    tableName = "blocklist_entries",
+    indices = [
+        Index(
+            value = ["kind", "normalizedArtist", "normalizedTrack", "normalizedAlbum"],
+            unique = true,
+        ),
+        Index(value = ["enabled"]),
+    ],
+)
+data class BlocklistEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val kind: String, // "artist" | "track" | "album" | "album_artist" | "app"
+    val artist: String = "",
+    val track: String = "",
+    val album: String = "",
+    val packageName: String = "",
+    val normalizedArtist: String = "",
+    val normalizedTrack: String = "",
+    val normalizedAlbum: String = "",
+    val action: String = "skip_scrobble", // "skip_scrobble" | "skip_track" | "mute_playback"
+    val enabled: Boolean = true,
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "local_scrobble_log",
+    indices = [
+        Index(value = ["listenedAtEpochSec"]),
+        Index(value = ["normalizedArtist", "normalizedTrack"]),
+    ],
+)
+data class LocalScrobbleLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val listenedAtEpochSec: Long,
+    val artist: String,
+    val track: String,
+    val album: String,
+    val albumArtist: String = "",
+    val normalizedArtist: String,
+    val normalizedTrack: String,
+    val durationMs: Long? = null,
+    val sourcePackage: String,
+    val mediaPlayer: String,
+    val visibility: String,
+    val recordingMbid: String? = null,
+    val releaseMbid: String? = null,
+    val trackMbid: String? = null,
+    val artistMbidsJson: String? = null,
+    val isrc: String? = null,
+    val originUrl: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis(),
 )

@@ -19,10 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -60,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,10 +80,12 @@ import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.local.CachedSpinEntity
 import app.fediscrobble.android.scrobble.ActiveTrackUiState
+import app.fediscrobble.android.scrobble.BlocklistEngine
 import app.fediscrobble.android.scrobble.TagRuleEngine
+import app.fediscrobble.android.ui.NotificationBlockRequest
+import app.fediscrobble.android.ui.NotificationEditRequest
 import app.fediscrobble.android.ui.TurntableUiState
 import app.fediscrobble.android.ui.components.EqualizerBars
-import app.fediscrobble.android.ui.components.FixTagDialog
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.components.VinylSleeveArt
 import app.fediscrobble.android.ui.theme.FediColors
@@ -111,6 +117,12 @@ fun TurntableScreen(
     onDeleteSpin: (CachedSpinEntity) -> Unit,
     onOpenSettingsForReauth: () -> Unit,
     onDismissBanner: () -> Unit,
+    onBlockTarget: (kind: String, artist: String, track: String, album: String, packageName: String, action: String) -> Unit = { _, _, _, _, _, _ -> },
+    pendingNotificationEdit: NotificationEditRequest? = null,
+    onConsumeNotificationEdit: () -> Unit = {},
+    pendingNotificationBlock: NotificationBlockRequest? = null,
+    onConsumeNotificationBlock: () -> Unit = {},
+    onShowStaleTrackNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -118,6 +130,41 @@ fun TurntableScreen(
     var editSpinCandidate by remember { mutableStateOf<CachedSpinEntity?>(null) }
     var shareTarget by remember { mutableStateOf<ShareTarget?>(null) }
     var deleteCandidate by remember { mutableStateOf<CachedSpinEntity?>(null) }
+    var blockTarget by remember { mutableStateOf<BlockTarget?>(null) }
+
+    LaunchedEffect(pendingNotificationEdit) {
+        val req = pendingNotificationEdit ?: return@LaunchedEffect
+        val current = activeTrack
+        if (current != null &&
+            current.artist == req.artist &&
+            current.track == req.track &&
+            current.packageName == req.packageName
+        ) {
+            showEditDialog = true
+        } else {
+            val matchingSpin = recentSpins.firstOrNull {
+                it.artist.equals(req.artist, ignoreCase = true) &&
+                    it.track.equals(req.track, ignoreCase = true)
+            }
+            if (matchingSpin != null) {
+                editSpinCandidate = matchingSpin
+            } else {
+                onShowStaleTrackNotice("\"${req.track}\" has ended. Edit it in Recent spins if needed.")
+            }
+        }
+        onConsumeNotificationEdit()
+    }
+
+    LaunchedEffect(pendingNotificationBlock) {
+        val req = pendingNotificationBlock ?: return@LaunchedEffect
+        blockTarget = BlockTarget(
+            artist = req.artist,
+            track = req.track,
+            album = req.album,
+            packageName = req.packageName,
+        )
+        onConsumeNotificationBlock()
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -213,6 +260,16 @@ fun TurntableScreen(
                         onToggleLove = onToggleNowPlayingLove,
                         onSkip = onSkipActive,
                         onEdit = { showEditDialog = true },
+                        onBlock = {
+                            if (activeTrack != null) {
+                                blockTarget = BlockTarget(
+                                    artist = activeTrack.artist,
+                                    track = activeTrack.track,
+                                    album = activeTrack.album,
+                                    packageName = activeTrack.packageName,
+                                )
+                            }
+                        },
                         onShare = {
                             if (activeTrack != null) {
                                 shareTarget = ShareTarget.NowPlaying(
@@ -358,6 +415,14 @@ fun TurntableScreen(
                             spin = spin,
                             onToggleLove = { onToggleSpinLove(spin) },
                             onEdit = { editSpinCandidate = spin },
+                            onBlock = {
+                                blockTarget = BlockTarget(
+                                    artist = spin.artist,
+                                    track = spin.track,
+                                    album = spin.album.orEmpty(),
+                                    packageName = spin.sourcePackage.orEmpty(),
+                                )
+                            },
                             onShare = {
                                 shareTarget = ShareTarget.RecentSpin(
                                     id = spin.id,
@@ -412,6 +477,25 @@ fun TurntableScreen(
         )
     }
 
+    blockTarget?.let { target ->
+        BlockConfirmationDialog(
+            target = target,
+            defaultAction = settings.blocklistDefaultAction,
+            onDismiss = { blockTarget = null },
+            onConfirm = { kind, action ->
+                onBlockTarget(
+                    kind,
+                    target.artist,
+                    target.track,
+                    target.album,
+                    target.packageName,
+                    action,
+                )
+                blockTarget = null
+            },
+        )
+    }
+
     shareTarget?.let { target ->
         ShareSpinDialog(
             artist = target.artist,
@@ -447,7 +531,7 @@ fun TurntableScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = FediColors.Danger,
-                        contentColor = Color(0xFF2B070C),
+                        contentColor = FediColors.OnDanger,
                     ),
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
@@ -476,8 +560,11 @@ private fun NowPlayingHeroCard(
     onToggleLove: () -> Unit,
     onSkip: () -> Unit,
     onEdit: () -> Unit,
+    onBlock: () -> Unit,
     onShare: () -> Unit,
 ) {
+    var moreOpen by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -539,6 +626,7 @@ private fun NowPlayingHeroCard(
                             Text(
                                 text = when {
                                     paused -> "PAUSED"
+                                    active.blockedByRule -> "BLOCKED · ${active.appName.uppercase()}"
                                     active.isPlaying -> "SPINNING · ${active.appName.uppercase()}"
                                     else -> "PAUSED · ${active.appName.uppercase()}"
                                 },
@@ -601,7 +689,7 @@ private fun NowPlayingHeroCard(
                             Text(
                                 text = active.artist,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = FediColors.Ink.copy(alpha = 0.9f),
+                                color = FediColors.Ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -617,7 +705,6 @@ private fun NowPlayingHeroCard(
                         }
                     }
 
-                    // Progress to scrobble threshold
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         val progress = when {
                             active.scrobbled -> 1f
@@ -639,6 +726,7 @@ private fun NowPlayingHeroCard(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val statusText = when {
+                                active.blockedByRule -> "Blocked (${BlocklistEngine.describeAction(active.blockAction.orEmpty())})"
                                 active.skipped -> "Skipped for this spin"
                                 active.scrobbled -> "Scrobbled"
                                 active.tooShort -> "Under 30s · won't scrobble"
@@ -677,6 +765,7 @@ private fun NowPlayingHeroCard(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TurntableActionButton(
                             icon = if (loved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -704,6 +793,32 @@ private fun NowPlayingHeroCard(
                             tint = FediColors.Ink,
                             onClick = onShare,
                         )
+                        Box {
+                            IconButton(
+                                onClick = { moreOpen = true },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "More actions for ${active.track}",
+                                    tint = FediColors.Muted,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = moreOpen,
+                                onDismissRequest = { moreOpen = false },
+                                containerColor = FediColors.SurfaceRaised,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Block artist or track") },
+                                    leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null) },
+                                    onClick = {
+                                        moreOpen = false
+                                        onBlock()
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -857,6 +972,7 @@ private fun SpinRowCard(
     spin: CachedSpinEntity,
     onToggleLove: () -> Unit,
     onEdit: () -> Unit,
+    onBlock: () -> Unit,
     onShare: () -> Unit,
     onRequestDelete: () -> Unit,
 ) {
@@ -911,7 +1027,7 @@ private fun SpinRowCard(
                     Text(
                         text = formatRelativeTime(spin.listenedAtIso),
                         style = MaterialTheme.typography.bodySmall,
-                        color = FediColors.Muted.copy(alpha = 0.85f),
+                        color = FediColors.Muted,
                     )
                     if (spin.visibility != "public") {
                         Text(
@@ -961,6 +1077,14 @@ private fun SpinRowCard(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text("Block artist or track") },
+                        leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onBlock()
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text("Delete scrobble", color = FediColors.Danger) },
                         leadingIcon = {
                             Icon(
@@ -978,6 +1102,105 @@ private fun SpinRowCard(
             }
         }
     }
+}
+
+@Composable
+private fun BlockConfirmationDialog(
+    target: BlockTarget,
+    defaultAction: String,
+    onDismiss: () -> Unit,
+    onConfirm: (kind: String, action: String) -> Unit,
+) {
+    var selectedKind by remember { mutableStateOf(BlocklistEngine.KIND_ARTIST) }
+    var selectedAction by remember { mutableStateOf(defaultAction) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FediColors.Surface,
+        title = { Text("Block playback or scrobbles?") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Choose what to block and what should happen. Playback changes begin only after you confirm.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FediColors.Muted,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = selectedKind == BlocklistEngine.KIND_ARTIST,
+                        onClick = { selectedKind = BlocklistEngine.KIND_ARTIST },
+                        label = { Text("Block artist", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    )
+                    FilterChip(
+                        selected = selectedKind == BlocklistEngine.KIND_TRACK,
+                        onClick = { selectedKind = BlocklistEngine.KIND_TRACK },
+                        label = { Text("Block track", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    )
+                }
+                Text(
+                    text = if (selectedKind == BlocklistEngine.KIND_ARTIST) {
+                        "Artist: ${target.artist}"
+                    } else {
+                        "Track: ${target.track} (${target.artist})"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = FediColors.Accent,
+                )
+
+                BlockActionOption(
+                    title = "Only skip scrobbling",
+                    subtitle = "Keep playing; never log to FediScrobble",
+                    selected = selectedAction == BlocklistEngine.ACTION_SKIP_SCROBBLE,
+                    onSelect = { selectedAction = BlocklistEngine.ACTION_SKIP_SCROBBLE },
+                )
+                BlockActionOption(
+                    title = "Skip playback",
+                    subtitle = "Send Next Track to the active player",
+                    selected = selectedAction == BlocklistEngine.ACTION_SKIP_TRACK,
+                    onSelect = { selectedAction = BlocklistEngine.ACTION_SKIP_TRACK },
+                )
+                BlockActionOption(
+                    title = "Mute playback",
+                    subtitle = "Mute media volume until the track changes",
+                    selected = selectedAction == BlocklistEngine.ACTION_MUTE_PLAYBACK,
+                    onSelect = { selectedAction = BlocklistEngine.ACTION_MUTE_PLAYBACK },
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(selectedKind, selectedAction) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = FediColors.Danger,
+                    contentColor = FediColors.OnDanger,
+                ),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Confirm block")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Cancel")
+            }
+        },
+    )
 }
 
 @Composable
@@ -1173,6 +1396,13 @@ private fun ShareSpinDialog(
         },
     )
 }
+
+private data class BlockTarget(
+    val artist: String,
+    val track: String,
+    val album: String,
+    val packageName: String,
+)
 
 private sealed interface ShareTarget {
     val artist: String

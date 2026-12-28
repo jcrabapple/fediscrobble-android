@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -36,6 +37,17 @@ data class AppSettings(
     val pendingPkceVerifier: String? = null,
     val pendingPkceState: String? = null,
     val pendingAuthOrigin: String? = null,
+    // Wave 1 preferences
+    val showOngoingNotification: Boolean = false,
+    val notificationShowBlockAction: Boolean = false,
+    val recognitionScrobblingEnabled: Boolean = false,
+    val recognitionEnabledPackages: Set<String> = emptySet(),
+    val recognitionCooldownMinutes: Int = 30,
+    val syncPlayerRatingToLove: Boolean = false,
+    val syncPlayerUnlove: Boolean = false,
+    val blocklistDefaultAction: String = "skip_scrobble",
+    val localLogEnabled: Boolean = false,
+    val syncEditRulesToServer: Boolean = false,
 ) {
     val isConnected: Boolean get() = username.isNotBlank() && serverOrigin.isNotBlank()
 
@@ -65,6 +77,18 @@ class SettingsRepository(private val context: Context) {
         val PENDING_PKCE_VERIFIER = stringPreferencesKey("pending_pkce_verifier")
         val PENDING_PKCE_STATE = stringPreferencesKey("pending_pkce_state")
         val PENDING_AUTH_ORIGIN = stringPreferencesKey("pending_auth_origin")
+
+        // Wave 1
+        val SHOW_ONGOING_NOTIFICATION = booleanPreferencesKey("show_ongoing_notification")
+        val NOTIFICATION_SHOW_BLOCK_ACTION = booleanPreferencesKey("notification_show_block_action")
+        val RECOGNITION_SCROBBLING_ENABLED = booleanPreferencesKey("recognition_scrobbling_enabled")
+        val RECOGNITION_ENABLED_PACKAGES = stringSetPreferencesKey("recognition_enabled_packages")
+        val RECOGNITION_COOLDOWN_MINUTES = intPreferencesKey("recognition_cooldown_minutes")
+        val SYNC_PLAYER_RATING_TO_LOVE = booleanPreferencesKey("sync_player_rating_to_love")
+        val SYNC_PLAYER_UNLOVE = booleanPreferencesKey("sync_player_unlove")
+        val BLOCKLIST_DEFAULT_ACTION = stringPreferencesKey("blocklist_default_action")
+        val LOCAL_LOG_ENABLED = booleanPreferencesKey("local_log_enabled")
+        val SYNC_EDIT_RULES_TO_SERVER = booleanPreferencesKey("sync_edit_rules_to_server")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -88,6 +112,16 @@ class SettingsRepository(private val context: Context) {
             pendingPkceVerifier = prefs[Keys.PENDING_PKCE_VERIFIER],
             pendingPkceState = prefs[Keys.PENDING_PKCE_STATE],
             pendingAuthOrigin = prefs[Keys.PENDING_AUTH_ORIGIN],
+            showOngoingNotification = prefs[Keys.SHOW_ONGOING_NOTIFICATION] ?: false,
+            notificationShowBlockAction = prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] ?: false,
+            recognitionScrobblingEnabled = prefs[Keys.RECOGNITION_SCROBBLING_ENABLED] ?: false,
+            recognitionEnabledPackages = prefs[Keys.RECOGNITION_ENABLED_PACKAGES] ?: emptySet(),
+            recognitionCooldownMinutes = (prefs[Keys.RECOGNITION_COOLDOWN_MINUTES] ?: 30).coerceIn(5, 120),
+            syncPlayerRatingToLove = prefs[Keys.SYNC_PLAYER_RATING_TO_LOVE] ?: false,
+            syncPlayerUnlove = prefs[Keys.SYNC_PLAYER_UNLOVE] ?: false,
+            blocklistDefaultAction = normalizeBlockAction(prefs[Keys.BLOCKLIST_DEFAULT_ACTION]),
+            localLogEnabled = prefs[Keys.LOCAL_LOG_ENABLED] ?: false,
+            syncEditRulesToServer = prefs[Keys.SYNC_EDIT_RULES_TO_SERVER] ?: false,
         )
     }
 
@@ -185,6 +219,102 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setShowOngoingNotification(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SHOW_ONGOING_NOTIFICATION] = enabled
+        }
+    }
+
+    suspend fun setNotificationShowBlockAction(showBlock: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] = showBlock
+        }
+    }
+
+    suspend fun setRecognitionScrobblingEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RECOGNITION_SCROBBLING_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setRecognitionPackageEnabled(packageName: String, enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.RECOGNITION_ENABLED_PACKAGES].orEmpty().toMutableSet()
+            if (enabled) current.add(packageName) else current.remove(packageName)
+            prefs[Keys.RECOGNITION_ENABLED_PACKAGES] = current
+        }
+    }
+
+    suspend fun setRecognitionEnabledPackages(packages: Set<String>) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RECOGNITION_ENABLED_PACKAGES] = packages
+        }
+    }
+
+    suspend fun setRecognitionCooldownMinutes(minutes: Int) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RECOGNITION_COOLDOWN_MINUTES] = minutes.coerceIn(5, 120)
+        }
+    }
+
+    suspend fun setSyncPlayerRatingToLove(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SYNC_PLAYER_RATING_TO_LOVE] = enabled
+            if (!enabled) {
+                prefs[Keys.SYNC_PLAYER_UNLOVE] = false
+            }
+        }
+    }
+
+    suspend fun setSyncPlayerUnlove(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SYNC_PLAYER_UNLOVE] = enabled
+        }
+    }
+
+    suspend fun setBlocklistDefaultAction(action: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.BLOCKLIST_DEFAULT_ACTION] = normalizeBlockAction(action)
+        }
+    }
+
+    suspend fun setLocalLogEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LOCAL_LOG_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setSyncEditRulesToServer(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SYNC_EDIT_RULES_TO_SERVER] = enabled
+        }
+    }
+
+    suspend fun applyRestoredPreferences(restored: RestorableSettings) {
+        context.settingsDataStore.edit { prefs ->
+            if (!restored.serverOrigin.isNullOrBlank()) {
+                prefs[Keys.SERVER_ORIGIN] = restored.serverOrigin
+            }
+            if (!restored.defaultVisibility.isNullOrBlank()) {
+                prefs[Keys.DEFAULT_VISIBILITY] = restored.defaultVisibility
+            }
+            prefs[Keys.SCROBBLING_PAUSED] = restored.scrobblingPaused
+            prefs[Keys.PRIVATE_SESSION] = restored.privateSession
+            prefs[Keys.THRESHOLD_PERCENT] = restored.thresholdPercent.coerceIn(30, 90)
+            prefs[Keys.CLEAN_YOUTUBE_TAGS] = restored.cleanYouTubeTags
+            prefs[Keys.SHOW_ONGOING_NOTIFICATION] = restored.showOngoingNotification
+            prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] = restored.notificationShowBlockAction
+            prefs[Keys.RECOGNITION_SCROBBLING_ENABLED] = restored.recognitionScrobblingEnabled
+            prefs[Keys.RECOGNITION_ENABLED_PACKAGES] = restored.recognitionEnabledPackages
+            prefs[Keys.RECOGNITION_COOLDOWN_MINUTES] = restored.recognitionCooldownMinutes.coerceIn(5, 120)
+            prefs[Keys.SYNC_PLAYER_RATING_TO_LOVE] = restored.syncPlayerRatingToLove
+            prefs[Keys.SYNC_PLAYER_UNLOVE] = restored.syncPlayerRatingToLove && restored.syncPlayerUnlove
+            prefs[Keys.BLOCKLIST_DEFAULT_ACTION] = normalizeBlockAction(restored.blocklistDefaultAction)
+            prefs[Keys.LOCAL_LOG_ENABLED] = restored.localLogEnabled
+            prefs[Keys.SYNC_EDIT_RULES_TO_SERVER] = restored.syncEditRulesToServer
+        }
+    }
+
     suspend fun cycleQuickTileState() {
         context.settingsDataStore.edit { prefs ->
             val paused = prefs[Keys.SCROBBLING_PAUSED] ?: false
@@ -225,4 +355,30 @@ class SettingsRepository(private val context: Context) {
             prefs.remove(Keys.PENDING_PKCE_STATE)
         }
     }
+
+    companion object {
+        fun normalizeBlockAction(raw: String?): String = when (raw) {
+            "skip_track", "mute_playback", "skip_scrobble" -> raw
+            else -> "skip_scrobble"
+        }
+    }
 }
+
+data class RestorableSettings(
+    val serverOrigin: String? = null,
+    val defaultVisibility: String? = null,
+    val scrobblingPaused: Boolean = false,
+    val privateSession: Boolean = false,
+    val thresholdPercent: Int = 50,
+    val cleanYouTubeTags: Boolean = true,
+    val showOngoingNotification: Boolean = false,
+    val notificationShowBlockAction: Boolean = false,
+    val recognitionScrobblingEnabled: Boolean = false,
+    val recognitionEnabledPackages: Set<String> = emptySet(),
+    val recognitionCooldownMinutes: Int = 30,
+    val syncPlayerRatingToLove: Boolean = false,
+    val syncPlayerUnlove: Boolean = false,
+    val blocklistDefaultAction: String = "skip_scrobble",
+    val localLogEnabled: Boolean = false,
+    val syncEditRulesToServer: Boolean = false,
+)

@@ -187,4 +187,79 @@ class TagRuleEngineTest {
         assertEquals(false, imported.regexRules[1].enabled)
         assertEquals(1, imported.regexRules[1].orderIndex)
     }
+
+    @Test
+    fun `extractMode captures named groups across artist, track, album, and albumArtist`() {
+        val splitPreset = TagRuleEngine.STARTER_PRESETS.first { it.id == "split_artist_track" }
+        val splitRule = RegexTagRuleEntity(
+            id = 1,
+            name = splitPreset.title,
+            pattern = splitPreset.pattern,
+            replacement = splitPreset.replacement,
+            extractMode = splitPreset.extractMode,
+            extractSourceField = splitPreset.extractSourceField,
+            orderIndex = 0,
+            enabled = true,
+        )
+        val combinedRule = RegexTagRuleEntity(
+            id = 2,
+            name = "Extract album and albumArtist",
+            pattern = """^(?<albumArtist>.+?)\s+—\s+(?<track>.+?)\s+\[(?<album>.+?)\]$""",
+            replacement = "",
+            extractMode = true,
+            extractSourceField = TagRuleEngine.SOURCE_COMBINED,
+            orderIndex = 1,
+            enabled = true,
+        )
+
+        val splitRes = TagRuleEngine.applyPipeline(
+            artist = "Unknown Stream",
+            track = "Boards of Canada - Roygbiv",
+            album = "",
+            packageName = "org.videolan.vlc",
+            cleanYouTubeTags = false,
+            regexRules = listOf(splitRule),
+            simpleRules = emptyList(),
+        )
+        assertEquals("Boards of Canada", splitRes.artist)
+        assertEquals("Roygbiv", splitRes.track)
+
+        val combinedRes = TagRuleEngine.applyPipeline(
+            artist = "Various Artists",
+            track = "Clipper [Tri Repetae]",
+            album = "",
+            packageName = "com.spotify.music",
+            cleanYouTubeTags = false,
+            regexRules = listOf(combinedRule),
+            simpleRules = emptyList(),
+        )
+        assertEquals("Various Artists", combinedRes.albumArtist)
+        assertEquals("Clipper", combinedRes.track)
+        assertEquals("Tri Repetae", combinedRes.album)
+    }
+
+    @Test
+    fun `validateRegexRule rejects nested quantifier ReDoS patterns, lookbehinds, and backreferences`() {
+        assertTrue(TagRuleEngine.validateRegexRule("(a+)+", "") is RegexValidationResult.Invalid)
+        assertTrue(TagRuleEngine.validateRegexRule("([a-zA-Z]+)*", "") is RegexValidationResult.Invalid)
+        assertTrue(TagRuleEngine.validateRegexRule("(?<=foo)bar", "") is RegexValidationResult.Invalid)
+        assertTrue(TagRuleEngine.validateRegexRule("""(\w+)\1""", "") is RegexValidationResult.Invalid)
+        assertTrue(
+            TagRuleEngine.validateRegexRule(
+                pattern = "^(.+)$",
+                replacement = "",
+                extractMode = true,
+                extractSourceField = TagRuleEngine.SOURCE_TRACK,
+            ) is RegexValidationResult.Invalid
+        )
+        assertEquals(
+            RegexValidationResult.Valid,
+            TagRuleEngine.validateRegexRule(
+                pattern = """^(?<artist>.+?)\s+-\s+(?<track>.+)$""",
+                replacement = "",
+                extractMode = true,
+                extractSourceField = TagRuleEngine.SOURCE_TRACK,
+            )
+        )
+    }
 }

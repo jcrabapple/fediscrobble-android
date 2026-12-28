@@ -11,13 +11,19 @@ import app.fediscrobble.android.AppContainer
 import app.fediscrobble.android.auth.AuthCallbackResult
 import app.fediscrobble.android.auth.PkceHelper
 import app.fediscrobble.android.data.AppSettings
+import app.fediscrobble.android.data.backup.AppBackupCodec
+import app.fediscrobble.android.data.backup.LocalLogExporter
+import app.fediscrobble.android.data.local.BlocklistEntryEntity
 import app.fediscrobble.android.data.local.CachedSpinEntity
+import app.fediscrobble.android.data.local.LocalScrobbleLogEntity
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
 import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.data.remote.ApiException
+import app.fediscrobble.android.data.remote.UpsertRemoteEditRuleRequest
 import app.fediscrobble.android.scrobble.ActiveTrackUiState
+import app.fediscrobble.android.scrobble.BlocklistEngine
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.ListenerStateBus
 import app.fediscrobble.android.scrobble.PlayerCatalog
@@ -55,6 +61,22 @@ data class TurntableUiState(
     val nowPlayingLoved: Boolean = false,
 )
 
+data class NotificationEditRequest(
+    val artist: String,
+    val track: String,
+    val album: String,
+    val packageName: String,
+    val scrobbled: Boolean,
+    val committedScrobbleId: String?,
+)
+
+data class NotificationBlockRequest(
+    val artist: String,
+    val track: String,
+    val album: String,
+    val packageName: String,
+)
+
 class MainViewModel(
     private val container: AppContainer,
 ) : ViewModel() {
@@ -88,6 +110,18 @@ class MainViewModel(
         .observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val blocklistEntries: StateFlow<List<BlocklistEntryEntity>> = container.database.blocklistDao()
+        .observeAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val localLogEntries: StateFlow<List<LocalScrobbleLogEntity>> = container.database.localScrobbleLogDao()
+        .observeRecent(200)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val localLogCount: StateFlow<Int> = container.database.localScrobbleLogDao()
+        .observeCount()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
     val diagnostics: StateFlow<ListenerDiagnostics> = ListenerStateBus.diagnostics
 
     private val _uiState = MutableStateFlow(TurntableUiState())
@@ -104,8 +138,19 @@ class MainViewModel(
     private val _launchBrowserEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val launchBrowserEvents: SharedFlow<String> = _launchBrowserEvents.asSharedFlow()
 
+    private val _notificationEditRequest = MutableStateFlow<NotificationEditRequest?>(null)
+    val notificationEditRequest: StateFlow<NotificationEditRequest?> = _notificationEditRequest.asStateFlow()
+
+    private val _notificationBlockRequest = MutableStateFlow<NotificationBlockRequest?>(null)
+    val notificationBlockRequest: StateFlow<NotificationBlockRequest?> = _notificationBlockRequest.asStateFlow()
+
     init {
         observePlayers()
+        viewModelScope.launch {
+            container.nowPlayingLoved.collect { loved ->
+                _uiState.value = _uiState.value.copy(nowPlayingLoved = loved)
+            }
+        }
         viewModelScope.launch {
             val current = container.settingsRepository.current()
             if (current.isConnected && container.tokenStore.getToken() != null) {
@@ -121,6 +166,26 @@ class MainViewModel(
 
     fun clearBanner() {
         _uiState.value = _uiState.value.copy(bannerMessage = null, bannerIsError = false)
+    }
+
+    fun setBanner(message: String, isError: Boolean = false) {
+        _uiState.value = _uiState.value.copy(bannerMessage = message, bannerIsError = isError)
+    }
+
+    fun requestNotificationEdit(request: NotificationEditRequest) {
+        _notificationEditRequest.value = request
+    }
+
+    fun clearNotificationEditRequest() {
+        _notificationEditRequest.value = null
+    }
+
+    fun requestNotificationBlock(request: NotificationBlockRequest) {
+        _notificationBlockRequest.value = request
+    }
+
+    fun clearNotificationBlockRequest() {
+        _notificationBlockRequest.value = null
     }
 
     fun startOneTapSignIn(serverInput: String, handleInput: String) {
@@ -261,6 +326,8 @@ class MainViewModel(
                         loved = s.loved,
                         source = s.source,
                         orderIndex = idx,
+                        albumArtist = s.albumArtist,
+                        mediaPlayer = s.mediaPlayer,
                     )
                 })
                 recheckPermissions()
@@ -306,9 +373,11 @@ class MainViewModel(
                     requireFollowApproval = home.account.requireFollowApproval,
                     totalScrobbles = home.account.totalScrobbles,
                 )
+                val npLoved = home.nowPlaying?.loved ?: false
+                container.setNowPlayingLoved(npLoved)
                 _uiState.value = _uiState.value.copy(
                     nowPlayingCoverUrl = home.nowPlaying?.coverUrl,
-                    nowPlayingLoved = home.nowPlaying?.loved ?: false,
+                    nowPlayingLoved = npLoved,
                 )
                 cacheRecentSpins(home.recentSpins.mapIndexed { idx, spin ->
                     CachedSpinEntity(
@@ -323,6 +392,8 @@ class MainViewModel(
                         loved = spin.loved,
                         source = spin.source,
                         orderIndex = idx,
+                        albumArtist = spin.albumArtist,
+                        mediaPlayer = spin.mediaPlayer,
                     )
                 })
             } catch (err: ApiException) {
@@ -340,6 +411,7 @@ class MainViewModel(
     fun toggleNowPlayingLove() {
         val active = activeTrack.value ?: return
         val nextLoved = !_uiState.value.nowPlayingLoved
+        container.setNowPlayingLoved(nextLoved)
         _uiState.value = _uiState.value.copy(nowPlayingLoved = nextLoved)
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
@@ -348,7 +420,7 @@ class MainViewModel(
                 container.api.setFeedback(
                     origin = cur.serverOrigin,
                     token = token,
-                    recordingMsid = null,
+                    recordingMsid = active.committedScrobbleId,
                     loved = nextLoved,
                     artist = active.artist,
                     track = active.track,
@@ -359,6 +431,7 @@ class MainViewModel(
                     bannerIsError = false,
                 )
             } catch (err: Exception) {
+                container.setNowPlayingLoved(!nextLoved)
                 _uiState.value = _uiState.value.copy(
                     nowPlayingLoved = !nextLoved,
                     bannerMessage = err.message ?: "Failed to update love state",
@@ -619,19 +692,24 @@ class MainViewModel(
         caseSensitive: Boolean,
         packageFilter: String?,
         enabled: Boolean = true,
+        applyToAlbumArtist: Boolean = false,
+        extractMode: Boolean = false,
+        extractSourceField: String = TagRuleEngine.SOURCE_TRACK,
     ) {
         val validation = TagRuleEngine.validateRegexRule(
             pattern = pattern,
             replacement = replacement,
             caseSensitive = caseSensitive,
+            extractMode = extractMode,
+            extractSourceField = extractSourceField,
         )
         if (validation is RegexValidationResult.Invalid) {
             _uiState.value = _uiState.value.copy(bannerMessage = validation.message, bannerIsError = true)
             return
         }
-        if (!applyToTrack && !applyToArtist && !applyToAlbum) {
+        if (!extractMode && !applyToTrack && !applyToArtist && !applyToAlbum && !applyToAlbumArtist) {
             _uiState.value = _uiState.value.copy(
-                bannerMessage = "Select at least one target field (Track, Artist, or Album).",
+                bannerMessage = "Select at least one target field (Track, Artist, Album, or Album artist).",
                 bannerIsError = true,
             )
             return
@@ -641,26 +719,181 @@ class MainViewModel(
             val currentList = container.database.regexTagRuleDao().listAll()
             val existing = existingId?.let { id -> currentList.firstOrNull { it.id == id } }
             val nextOrder = existing?.orderIndex ?: ((currentList.maxOfOrNull { it.orderIndex } ?: -1) + 1)
-            container.database.regexTagRuleDao().upsert(
-                RegexTagRuleEntity(
-                    id = existingId ?: 0L,
-                    name = name.trim().ifEmpty { pattern.take(40) },
-                    pattern = pattern,
-                    replacement = replacement,
-                    applyToTrack = applyToTrack,
-                    applyToArtist = applyToArtist,
-                    applyToAlbum = applyToAlbum,
-                    caseSensitive = caseSensitive,
-                    packageFilter = packageFilter?.trim()?.takeIf { it.isNotEmpty() },
-                    enabled = enabled,
-                    orderIndex = nextOrder,
-                    updatedAtMs = System.currentTimeMillis(),
-                )
+            val entity = RegexTagRuleEntity(
+                id = existingId ?: 0L,
+                name = name.trim().ifEmpty { pattern.take(40) },
+                pattern = pattern,
+                replacement = replacement,
+                applyToTrack = applyToTrack,
+                applyToArtist = applyToArtist,
+                applyToAlbum = applyToAlbum,
+                caseSensitive = caseSensitive,
+                packageFilter = packageFilter?.trim()?.takeIf { it.isNotEmpty() },
+                enabled = enabled,
+                orderIndex = nextOrder,
+                updatedAtMs = System.currentTimeMillis(),
+                applyToAlbumArtist = applyToAlbumArtist,
+                extractMode = extractMode,
+                extractSourceField = extractSourceField,
+                remoteRuleId = existing?.remoteRuleId,
             )
+            val savedId = container.database.regexTagRuleDao().upsert(entity)
+            val curSettings = container.settingsRepository.current()
+            var syncNote = ""
+            if (curSettings.syncEditRulesToServer && curSettings.isConnected) {
+                val token = container.tokenStore.getToken()
+                if (!token.isNullOrBlank()) {
+                    try {
+                        val fields = buildList {
+                            if (applyToTrack) add("track")
+                            if (applyToArtist) add("artist")
+                            if (applyToAlbum) add("album")
+                            if (applyToAlbumArtist) add("album_artist")
+                        }.ifEmpty { listOf("track") }
+                        val req = UpsertRemoteEditRuleRequest(
+                            kind = "regex",
+                            name = entity.name,
+                            enabled = entity.enabled,
+                            priority = entity.orderIndex,
+                            regexPattern = entity.pattern,
+                            regexFlags = if (entity.caseSensitive) "u" else "iu",
+                            regexFields = fields,
+                            extractMode = entity.extractMode,
+                            extractSourceField = entity.extractSourceField,
+                            replaceTrack = if (!entity.extractMode && entity.applyToTrack) entity.replacement else null,
+                            replaceArtist = if (!entity.extractMode && entity.applyToArtist) entity.replacement else null,
+                            replaceAlbum = if (!entity.extractMode && entity.applyToAlbum) entity.replacement else null,
+                            replaceAlbumArtist = if (!entity.extractMode && entity.applyToAlbumArtist) entity.replacement else null,
+                        )
+                        val remote = if (existing?.remoteRuleId != null) {
+                            container.api.updateEditRule(curSettings.serverOrigin, token, existing.remoteRuleId, req)
+                        } else {
+                            container.api.createEditRule(curSettings.serverOrigin, token, req)
+                        }
+                        val targetId = if (entity.id > 0L) entity.id else savedId
+                        container.database.regexTagRuleDao().setRemoteRuleId(targetId, remote.id)
+                    } catch (err: ApiException) {
+                        if (err.statusCode == 404) {
+                            syncNote = " This server does not support synced rules. The rule is saved on this device only."
+                        }
+                    } catch (_: Exception) {
+                        syncNote = " Saved locally; server sync will retry later."
+                    }
+                }
+            }
             _uiState.value = _uiState.value.copy(
-                bannerMessage = "Saved regex rule",
+                bannerMessage = "Rule saved. It will apply to new plays as they arrive.$syncNote",
                 bannerIsError = false,
             )
+        }
+    }
+
+    fun syncEditRulesWithServer() {
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken()
+            if (!cur.isConnected || token.isNullOrBlank()) {
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = "Sign in to sync rules with your FediScrobble server.",
+                    bannerIsError = true,
+                )
+                return@launch
+            }
+            try {
+                val remoteRules = container.api.listEditRules(cur.serverOrigin, token)
+                val existingSimple = container.database.simpleTagRuleDao().listAll()
+                val existingRegex = container.database.regexTagRuleDao().listAll()
+                val now = System.currentTimeMillis()
+                var importedCount = 0
+
+                for (r in remoteRules) {
+                    if (r.kind == "exact" && !r.matchArtist.isNullOrBlank() && !r.matchTrack.isNullOrBlank()) {
+                        val newArtist = r.replaceArtist?.takeIf { it.isNotBlank() } ?: r.matchArtist
+                        val newTrack = r.replaceTrack?.takeIf { it.isNotBlank() } ?: r.matchTrack
+                        val newAlbum = r.replaceAlbum ?: r.matchAlbum.orEmpty()
+                        val exists = existingSimple.any {
+                            it.remoteRuleId == r.id || (
+                                it.origArtistNormalized == TagRuleEngine.normalizeKeyPart(r.matchArtist) &&
+                                    it.origTrackNormalized == TagRuleEngine.normalizeKeyPart(r.matchTrack)
+                                )
+                        }
+                        if (!exists) {
+                            container.database.simpleTagRuleDao().upsert(
+                                SimpleTagRuleEntity(
+                                    origArtistNormalized = TagRuleEngine.normalizeKeyPart(r.matchArtist),
+                                    origTrackNormalized = TagRuleEngine.normalizeKeyPart(r.matchTrack),
+                                    origAlbumNormalized = TagRuleEngine.normalizeKeyPart(r.matchAlbum.orEmpty()),
+                                    origArtist = r.matchArtist,
+                                    origTrack = r.matchTrack,
+                                    origAlbum = r.matchAlbum.orEmpty(),
+                                    newArtist = newArtist,
+                                    newTrack = newTrack,
+                                    newAlbum = newAlbum,
+                                    enabled = r.enabled,
+                                    updatedAtMs = now,
+                                    remoteRuleId = r.id,
+                                )
+                            )
+                            importedCount++
+                        }
+                    } else if (r.kind == "regex" && !r.regexPattern.isNullOrBlank()) {
+                        val replacement = r.replaceTrack ?: r.replaceArtist ?: r.replaceAlbum ?: r.replaceAlbumArtist ?: ""
+                        val validation = TagRuleEngine.validateRegexRule(
+                            pattern = r.regexPattern,
+                            replacement = replacement,
+                            caseSensitive = 'i' !in r.regexFlags,
+                            extractMode = r.extractMode,
+                            extractSourceField = r.extractSourceField,
+                        )
+                        if (validation is RegexValidationResult.Valid) {
+                            val exists = existingRegex.any { it.remoteRuleId == r.id || it.pattern == r.regexPattern }
+                            if (!exists) {
+                                container.database.regexTagRuleDao().upsert(
+                                    RegexTagRuleEntity(
+                                        name = r.name.ifBlank { r.regexPattern.take(40) },
+                                        pattern = r.regexPattern,
+                                        replacement = replacement,
+                                        applyToTrack = "track" in r.regexFields,
+                                        applyToArtist = "artist" in r.regexFields,
+                                        applyToAlbum = "album" in r.regexFields,
+                                        applyToAlbumArtist = "album_artist" in r.regexFields,
+                                        extractMode = r.extractMode,
+                                        extractSourceField = r.extractSourceField,
+                                        caseSensitive = 'i' !in r.regexFlags,
+                                        enabled = r.enabled,
+                                        orderIndex = existingRegex.size + importedCount,
+                                        updatedAtMs = now,
+                                        remoteRuleId = r.id,
+                                    )
+                                )
+                                importedCount++
+                            }
+                        }
+                    }
+                }
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = if (importedCount > 0) {
+                        "Synced $importedCount new rule${if (importedCount == 1) "" else "s"} from server"
+                    } else {
+                        "Rules are up to date with server (${remoteRules.size} remote)"
+                    },
+                    bannerIsError = false,
+                )
+            } catch (err: ApiException) {
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = if (err.statusCode == 404) {
+                        "This server does not support synced rules. Rules stay saved on this device only."
+                    } else {
+                        err.message
+                    },
+                    bannerIsError = err.statusCode != 404,
+                )
+            } catch (err: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = err.message ?: "Could not sync rules",
+                    bannerIsError = true,
+                )
+            }
         }
     }
 
@@ -722,6 +955,226 @@ class MainViewModel(
                     bannerIsError = true,
                 )
             }
+        }
+    }
+
+    // Blocklist CRUD
+    fun addBlocklistEntry(
+        kind: String,
+        artist: String = "",
+        track: String = "",
+        album: String = "",
+        packageName: String = "",
+        action: String = BlocklistEngine.ACTION_SKIP_SCROBBLE,
+    ) {
+        val entry = BlocklistEngine.createEntry(
+            kind = kind,
+            artist = artist,
+            track = track,
+            album = album,
+            packageName = packageName,
+            action = action,
+        )
+        val hasTarget = when (entry.kind) {
+            BlocklistEngine.KIND_APP -> entry.packageName.isNotBlank()
+            BlocklistEngine.KIND_TRACK -> entry.normalizedTrack.isNotBlank()
+            BlocklistEngine.KIND_ALBUM -> entry.normalizedAlbum.isNotBlank()
+            else -> entry.normalizedArtist.isNotBlank()
+        }
+        if (!hasTarget) {
+            _uiState.value = _uiState.value.copy(
+                bannerMessage = "Enter a valid target to block.",
+                bannerIsError = true,
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            container.database.blocklistDao().upsert(entry)
+            _uiState.value = _uiState.value.copy(
+                bannerMessage = "Added blocklist entry (${BlocklistEngine.describeAction(entry.action)})",
+                bannerIsError = false,
+            )
+        }
+    }
+
+    fun toggleBlocklistEntry(id: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            container.database.blocklistDao().setEnabled(id, enabled)
+            if (!enabled) {
+                container.playbackMuteGuard.unmuteIfNeeded()
+            }
+        }
+    }
+
+    fun updateBlocklistEntryAction(id: Long, action: String) {
+        val normalized = BlocklistEngine.normalizeAction(action)
+        viewModelScope.launch {
+            container.database.blocklistDao().setAction(id, normalized)
+            if (normalized != BlocklistEngine.ACTION_MUTE_PLAYBACK) {
+                container.playbackMuteGuard.unmuteIfNeeded()
+            }
+        }
+    }
+
+    fun deleteBlocklistEntry(id: Long) {
+        viewModelScope.launch {
+            container.database.blocklistDao().deleteById(id)
+            container.playbackMuteGuard.unmuteIfNeeded()
+        }
+    }
+
+    // Local Log & Full Backup
+    suspend fun exportLocalLogCsv(): String = withContext(Dispatchers.IO) {
+        val rows = container.database.localScrobbleLogDao().listAllAsc()
+        LocalLogExporter.toCsv(rows)
+    }
+
+    suspend fun exportLocalLogJsonl(): String = withContext(Dispatchers.IO) {
+        val rows = container.database.localScrobbleLogDao().listAllAsc()
+        LocalLogExporter.toJsonl(rows)
+    }
+
+    fun clearLocalLog() {
+        viewModelScope.launch {
+            container.database.localScrobbleLogDao().clearAll()
+            _uiState.value = _uiState.value.copy(
+                bannerMessage = "Cleared local scrobble log",
+                bannerIsError = false,
+            )
+        }
+    }
+
+    suspend fun exportFullBackupJson(): String = withContext(Dispatchers.IO) {
+        val cur = container.settingsRepository.current()
+        val players = container.database.playerRuleDao().listAll()
+        val simple = container.database.simpleTagRuleDao().listAll()
+        val regex = container.database.regexTagRuleDao().listAll()
+        val blocklist = container.database.blocklistDao().listAll()
+        AppBackupCodec.exportToJson(
+            settings = cur,
+            playerRules = players,
+            simpleRules = simple,
+            regexRules = regex,
+            blocklistEntries = blocklist,
+        )
+    }
+
+    fun importFullBackupJson(rawJson: String, replaceExisting: Boolean) {
+        viewModelScope.launch {
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    AppBackupCodec.importFromJson(rawJson)
+                }
+                container.settingsRepository.applyRestoredPreferences(parsed.settings)
+                if (replaceExisting) {
+                    container.database.playerRuleDao().replaceAll(parsed.playerRules)
+                    container.database.simpleTagRuleDao().replaceAll(parsed.simpleRules)
+                    container.database.regexTagRuleDao().replaceAll(parsed.regexRules)
+                    container.database.blocklistDao().replaceAll(parsed.blocklistEntries)
+                } else {
+                    if (parsed.playerRules.isNotEmpty()) {
+                        container.database.playerRuleDao().upsertAll(parsed.playerRules)
+                    }
+                    if (parsed.simpleRules.isNotEmpty()) {
+                        container.database.simpleTagRuleDao().upsertAll(parsed.simpleRules)
+                    }
+                    if (parsed.regexRules.isNotEmpty()) {
+                        container.database.regexTagRuleDao().upsertAll(parsed.regexRules)
+                    }
+                    if (parsed.blocklistEntries.isNotEmpty()) {
+                        container.database.blocklistDao().upsertAll(parsed.blocklistEntries)
+                    }
+                }
+                val skippedNote = if (parsed.skippedInvalidCount > 0) {
+                    " (${parsed.skippedInvalidCount} invalid skipped)"
+                } else {
+                    ""
+                }
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = "Restored backup: ${parsed.playerRules.size} players, ${parsed.simpleRules.size} simple, ${parsed.regexRules.size} regex, ${parsed.blocklistEntries.size} blocklist$skippedNote",
+                    bannerIsError = false,
+                )
+            } catch (err: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    bannerMessage = "Backup restore failed: ${err.message ?: "invalid JSON"}",
+                    bannerIsError = true,
+                )
+            }
+        }
+    }
+
+    // Wave 1 settings toggles
+    fun setShowOngoingNotification(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setShowOngoingNotification(enabled)
+            if (!enabled) {
+                container.ongoingNotificationManager.cancel()
+            } else {
+                val cur = container.settingsRepository.current()
+                container.ongoingNotificationManager.update(
+                    active = container.tracker.activeState.value,
+                    enabled = true,
+                    paused = cur.scrobblingPaused,
+                    loved = container.nowPlayingLoved.value,
+                    showBlockAction = cur.notificationShowBlockAction,
+                    pendingCount = pendingCount.value,
+                )
+            }
+        }
+    }
+
+    fun setNotificationShowBlockAction(showBlock: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setNotificationShowBlockAction(showBlock)
+        }
+    }
+
+    fun setRecognitionScrobblingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setRecognitionScrobblingEnabled(enabled)
+        }
+    }
+
+    fun setRecognitionPackageEnabled(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setRecognitionPackageEnabled(packageName, enabled)
+        }
+    }
+
+    fun setRecognitionCooldownMinutes(minutes: Int) {
+        viewModelScope.launch {
+            container.settingsRepository.setRecognitionCooldownMinutes(minutes)
+        }
+    }
+
+    fun setSyncPlayerRatingToLove(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setSyncPlayerRatingToLove(enabled)
+        }
+    }
+
+    fun setSyncPlayerUnlove(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setSyncPlayerUnlove(enabled)
+        }
+    }
+
+    fun setBlocklistDefaultAction(action: String) {
+        viewModelScope.launch {
+            container.settingsRepository.setBlocklistDefaultAction(action)
+        }
+    }
+
+    fun setLocalLogEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setLocalLogEnabled(enabled)
+        }
+    }
+
+    fun setSyncEditRulesToServer(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setSyncEditRulesToServer(enabled)
         }
     }
 
@@ -1002,6 +1455,8 @@ class MainViewModel(
             if (!token.isNullOrBlank() && cur.isConnected) {
                 runCatching { container.api.logoutMobileToken(cur.serverOrigin, token) }
             }
+            container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
+            container.ongoingNotificationManager.cancel()
             container.tokenStore.clearToken()
             container.settingsRepository.clearAccountSession()
             container.database.cachedSpinDao().clearAll()

@@ -1,7 +1,10 @@
 package app.fediscrobble.android
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -13,8 +16,10 @@ import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -22,6 +27,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -30,8 +38,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -40,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -52,12 +63,18 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.fediscrobble.android.scrobble.OngoingNotificationManager
 import app.fediscrobble.android.ui.MainViewModel
+import app.fediscrobble.android.ui.NotificationBlockRequest
+import app.fediscrobble.android.ui.NotificationEditRequest
 import app.fediscrobble.android.ui.components.PendingQueueSheet
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
+import app.fediscrobble.android.ui.screens.BlocklistScreen
+import app.fediscrobble.android.ui.screens.LocalLogBackupScreen
 import app.fediscrobble.android.ui.screens.OnboardingScreen
 import app.fediscrobble.android.ui.screens.PlayersScreen
 import app.fediscrobble.android.ui.screens.SettingsScreen
@@ -85,7 +102,7 @@ class MainActivity : ComponentActivity() {
         val darkBar = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = darkBar, navigationBarStyle = darkBar)
 
-        handleAuthIntent(intent)
+        handleIncomingIntent(intent)
 
         setContent {
             FediScrobbleTheme {
@@ -119,17 +136,44 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleAuthIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleAuthIntent(intent: Intent?) {
-        val data: Uri = intent?.data ?: return
-        if (data.scheme?.lowercase() == "fediscrobble" &&
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val data: Uri? = intent.data
+        if (data != null &&
+            data.scheme?.lowercase() == "fediscrobble" &&
             data.host?.lowercase() == "auth" &&
             data.path == "/callback"
         ) {
             intent.data = null
             viewModel.handleAuthCallbackUri(data.toString())
+            return
+        }
+
+        if (intent.getBooleanExtra(OngoingNotificationManager.EXTRA_OPEN_ACTIVE_EDIT, false)) {
+            intent.removeExtra(OngoingNotificationManager.EXTRA_OPEN_ACTIVE_EDIT)
+            viewModel.requestNotificationEdit(
+                NotificationEditRequest(
+                    artist = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_ARTIST).orEmpty(),
+                    track = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_TRACK).orEmpty(),
+                    album = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_ALBUM).orEmpty(),
+                    packageName = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_PACKAGE).orEmpty(),
+                    scrobbled = intent.getBooleanExtra(OngoingNotificationManager.EXTRA_TARGET_SCROBBLED, false),
+                    committedScrobbleId = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_COMMITTED_ID),
+                )
+            )
+        } else if (intent.getBooleanExtra(OngoingNotificationManager.EXTRA_OPEN_BLOCK_CONFIRM, false)) {
+            intent.removeExtra(OngoingNotificationManager.EXTRA_OPEN_BLOCK_CONFIRM)
+            viewModel.requestNotificationBlock(
+                NotificationBlockRequest(
+                    artist = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_ARTIST).orEmpty(),
+                    track = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_TRACK).orEmpty(),
+                    album = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_ALBUM).orEmpty(),
+                    packageName = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_PACKAGE).orEmpty(),
+                )
+            )
         }
     }
 
@@ -167,9 +211,14 @@ private fun FediScrobbleRoot(
     val pendingScrobbles by viewModel.pendingScrobbles.collectAsState()
     val simpleTagRules by viewModel.simpleTagRules.collectAsState()
     val regexTagRules by viewModel.regexTagRules.collectAsState()
+    val blocklistEntries by viewModel.blocklistEntries.collectAsState()
+    val localLogEntries by viewModel.localLogEntries.collectAsState()
+    val localLogCount by viewModel.localLogCount.collectAsState()
     val players by viewModel.players.collectAsState()
     val diagnostics by viewModel.diagnostics.collectAsState()
     val listenerGranted by viewModel.listenerGranted.collectAsState()
+    val pendingNotifEdit by viewModel.notificationEditRequest.collectAsState()
+    val pendingNotifBlock by viewModel.notificationBlockRequest.collectAsState()
 
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -178,6 +227,31 @@ private fun FediScrobbleRoot(
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showPendingQueueSheet by rememberSaveable { mutableStateOf(false) }
     var showTagRules by rememberSaveable { mutableStateOf(false) }
+    var showBlocklist by rememberSaveable { mutableStateOf(false) }
+    var showLocalLogBackup by rememberSaveable { mutableStateOf(false) }
+    var pendingBackupImportJson by remember { mutableStateOf<String?>(null) }
+
+    val postNotificationsGranted = remember(listenerGranted, settings.showOngoingNotification) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            viewModel.setShowOngoingNotification(true)
+        } else {
+            viewModel.setShowOngoingNotification(false)
+            viewModel.setBanner(
+                "Notification permission was denied. Enable notifications in Android settings to show the ongoing scrobble notification.",
+                isError = true,
+            )
+        }
+    }
 
     val exportRulesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -191,6 +265,9 @@ private fun FediScrobbleRoot(
                             stream.write(jsonText.toByteArray(Charsets.UTF_8))
                         }
                     }
+                    viewModel.setBanner("Exported tag rules JSON")
+                }.onFailure {
+                    viewModel.setBanner("Could not export tag rules: ${it.message}", isError = true)
                 }
             }
         }
@@ -210,6 +287,95 @@ private fun FediScrobbleRoot(
                     viewModel.importTagRulesJson(raw)
                 }
             }
+        }
+    }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                runCatching {
+                    val csvText = viewModel.exportLocalLogCsv()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(csvText.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    viewModel.setBanner("Exported local scrobble log CSV")
+                }.onFailure {
+                    viewModel.setBanner("CSV export failed: ${it.message}", isError = true)
+                }
+            }
+        }
+    }
+
+    val exportJsonlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/x-ndjson"),
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                runCatching {
+                    val jsonlText = viewModel.exportLocalLogJsonl()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(jsonlText.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    viewModel.setBanner("Exported local scrobble log JSONL")
+                }.onFailure {
+                    viewModel.setBanner("JSONL export failed: ${it.message}", isError = true)
+                }
+            }
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                runCatching {
+                    val jsonText = viewModel.exportFullBackupJson()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(jsonText.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    viewModel.setBanner("Exported FediScrobble backup JSON")
+                }.onFailure {
+                    viewModel.setBanner("Backup export failed: ${it.message}", isError = true)
+                }
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val raw = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
+                }
+                if (raw != null) {
+                    pendingBackupImportJson = raw
+                } else {
+                    viewModel.setBanner("Could not read selected backup file", isError = true)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pendingNotifEdit, pendingNotifBlock) {
+        if (pendingNotifEdit != null || pendingNotifBlock != null) {
+            showSettings = false
+            showTagRules = false
+            showBlocklist = false
+            showLocalLogBackup = false
+            currentTab = MainTab.TURNTABLE
         }
     }
 
@@ -238,17 +404,78 @@ private fun FediScrobbleRoot(
             onSaveSimpleRule = viewModel::saveSimpleTagRule,
             onToggleSimpleRule = viewModel::toggleSimpleTagRule,
             onDeleteSimpleRule = viewModel::deleteSimpleTagRule,
-            onSaveRegexRule = viewModel::saveRegexTagRule,
+            onSaveRegexRule = { existingId, name, pattern, replacement, track, artist, album, cs, pkg, enabled ->
+                viewModel.saveRegexTagRule(
+                    existingId = existingId,
+                    name = name,
+                    pattern = pattern,
+                    replacement = replacement,
+                    applyToTrack = track,
+                    applyToArtist = artist,
+                    applyToAlbum = album,
+                    caseSensitive = cs,
+                    packageFilter = pkg,
+                    enabled = enabled,
+                )
+            },
+            onSaveRegexRuleExtended = { existingId, name, pattern, replacement, track, artist, album, albumArtist, extractMode, extractSourceField, cs, pkg, enabled ->
+                viewModel.saveRegexTagRule(
+                    existingId = existingId,
+                    name = name,
+                    pattern = pattern,
+                    replacement = replacement,
+                    applyToTrack = track,
+                    applyToArtist = artist,
+                    applyToAlbum = album,
+                    caseSensitive = cs,
+                    packageFilter = pkg,
+                    enabled = enabled,
+                    applyToAlbumArtist = albumArtist,
+                    extractMode = extractMode,
+                    extractSourceField = extractSourceField,
+                )
+            },
             onToggleRegexRule = viewModel::toggleRegexTagRule,
             onDeleteRegexRule = viewModel::deleteRegexTagRule,
             onMoveRegexRule = viewModel::moveRegexTagRule,
             onExportJson = { exportRulesLauncher.launch("fediscrobble-tag-rules.json") },
             onImportJson = { importRulesLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+            onSyncWithServer = viewModel::syncEditRulesWithServer,
         )
         return
     }
 
-    if (showSettings) {
+    if (showBlocklist) {
+        BlocklistScreen(
+            entries = blocklistEntries,
+            players = players,
+            defaultAction = settings.blocklistDefaultAction,
+            onBack = { showBlocklist = false },
+            onDefaultActionChanged = viewModel::setBlocklistDefaultAction,
+            onAddEntry = viewModel::addBlocklistEntry,
+            onToggleEntry = viewModel::toggleBlocklistEntry,
+            onChangeEntryAction = viewModel::updateBlocklistEntryAction,
+            onDeleteEntry = viewModel::deleteBlocklistEntry,
+        )
+        return
+    }
+
+    if (showLocalLogBackup) {
+        LocalLogBackupScreen(
+            localLogEnabled = settings.localLogEnabled,
+            localLogCount = localLogCount,
+            recentLogEntries = localLogEntries,
+            uiState = uiState,
+            onBack = { showLocalLogBackup = false },
+            onDismissBanner = viewModel::clearBanner,
+            onToggleLocalLog = viewModel::setLocalLogEnabled,
+            onExportCsv = { exportCsvLauncher.launch("fediscrobble-log.csv") },
+            onExportJsonl = { exportJsonlLauncher.launch("fediscrobble-log.jsonl") },
+            onClearLocalLog = viewModel::clearLocalLog,
+            onExportFullBackup = { exportBackupLauncher.launch("fediscrobble-backup.json") },
+            onImportFullBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+        )
+    } else if (showSettings) {
         SettingsScreen(
             settings = settings,
             pendingCount = pendingCount,
@@ -271,8 +498,36 @@ private fun FediScrobbleRoot(
                 showSettings = false
                 showPendingQueueSheet = false
                 showTagRules = false
+                showBlocklist = false
+                showLocalLogBackup = false
                 viewModel.signOut()
             },
+            blocklistCount = blocklistEntries.size,
+            localLogCount = localLogCount,
+            postNotificationsGranted = postNotificationsGranted,
+            onOpenBlocklist = { showBlocklist = true },
+            onOpenLocalLogBackup = { showLocalLogBackup = true },
+            onToggleOngoingNotification = { enable ->
+                if (!enable) {
+                    viewModel.setShowOngoingNotification(false)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    viewModel.setShowOngoingNotification(true)
+                }
+            },
+            onToggleNotificationShowBlock = viewModel::setNotificationShowBlockAction,
+            onToggleRecognitionScrobbling = viewModel::setRecognitionScrobblingEnabled,
+            onToggleRecognitionPackage = viewModel::setRecognitionPackageEnabled,
+            onRecognitionCooldownChanged = viewModel::setRecognitionCooldownMinutes,
+            onToggleSyncPlayerRating = viewModel::setSyncPlayerRatingToLove,
+            onToggleSyncPlayerUnlove = viewModel::setSyncPlayerUnlove,
+            onToggleSyncEditRulesToServer = viewModel::setSyncEditRulesToServer,
         )
     } else {
         Scaffold(
@@ -315,7 +570,7 @@ private fun FediScrobbleRoot(
                 )
             },
             bottomBar = {
-                androidx.compose.foundation.layout.Column {
+                Column {
                     HorizontalDivider(color = FediColors.Line)
                     NavigationBar(
                         containerColor = FediColors.Surface.copy(alpha = 0.96f),
@@ -362,6 +617,14 @@ private fun FediScrobbleRoot(
                     onDeleteSpin = viewModel::deleteSpin,
                     onOpenSettingsForReauth = { showSettings = true },
                     onDismissBanner = viewModel::clearBanner,
+                    onBlockTarget = { kind, artist, track, album, pkg, action ->
+                        viewModel.addBlocklistEntry(kind, artist, track, album, pkg, action)
+                    },
+                    pendingNotificationEdit = pendingNotifEdit,
+                    onConsumeNotificationEdit = viewModel::clearNotificationEditRequest,
+                    pendingNotificationBlock = pendingNotifBlock,
+                    onConsumeNotificationBlock = viewModel::clearNotificationBlockRequest,
+                    onShowStaleTrackNotice = { msg -> viewModel.setBanner(msg) },
                     modifier = Modifier.padding(innerPadding),
                 )
 
@@ -385,6 +648,54 @@ private fun FediScrobbleRoot(
             onRetryItem = viewModel::retryPendingItem,
             onEditAndRetry = viewModel::editAndRetryPendingItem,
             onDeleteItem = viewModel::deletePendingItem,
+        )
+    }
+
+    pendingBackupImportJson?.let { rawJson ->
+        AlertDialog(
+            onDismissRequest = { pendingBackupImportJson = null },
+            containerColor = FediColors.Surface,
+            title = { Text("Restore backup") },
+            text = {
+                Text(
+                    text = "Merge imported rules and blocklist entries with your current setup, or replace existing local rules?",
+                    color = FediColors.Muted,
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.importFullBackupJson(rawJson, replaceExisting = true)
+                            pendingBackupImportJson = null
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("Replace")
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.importFullBackupJson(rawJson, replaceExisting = false)
+                            pendingBackupImportJson = null
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = FediColors.Accent,
+                            contentColor = FediColors.AccentInk,
+                        ),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("Merge")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingBackupImportJson = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 }

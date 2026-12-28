@@ -1,5 +1,6 @@
 package app.fediscrobble.android.scrobble
 
+import app.fediscrobble.android.data.local.BlocklistEntryEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +14,13 @@ data class MediaSnapshot(
     val track: String,
     val album: String,
     val durationMs: Long,
+    val albumArtist: String = "",
+    val recordingMbid: String? = null,
+    val releaseMbid: String? = null,
+    val trackMbid: String? = null,
+    val artistMbids: List<String> = emptyList(),
+    val isrc: String? = null,
+    val originUrl: String? = null,
 )
 
 data class TrackerConfig(
@@ -22,6 +30,7 @@ data class TrackerConfig(
     val cleanYouTubeTags: Boolean = true,
     val simpleRules: List<SimpleTagRuleEntity> = emptyList(),
     val regexRules: List<RegexTagRuleEntity> = emptyList(),
+    val blocklistEntries: List<BlocklistEntryEntity> = emptyList(),
 )
 
 data class ActiveTrackUiState(
@@ -42,6 +51,11 @@ data class ActiveTrackUiState(
     val committedScrobbleId: String? = null,
     val skipped: Boolean,
     val privateOverride: Boolean,
+    val albumArtist: String = "",
+    val rawAlbumArtist: String = albumArtist,
+    val blockedByRule: Boolean = false,
+    val blockAction: String? = null,
+    val startedAtEpochSec: Long = 0L,
 )
 
 sealed interface TrackerEffect {
@@ -51,6 +65,14 @@ sealed interface TrackerEffect {
         val album: String,
         val durationMs: Long?,
         val visibilityOverride: String?,
+        val albumArtist: String? = null,
+        val mediaPlayer: String? = null,
+        val recordingMbid: String? = null,
+        val releaseMbid: String? = null,
+        val trackMbid: String? = null,
+        val artistMbids: List<String> = emptyList(),
+        val isrc: String? = null,
+        val originUrl: String? = null,
     ) : TrackerEffect
 
     data class CommitScrobble(
@@ -61,6 +83,14 @@ sealed interface TrackerEffect {
         val listenedAtEpochSec: Long,
         val visibilityOverride: String?,
         val sourcePackage: String,
+        val albumArtist: String? = null,
+        val mediaPlayer: String? = null,
+        val recordingMbid: String? = null,
+        val releaseMbid: String? = null,
+        val trackMbid: String? = null,
+        val artistMbids: List<String> = emptyList(),
+        val isrc: String? = null,
+        val originUrl: String? = null,
     ) : TrackerEffect
 }
 
@@ -74,10 +104,18 @@ class ScrobbleTracker(
         val rawArtist: String,
         val rawTrack: String,
         val rawAlbum: String,
+        val rawAlbumArtist: String,
         var artist: String,
         var track: String,
         var album: String,
+        var albumArtist: String,
         val durationMs: Long,
+        val recordingMbid: String?,
+        val releaseMbid: String?,
+        val trackMbid: String?,
+        val artistMbids: List<String>,
+        val isrc: String?,
+        val originUrl: String?,
         var isPlaying: Boolean,
         var lastClockMs: Long,
         var activePlayMs: Long,
@@ -88,6 +126,8 @@ class ScrobbleTracker(
         var scrobbled: Boolean,
         var committedScrobbleId: String?,
         var skipped: Boolean,
+        var blockedByRule: Boolean,
+        var blockAction: String?,
         var privateOverride: Boolean,
     )
 
@@ -123,6 +163,7 @@ class ScrobbleTracker(
             track = snapshot.track,
             album = snapshot.album,
             cleanYouTubeTags = config.cleanYouTubeTags,
+            albumArtist = snapshot.albumArtist,
         )
         if (baseCleaned.artist.isBlank() || baseCleaned.track.isBlank()) {
             current?.let { prev ->
@@ -156,10 +197,12 @@ class ScrobbleTracker(
                     cleanYouTubeTags = config.cleanYouTubeTags,
                     regexRules = config.regexRules,
                     simpleRules = config.simpleRules,
+                    albumArtist = snapshot.albumArtist,
                 )
                 existing.artist = reapplied.artist
                 existing.track = reapplied.track
                 existing.album = reapplied.album
+                existing.albumArtist = reapplied.albumArtist
                 existing.activePlayMs = 0L
                 existing.startedAtEpochSec = now / 1000L
                 existing.maxObservedPositionMs = positionMs
@@ -167,6 +210,8 @@ class ScrobbleTracker(
                 existing.scrobbled = false
                 existing.committedScrobbleId = null
                 existing.skipped = false
+                existing.blockedByRule = false
+                existing.blockAction = null
                 existing.privateOverride = config.privateSession
             }
 
@@ -180,6 +225,7 @@ class ScrobbleTracker(
                 existing.privateOverride = true
             }
 
+            applyBlocklistEvaluation(existing, config.blocklistEntries)
             maybeSendNowPlaying(existing, config, effects)
             maybeCommit(existing, config, effects)
             publish(existing, config)
@@ -200,6 +246,7 @@ class ScrobbleTracker(
             cleanYouTubeTags = config.cleanYouTubeTags,
             regexRules = config.regexRules,
             simpleRules = config.simpleRules,
+            albumArtist = snapshot.albumArtist,
         )
 
         val next = InternalTrack(
@@ -209,10 +256,18 @@ class ScrobbleTracker(
             rawArtist = baseCleaned.artist,
             rawTrack = baseCleaned.track,
             rawAlbum = baseCleaned.album,
+            rawAlbumArtist = baseCleaned.albumArtist,
             artist = transformed.artist,
             track = transformed.track,
             album = transformed.album,
+            albumArtist = transformed.albumArtist,
             durationMs = snapshot.durationMs.coerceAtLeast(0L),
+            recordingMbid = snapshot.recordingMbid,
+            releaseMbid = snapshot.releaseMbid,
+            trackMbid = snapshot.trackMbid,
+            artistMbids = snapshot.artistMbids,
+            isrc = snapshot.isrc,
+            originUrl = snapshot.originUrl,
             isPlaying = isPlaying,
             lastClockMs = now,
             activePlayMs = 0L,
@@ -223,8 +278,11 @@ class ScrobbleTracker(
             scrobbled = false,
             committedScrobbleId = null,
             skipped = false,
+            blockedByRule = false,
+            blockAction = null,
             privateOverride = config.privateSession,
         )
+        applyBlocklistEvaluation(next, config.blocklistEntries)
         current = next
         maybeSendNowPlaying(next, config, effects)
         publish(next, config)
@@ -244,6 +302,7 @@ class ScrobbleTracker(
             track.privateOverride = true
         }
 
+        applyBlocklistEvaluation(track, config.blocklistEntries)
         maybeSendNowPlaying(track, config, effects)
         maybeCommit(track, config, effects)
         publish(track, config)
@@ -254,22 +313,28 @@ class ScrobbleTracker(
     fun skipCurrent() {
         val track = current ?: return
         track.skipped = true
+        track.blockedByRule = false
+        track.blockAction = null
         publish(track, TrackerConfig(thresholdPercent = lastThresholdPercent))
     }
 
     @Synchronized
-    fun editCurrent(artist: String, trackName: String, album: String) {
+    fun editCurrent(artist: String, trackName: String, album: String, albumArtist: String = "") {
         val track = current ?: return
         val cleaned = MediaMetadataCleaner.clean(
             artist = artist,
             track = trackName,
             album = album,
             cleanYouTubeTags = false,
+            albumArtist = albumArtist,
         )
         if (cleaned.artist.isBlank() || cleaned.track.isBlank()) return
         track.artist = cleaned.artist
         track.track = cleaned.track
         track.album = cleaned.album
+        if (albumArtist.isNotBlank()) {
+            track.albumArtist = cleaned.albumArtist
+        }
         publish(track, TrackerConfig(thresholdPercent = lastThresholdPercent))
     }
 
@@ -291,6 +356,37 @@ class ScrobbleTracker(
     fun reset() {
         current = null
         _activeState.value = null
+    }
+
+    private fun applyBlocklistEvaluation(
+        track: InternalTrack,
+        entries: List<BlocklistEntryEntity>,
+    ) {
+        val match = BlocklistEngine.findMatch(
+            artist = track.artist,
+            track = track.track,
+            album = track.album,
+            albumArtist = track.albumArtist,
+            packageName = track.packageName,
+            entries = entries,
+            rawArtist = track.rawArtist,
+            rawTrack = track.rawTrack,
+            rawAlbum = track.rawAlbum,
+            rawAlbumArtist = track.rawAlbumArtist,
+        )
+        if (match != null) {
+            track.blockedByRule = true
+            track.blockAction = match.action
+            if (!track.scrobbled) {
+                track.skipped = true
+            }
+        } else if (track.blockedByRule) {
+            track.blockedByRule = false
+            track.blockAction = null
+            if (!track.scrobbled) {
+                track.skipped = false
+            }
+        }
     }
 
     private fun accumulateDelta(track: InternalTrack, nowMs: Long, paused: Boolean) {
@@ -330,6 +426,14 @@ class ScrobbleTracker(
             album = track.album,
             durationMs = track.durationMs.takeIf { it > 0L },
             visibilityOverride = visOverride,
+            albumArtist = track.albumArtist.takeIf { it.isNotBlank() },
+            mediaPlayer = track.appName.takeIf { it.isNotBlank() },
+            recordingMbid = track.recordingMbid,
+            releaseMbid = track.releaseMbid,
+            trackMbid = track.trackMbid,
+            artistMbids = track.artistMbids,
+            isrc = track.isrc,
+            originUrl = track.originUrl,
         )
     }
 
@@ -352,6 +456,14 @@ class ScrobbleTracker(
                 listenedAtEpochSec = track.startedAtEpochSec,
                 visibilityOverride = visOverride,
                 sourcePackage = track.packageName,
+                albumArtist = track.albumArtist.takeIf { it.isNotBlank() },
+                mediaPlayer = track.appName.takeIf { it.isNotBlank() },
+                recordingMbid = track.recordingMbid,
+                releaseMbid = track.releaseMbid,
+                trackMbid = track.trackMbid,
+                artistMbids = track.artistMbids,
+                isrc = track.isrc,
+                originUrl = track.originUrl,
             )
         }
     }
@@ -377,6 +489,11 @@ class ScrobbleTracker(
             committedScrobbleId = track.committedScrobbleId,
             skipped = track.skipped,
             privateOverride = track.privateOverride || config.privateSession,
+            albumArtist = track.albumArtist,
+            rawAlbumArtist = track.rawAlbumArtist,
+            blockedByRule = track.blockedByRule,
+            blockAction = track.blockAction,
+            startedAtEpochSec = track.startedAtEpochSec,
         )
     }
 

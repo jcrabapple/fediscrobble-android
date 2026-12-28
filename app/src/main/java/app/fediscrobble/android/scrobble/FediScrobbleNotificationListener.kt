@@ -14,6 +14,8 @@ import androidx.core.app.NotificationManagerCompat
 import app.fediscrobble.android.AppContainer
 import app.fediscrobble.android.FediScrobbleApplication
 import app.fediscrobble.android.data.AppSettings
+import app.fediscrobble.android.data.local.BlocklistEntryEntity
+import app.fediscrobble.android.data.local.LocalScrobbleLogEntity
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
 import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
@@ -30,6 +32,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 data class ListenerDiagnostics(
     val listenerBound: Boolean = false,
@@ -59,8 +63,15 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     private var latestSettings = AppSettings()
     private var latestSimpleRules: List<SimpleTagRuleEntity> = emptyList()
     private var latestRegexRules: List<RegexTagRuleEntity> = emptyList()
+    private var latestBlocklist: List<BlocklistEntryEntity> = emptyList()
+    private var latestPendingCount: Int = 0
+    private var latestLoved: Boolean = false
     private val callbacks = LinkedHashMap<MediaSession.Token, RegisteredController>()
     private var tickerJob: Job? = null
+
+    private var lastSkippedIdentity: String? = null
+    private var lastTrackedIdentityForLove: String? = null
+    private var lastSyncedRating: Pair<String, Boolean>? = null
 
     private data class RegisteredController(
         val controller: MediaController,
@@ -79,6 +90,9 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         scope.launch {
             container.settingsRepository.settingsFlow.collect { settings ->
                 latestSettings = settings
+                if (!settings.showOngoingNotification) {
+                    container.ongoingNotificationManager.cancel()
+                }
                 evaluateActiveSessions()
             }
         }
@@ -90,6 +104,23 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         scope.launch {
             container.database.regexTagRuleDao().observeAll().collect { rules ->
                 latestRegexRules = rules
+            }
+        }
+        scope.launch {
+            container.database.blocklistDao().observeAll().collect { entries ->
+                latestBlocklist = entries
+                evaluateActiveSessions()
+            }
+        }
+        scope.launch {
+            container.database.pendingScrobbleDao().observeCount().collect { count ->
+                latestPendingCount = count
+            }
+        }
+        scope.launch {
+            container.nowPlayingLoved.collect { loved ->
+                latestLoved = loved
+                updateOngoingNotification()
             }
         }
     }
@@ -116,16 +147,102 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         ListenerStateBus.update {
             it.copy(listenerBound = false, activePackage = null, activeAppName = null)
         }
+        container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
+        container.ongoingNotificationManager.cancel()
         clearControllers()
         tickerJob?.cancel()
         tickerJob = null
     }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification?) = Unit
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        val settings = latestSettings
+        if (!settings.recognitionScrobblingEnabled || settings.scrobblingPaused) return
+        val pkg = sbn?.packageName ?: return
+        if (pkg !in settings.recognitionEnabledPackages) return
+
+        val recognized = RecognitionNotificationParser.parseStatusBarNotification(sbn) ?: return
+        if (!container.recognitionDeduplicator.shouldAccept(
+                artist = recognized.artist,
+                track = recognized.track,
+                cooldownMinutes = settings.recognitionCooldownMinutes,
+                nowMs = recognized.detectedAtMs,
+            )
+        ) {
+            return
+        }
+
+        val simpleSnapshot = latestSimpleRules
+        val regexSnapshot = latestRegexRules
+        val blocklistSnapshot = latestBlocklist
+        scope.launch(Dispatchers.IO) {
+            val cleaned = TagRuleEngine.applyPipeline(
+                artist = recognized.artist,
+                track = recognized.track,
+                album = recognized.album,
+                packageName = recognized.packageName,
+                cleanYouTubeTags = settings.cleanYouTubeTags,
+                regexRules = regexSnapshot,
+                simpleRules = simpleSnapshot,
+            )
+            if (cleaned.artist.isBlank() || cleaned.track.isBlank()) return@launch
+
+            val blocked = BlocklistEngine.findMatch(
+                artist = cleaned.artist,
+                track = cleaned.track,
+                album = cleaned.album,
+                albumArtist = cleaned.albumArtist,
+                packageName = recognized.packageName,
+                entries = blocklistSnapshot,
+                rawArtist = recognized.artist,
+                rawTrack = recognized.track,
+                rawAlbum = recognized.album,
+            )
+            if (blocked != null) return@launch
+
+            val listenedAtSec = (recognized.detectedAtMs / 1000L).coerceAtLeast(1L)
+            val visOverride = if (settings.privateSession) "followers" else null
+            container.database.pendingScrobbleDao().insert(
+                PendingScrobbleEntity(
+                    artist = cleaned.artist,
+                    track = cleaned.track,
+                    album = cleaned.album,
+                    durationMs = null,
+                    listenedAtEpochSec = listenedAtSec,
+                    visibilityOverride = visOverride,
+                    sourcePackage = recognized.packageName,
+                    albumArtist = cleaned.albumArtist.takeIf { it.isNotBlank() },
+                    mediaPlayer = recognized.appName,
+                )
+            )
+            if (settings.localLogEnabled) {
+                container.database.localScrobbleLogDao().insert(
+                    LocalScrobbleLogEntity(
+                        listenedAtEpochSec = listenedAtSec,
+                        artist = cleaned.artist,
+                        track = cleaned.track,
+                        album = cleaned.album,
+                        albumArtist = cleaned.albumArtist,
+                        normalizedArtist = TagRuleEngine.normalizeKeyPart(cleaned.artist),
+                        normalizedTrack = TagRuleEngine.normalizeKeyPart(cleaned.track),
+                        durationMs = null,
+                        sourcePackage = recognized.packageName,
+                        mediaPlayer = recognized.appName,
+                        visibility = visOverride ?: settings.defaultVisibility,
+                    )
+                )
+            }
+            ListenerStateBus.update {
+                it.copy(lastSyncSummary = "Recognized \"${cleaned.track}\" via ${recognized.appName}")
+            }
+            container.enqueueSync()
+        }
+    }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) = Unit
 
     override fun onDestroy() {
+        container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
+        container.ongoingNotificationManager.cancel()
         clearControllers()
         tickerJob?.cancel()
         sessionManager?.removeOnActiveSessionsChangedListener(sessionsListener)
@@ -222,12 +339,18 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             cleanYouTubeTags = latestSettings.cleanYouTubeTags,
             simpleRules = latestSimpleRules,
             regexRules = latestRegexRules,
+            blocklistEntries = latestBlocklist,
         )
 
         if (chosen == null || !chosenEnabled) {
             ListenerStateBus.update { it.copy(activePackage = null, activeAppName = null) }
             val effects = container.tracker.updatePlayback(null, false, 0L, config)
             handleEffects(effects)
+            container.playbackMuteGuard.onPlaybackEvaluated(null, isPlaying = false, shouldMute = false)
+            container.setNowPlayingLoved(false)
+            lastTrackedIdentityForLove = null
+            lastSkippedIdentity = null
+            updateOngoingNotification()
             stopTicker()
             return
         }
@@ -240,8 +363,9 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         val meta = chosen.metadata
         val state = chosen.playbackState
         val isPlaying = isPlayingState(state?.state)
+        val extras = MetadataExtrasExtractor.extract(meta, chosen.extras)
         val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: extras.albumArtist.takeIf { it.isNotBlank() }
             ?: ""
         val track = meta?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
         val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
@@ -256,6 +380,13 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                 track = track,
                 album = album,
                 durationMs = durationMs,
+                albumArtist = extras.albumArtist,
+                recordingMbid = extras.recordingMbid,
+                releaseMbid = extras.releaseMbid,
+                trackMbid = extras.trackMbid,
+                artistMbids = extras.artistMbids,
+                isrc = extras.isrc,
+                originUrl = extras.originUrl,
             )
         } else {
             null
@@ -264,10 +395,76 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         val effects = container.tracker.updatePlayback(snapshot, isPlaying, positionMs, config)
         handleEffects(effects)
 
+        val active = container.tracker.activeState.value
+        val trackIdentity = active?.let { "${it.packageName}::${it.rawArtist.lowercase()}::${it.rawTrack.lowercase()}" }
+        if (trackIdentity != lastTrackedIdentityForLove) {
+            lastTrackedIdentityForLove = trackIdentity
+            container.setNowPlayingLoved(false)
+        }
+
+        // Enforce blocklist playback actions (auto-mute or auto-skip)
+        val shouldMute = active?.blockedByRule == true && active.blockAction == BlocklistEngine.ACTION_MUTE_PLAYBACK
+        container.playbackMuteGuard.onPlaybackEvaluated(
+            trackIdentity = trackIdentity,
+            isPlaying = isPlaying && !latestSettings.scrobblingPaused,
+            shouldMute = shouldMute,
+        )
+
+        if (active?.blockedByRule == true &&
+            active.blockAction == BlocklistEngine.ACTION_SKIP_TRACK &&
+            isPlaying &&
+            trackIdentity != null &&
+            trackIdentity != lastSkippedIdentity
+        ) {
+            lastSkippedIdentity = trackIdentity
+            runCatching { chosen.transportControls.skipToNext() }
+        } else if (active?.blockedByRule != true) {
+            lastSkippedIdentity = null
+        }
+
+        // Sync player userRating -> FediScrobble love/unlove
+        if (latestSettings.syncPlayerRatingToLove && active != null && trackIdentity != null) {
+            val ratingLoved = extras.userRatingLoved
+            if (ratingLoved != null && (trackIdentity to ratingLoved) != lastSyncedRating) {
+                if (ratingLoved || latestSettings.syncPlayerUnlove) {
+                    lastSyncedRating = trackIdentity to ratingLoved
+                    syncPlayerRating(active.artist, active.track, active.album, ratingLoved)
+                }
+            }
+        }
+
+        updateOngoingNotification()
+
         if (snapshot != null && isPlaying && !latestSettings.scrobblingPaused) {
             startTicker()
         } else {
             stopTicker()
+        }
+    }
+
+    private fun syncPlayerRating(artist: String, track: String, album: String, loved: Boolean) {
+        container.setNowPlayingLoved(loved)
+        scope.launch(Dispatchers.IO) {
+            val token = container.tokenStore.getToken() ?: return@launch
+            val origin = latestSettings.serverOrigin
+            if (origin.isBlank()) return@launch
+            try {
+                container.api.setFeedback(
+                    origin = origin,
+                    token = token,
+                    recordingMsid = container.tracker.activeState.value?.committedScrobbleId,
+                    loved = loved,
+                    artist = artist,
+                    track = track,
+                    album = album.takeIf { it.isNotBlank() },
+                )
+            } catch (err: ApiException) {
+                if (err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+            } catch (_: Exception) {
+                // Non-fatal
+            }
         }
     }
 
@@ -283,9 +480,11 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                     cleanYouTubeTags = latestSettings.cleanYouTubeTags,
                     simpleRules = latestSimpleRules,
                     regexRules = latestRegexRules,
+                    blocklistEntries = latestBlocklist,
                 )
                 val effects = container.tracker.tick(config)
                 handleEffects(effects)
+                updateOngoingNotification()
             }
         }
     }
@@ -293,6 +492,17 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     private fun stopTicker() {
         tickerJob?.cancel()
         tickerJob = null
+    }
+
+    private fun updateOngoingNotification() {
+        container.ongoingNotificationManager.update(
+            active = container.tracker.activeState.value,
+            enabled = latestSettings.showOngoingNotification,
+            paused = latestSettings.scrobblingPaused,
+            loved = latestLoved,
+            showBlockAction = latestSettings.notificationShowBlockAction,
+            pendingCount = latestPendingCount,
+        )
     }
 
     private fun handleEffects(effects: List<TrackerEffect>) {
@@ -312,6 +522,14 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                             album = effect.album,
                             durationMs = effect.durationMs,
                             visibilityOverride = effect.visibilityOverride,
+                            albumArtist = effect.albumArtist,
+                            mediaPlayer = effect.mediaPlayer,
+                            recordingMbid = effect.recordingMbid,
+                            releaseMbid = effect.releaseMbid,
+                            trackMbid = effect.trackMbid,
+                            artistMbids = effect.artistMbids.takeIf { it.isNotEmpty() },
+                            isrc = effect.isrc,
+                            originUrl = effect.originUrl,
                         )
                     } catch (err: ApiException) {
                         if (err.isAuthError) {
@@ -323,6 +541,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                 }
 
                 is TrackerEffect.CommitScrobble -> scope.launch(Dispatchers.IO) {
+                    val artistMbidsJson = effect.artistMbids.takeIf { it.isNotEmpty() }
+                        ?.let { Json.encodeToString(it) }
                     container.database.pendingScrobbleDao().insert(
                         PendingScrobbleEntity(
                             artist = effect.artist,
@@ -332,8 +552,39 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                             listenedAtEpochSec = effect.listenedAtEpochSec,
                             visibilityOverride = effect.visibilityOverride,
                             sourcePackage = effect.sourcePackage,
+                            albumArtist = effect.albumArtist,
+                            mediaPlayer = effect.mediaPlayer,
+                            recordingMbid = effect.recordingMbid,
+                            releaseMbid = effect.releaseMbid,
+                            trackMbid = effect.trackMbid,
+                            artistMbidsJson = artistMbidsJson,
+                            isrc = effect.isrc,
+                            originUrl = effect.originUrl,
                         )
                     )
+                    if (latestSettings.localLogEnabled) {
+                        container.database.localScrobbleLogDao().insert(
+                            LocalScrobbleLogEntity(
+                                listenedAtEpochSec = effect.listenedAtEpochSec,
+                                artist = effect.artist,
+                                track = effect.track,
+                                album = effect.album,
+                                albumArtist = effect.albumArtist.orEmpty(),
+                                normalizedArtist = TagRuleEngine.normalizeKeyPart(effect.artist),
+                                normalizedTrack = TagRuleEngine.normalizeKeyPart(effect.track),
+                                durationMs = effect.durationMs,
+                                sourcePackage = effect.sourcePackage,
+                                mediaPlayer = effect.mediaPlayer.orEmpty(),
+                                visibility = effect.visibilityOverride ?: latestSettings.defaultVisibility,
+                                recordingMbid = effect.recordingMbid,
+                                releaseMbid = effect.releaseMbid,
+                                trackMbid = effect.trackMbid,
+                                artistMbidsJson = artistMbidsJson,
+                                isrc = effect.isrc,
+                                originUrl = effect.originUrl,
+                            )
+                        )
+                    }
                     container.enqueueSync()
                 }
             }
