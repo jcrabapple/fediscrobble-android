@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -396,7 +397,10 @@ fun FediScrobbleTheme(
             context = context,
         )
     }
-    CompositionLocalProvider(LocalFediColors provides palette) {
+    CompositionLocalProvider(
+        LocalFediColors provides palette,
+        LocalContentColor provides palette.ink,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = FediTypography,

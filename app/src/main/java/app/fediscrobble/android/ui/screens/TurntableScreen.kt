@@ -757,6 +757,8 @@ private fun NowPlayingHeroCard(
                             progress = { progress },
                             color = if (active.scrobbled) FediColors.Accent else FediColors.Warm,
                             trackColor = FediColors.SurfaceRaised,
+                            gapSize = 0.dp,
+                            drawStopIndicator = {},
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(5.dp)
