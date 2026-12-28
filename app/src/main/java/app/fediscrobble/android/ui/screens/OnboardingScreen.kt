@@ -2,6 +2,8 @@ package app.fediscrobble.android.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -71,6 +73,8 @@ fun OnboardingScreen(
     onRecheckPermission: () -> Unit,
     onFinish: () -> Unit,
     onDismissBanner: () -> Unit,
+    batteryUnrestricted: Boolean = false,
+    isAndroid13Plus: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -80,6 +84,9 @@ fun OnboardingScreen(
     var fediverseHandle by rememberSaveable { mutableStateOf("") }
     var manualExpanded by rememberSaveable { mutableStateOf(false) }
     var manualToken by rememberSaveable { mutableStateOf("") }
+    var restrictedSettingsExpanded by rememberSaveable(isAndroid13Plus, listenerGranted) {
+        mutableStateOf(isAndroid13Plus && !listenerGranted)
+    }
 
     Box(
         modifier = modifier
@@ -406,6 +413,123 @@ fun OnboardingScreen(
                             }
                         }
 
+                        // Collapsible Android 13+ Restricted Settings walkthrough for sideloaded APKs
+                        Surface(
+                            shape = FediColors.ControlShape,
+                            color = FediColors.SurfaceRaised,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isAndroid13Plus && !listenerGranted) {
+                                    FediColors.Warm.copy(alpha = 0.55f)
+                                } else {
+                                    FediColors.Line
+                                },
+                            ),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                TextButton(
+                                    onClick = { restrictedSettingsExpanded = !restrictedSettingsExpanded },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .padding(horizontal = 6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "Sideloaded on Android 13+? Allow Restricted Settings",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (isAndroid13Plus && !listenerGranted) FediColors.Warm else FediColors.Ink,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(
+                                            imageVector = if (restrictedSettingsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                            contentDescription = if (restrictedSettingsExpanded) {
+                                                "Collapse Restricted Settings guide"
+                                            } else {
+                                                "Expand Restricted Settings guide"
+                                            },
+                                            tint = FediColors.Muted,
+                                        )
+                                    }
+                                }
+
+                                AnimatedVisibility(visible = restrictedSettingsExpanded) {
+                                    Column(
+                                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "If the Notification Access switch is greyed out after installing from GitHub Releases or Obtainium:",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = FediColors.Muted,
+                                        )
+                                        Text(
+                                            text = "1. Tap Open App info below.\n2. Tap the 3-dot menu (⋮) in the top-right corner.\n3. Choose Allow restricted settings, then return and enable Notification Access.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = FediColors.Ink,
+                                        )
+                                        OutlinedButton(
+                                            onClick = { openAppDetailsSettings(context) },
+                                            shape = FediColors.ControlShape,
+                                            border = BorderStroke(1.dp, FediColors.ControlBorder),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 4.dp)
+                                                .heightIn(min = 48.dp),
+                                        ) {
+                                            Text("Open App info")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Live Battery optimization status row
+                        Surface(
+                            shape = FediColors.ControlShape,
+                            color = if (batteryUnrestricted) FediColors.Accent.copy(alpha = 0.12f) else FediColors.SurfaceRaised,
+                            border = BorderStroke(
+                                1.dp,
+                                if (batteryUnrestricted) FediColors.Accent else FediColors.ControlBorder,
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (batteryUnrestricted) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = FediColors.Accent,
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(FediColors.Warm)
+                                    )
+                                }
+                                Text(
+                                    text = if (batteryUnrestricted) {
+                                        "Battery optimization: Unrestricted"
+                                    } else {
+                                        "Battery optimization: Restricted"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (batteryUnrestricted) FediColors.Accent else FediColors.Ink,
+                                )
+                            }
+                        }
+
                         OutlinedButton(
                             onClick = { openBatteryOptimizationSettings(context) },
                             shape = FediColors.ControlShape,
@@ -462,6 +586,7 @@ internal fun openNotificationListenerSettings(context: Context) {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }
+        .onFailure { openSystemSettingsFallback(context) }
 }
 
 internal fun openBatteryOptimizationSettings(context: Context) {
@@ -469,4 +594,21 @@ internal fun openBatteryOptimizationSettings(context: Context) {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }
+        .onFailure { openSystemSettingsFallback(context) }
+}
+
+internal fun openAppDetailsSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
+        .onFailure { openSystemSettingsFallback(context) }
+}
+
+private fun openSystemSettingsFallback(context: Context) {
+    val fallback = Intent(Settings.ACTION_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(fallback) }
 }

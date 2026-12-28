@@ -101,6 +101,16 @@ data class NotificationBlockRequest(
 
 class MainViewModel(
     private val container: AppContainer,
+    private val isNotificationAccessGranted: () -> Boolean = {
+        ListenerStateBus.isNotificationAccessGranted(container.appContext)
+    },
+    private val isBatteryUnrestrictedProvider: () -> Boolean = {
+        ListenerStateBus.isBatteryOptimizationIgnored(container.appContext)
+    },
+    private val requestRebindAction: () -> Boolean = {
+        ListenerStateBus.requestListenerRebind(container.appContext)
+    },
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = container.settingsRepository.settingsFlow
@@ -152,10 +162,13 @@ class MainViewModel(
     private val _players = MutableStateFlow<List<DiscoveredPlayerUi>>(emptyList())
     val players: StateFlow<List<DiscoveredPlayerUi>> = _players.asStateFlow()
 
-    private val _listenerGranted = MutableStateFlow(
-        ListenerStateBus.isNotificationAccessGranted(container.appContext)
-    )
+    private val _listenerGranted = MutableStateFlow(isNotificationAccessGranted())
     val listenerGranted: StateFlow<Boolean> = _listenerGranted.asStateFlow()
+
+    private val _batteryUnrestricted = MutableStateFlow(isBatteryUnrestrictedProvider())
+    val batteryUnrestricted: StateFlow<Boolean> = _batteryUnrestricted.asStateFlow()
+
+    private var lastAutoRebindAtMs: Long? = null
 
     private val _launchBrowserEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val launchBrowserEvents: SharedFlow<String> = _launchBrowserEvents.asSharedFlow()
@@ -219,7 +232,34 @@ class MainViewModel(
     }
 
     fun recheckPermissions() {
-        _listenerGranted.value = ListenerStateBus.isNotificationAccessGranted(container.appContext)
+        val granted = isNotificationAccessGranted()
+        _listenerGranted.value = granted
+        _batteryUnrestricted.value = isBatteryUnrestrictedProvider()
+        if (granted && !diagnostics.value.listenerBound) {
+            val now = clockMs()
+            val last = lastAutoRebindAtMs
+            if (last == null || now - last >= AUTO_REBIND_COOLDOWN_MS) {
+                lastAutoRebindAtMs = now
+                requestRebindAction()
+            }
+        }
+    }
+
+    fun requestListenerRebind() {
+        lastAutoRebindAtMs = clockMs()
+        val requested = requestRebindAction()
+        if (requested) {
+            setBanner("Requested Android to reconnect the playback listener.")
+        } else {
+            setBanner(
+                "Could not reconnect listener automatically. Open Notification Access settings to toggle it.",
+                isError = true,
+            )
+        }
+    }
+
+    companion object {
+        internal const val AUTO_REBIND_COOLDOWN_MS = 30_000L
     }
 
     fun clearBanner() {

@@ -21,6 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +56,8 @@ fun PlayersScreen(
     diagnostics: ListenerDiagnostics,
     listenerGranted: Boolean,
     onTogglePlayer: (packageName: String, enabled: Boolean, appName: String) -> Unit,
+    batteryUnrestricted: Boolean = false,
+    onRequestRebind: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -202,6 +206,11 @@ fun PlayersScreen(
                             highlight = diagnostics.listenerBound,
                         )
                         DiagnosticRow(
+                            label = "Battery optimization",
+                            value = if (batteryUnrestricted) "Unrestricted" else "Restricted",
+                            highlight = batteryUnrestricted,
+                        )
+                        DiagnosticRow(
                             label = "Active session",
                             value = diagnostics.activeAppName ?: "None",
                             highlight = diagnostics.activeAppName != null,
@@ -211,6 +220,22 @@ fun PlayersScreen(
                             value = diagnostics.lastSyncError ?: diagnostics.lastSyncSummary,
                             highlight = diagnostics.lastSyncError == null,
                         )
+                        if (listenerGranted && !diagnostics.listenerBound) {
+                            Button(
+                                onClick = onRequestRebind,
+                                shape = FediColors.ControlShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = FediColors.Accent,
+                                    contentColor = FediColors.AccentInk,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp)
+                                    .heightIn(min = 48.dp),
+                            ) {
+                                Text("Reconnect listener")
+                            }
+                        }
                         OutlinedButton(
                             onClick = { openNotificationListenerSettings(context) },
                             shape = FediColors.ControlShape,
