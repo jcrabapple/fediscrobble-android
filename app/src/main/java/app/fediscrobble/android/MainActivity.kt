@@ -52,6 +52,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.fediscrobble.android.ui.MainViewModel
+import app.fediscrobble.android.ui.components.PendingQueueSheet
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.screens.OnboardingScreen
 import app.fediscrobble.android.ui.screens.PlayersScreen
@@ -155,12 +156,14 @@ private fun FediScrobbleRoot(
     val recentSpins by viewModel.recentSpins.collectAsState()
     val pendingCount by viewModel.pendingCount.collectAsState()
     val failedCount by viewModel.failedCount.collectAsState()
+    val pendingScrobbles by viewModel.pendingScrobbles.collectAsState()
     val players by viewModel.players.collectAsState()
     val diagnostics by viewModel.diagnostics.collectAsState()
     val listenerGranted by viewModel.listenerGranted.collectAsState()
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.TURNTABLE) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showPendingQueueSheet by rememberSaveable { mutableStateOf(false) }
 
     if (!settings.isConnected || !settings.onboardingCompleted) {
         OnboardingScreen(
@@ -188,112 +191,127 @@ private fun FediScrobbleRoot(
             onTogglePaused = viewModel::togglePaused,
             onThresholdChanged = viewModel::setThresholdPercent,
             onCleanYouTubeChanged = viewModel::setCleanYouTubeTags,
+            onOpenPendingQueue = { showPendingQueueSheet = true },
             onSyncNow = viewModel::syncNow,
+            onRetryFailed = viewModel::retryAllFailed,
             onClearFailed = viewModel::clearFailedQueue,
             onSignOut = {
                 showSettings = false
+                showPendingQueueSheet = false
                 viewModel.signOut()
             },
         )
-        return
+    } else {
+        Scaffold(
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            ProceduralVinylDisc(
+                                primaryLabel = FediColors.Accent,
+                                secondaryLabel = FediColors.Warm,
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Text(
+                                text = buildAnnotatedString {
+                                    append("Fedi")
+                                    withStyle(SpanStyle(color = FediColors.Accent)) { append("Scrobble") }
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { showSettings = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Settings",
+                                tint = FediColors.Muted,
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = FediColors.Bg.copy(alpha = 0.92f),
+                        titleContentColor = FediColors.Ink,
+                    ),
+                )
+            },
+            bottomBar = {
+                androidx.compose.foundation.layout.Column {
+                    HorizontalDivider(color = FediColors.Line)
+                    NavigationBar(
+                        containerColor = FediColors.Surface.copy(alpha = 0.96f),
+                        tonalElevation = 0.dp,
+                    ) {
+                        NavigationBarItem(
+                            selected = currentTab == MainTab.TURNTABLE,
+                            onClick = { currentTab = MainTab.TURNTABLE },
+                            icon = { Icon(Icons.Rounded.Album, contentDescription = null) },
+                            label = { Text("Turntable") },
+                            colors = fediNavItemColors(),
+                        )
+                        NavigationBarItem(
+                            selected = currentTab == MainTab.PLAYERS,
+                            onClick = { currentTab = MainTab.PLAYERS },
+                            icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
+                            label = { Text("Players") },
+                            colors = fediNavItemColors(),
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            when (currentTab) {
+                MainTab.TURNTABLE -> TurntableScreen(
+                    settings = settings,
+                    uiState = uiState,
+                    activeTrack = activeTrack,
+                    recentSpins = recentSpins,
+                    pendingCount = pendingCount,
+                    failedCount = failedCount,
+                    listenerGranted = listenerGranted,
+                    onRefresh = viewModel::refreshHome,
+                    onTogglePaused = viewModel::togglePaused,
+                    onTogglePrivateSession = viewModel::togglePrivateSession,
+                    onOpenPendingQueue = { showPendingQueueSheet = true },
+                    onToggleNowPlayingLove = viewModel::toggleNowPlayingLove,
+                    onSkipActive = viewModel::skipActiveTrack,
+                    onEditActive = viewModel::editActiveTrack,
+                    onShareActive = viewModel::shareActiveSpin,
+                    onShareRecent = viewModel::shareRecentSpin,
+                    onToggleSpinLove = viewModel::toggleSpinLove,
+                    onDeleteSpin = viewModel::deleteSpin,
+                    onOpenSettingsForReauth = { showSettings = true },
+                    onDismissBanner = viewModel::clearBanner,
+                    modifier = Modifier.padding(innerPadding),
+                )
+
+                MainTab.PLAYERS -> PlayersScreen(
+                    players = players,
+                    diagnostics = diagnostics,
+                    listenerGranted = listenerGranted,
+                    onTogglePlayer = viewModel::togglePlayerEnabled,
+                    modifier = Modifier.padding(innerPadding),
+                )
+            }
+        }
     }
 
-    Scaffold(
-        containerColor = Color.Transparent,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ProceduralVinylDisc(
-                            primaryLabel = FediColors.Accent,
-                            secondaryLabel = FediColors.Warm,
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Text(
-                            text = buildAnnotatedString {
-                                append("Fedi")
-                                withStyle(SpanStyle(color = FediColors.Accent)) { append("Scrobble") }
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showSettings = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = FediColors.Muted,
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = FediColors.Bg.copy(alpha = 0.92f),
-                    titleContentColor = FediColors.Ink,
-                ),
-            )
-        },
-        bottomBar = {
-            androidx.compose.foundation.layout.Column {
-                HorizontalDivider(color = FediColors.Line)
-                NavigationBar(
-                    containerColor = FediColors.Surface.copy(alpha = 0.96f),
-                    tonalElevation = 0.dp,
-                ) {
-                    NavigationBarItem(
-                        selected = currentTab == MainTab.TURNTABLE,
-                        onClick = { currentTab = MainTab.TURNTABLE },
-                        icon = { Icon(Icons.Rounded.Album, contentDescription = null) },
-                        label = { Text("Turntable") },
-                        colors = fediNavItemColors(),
-                    )
-                    NavigationBarItem(
-                        selected = currentTab == MainTab.PLAYERS,
-                        onClick = { currentTab = MainTab.PLAYERS },
-                        icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
-                        label = { Text("Players") },
-                        colors = fediNavItemColors(),
-                    )
-                }
-            }
-        },
-    ) { innerPadding ->
-        when (currentTab) {
-            MainTab.TURNTABLE -> TurntableScreen(
-                settings = settings,
-                uiState = uiState,
-                activeTrack = activeTrack,
-                recentSpins = recentSpins,
-                pendingCount = pendingCount,
-                listenerGranted = listenerGranted,
-                onRefresh = viewModel::refreshHome,
-                onTogglePaused = viewModel::togglePaused,
-                onTogglePrivateSession = viewModel::togglePrivateSession,
-                onSyncNow = viewModel::syncNow,
-                onToggleNowPlayingLove = viewModel::toggleNowPlayingLove,
-                onSkipActive = viewModel::skipActiveTrack,
-                onEditActive = viewModel::editActiveTrack,
-                onShareActive = viewModel::shareActiveSpin,
-                onShareRecent = viewModel::shareRecentSpin,
-                onToggleSpinLove = viewModel::toggleSpinLove,
-                onDeleteSpin = viewModel::deleteSpin,
-                onOpenSettingsForReauth = { showSettings = true },
-                onDismissBanner = viewModel::clearBanner,
-                modifier = Modifier.padding(innerPadding),
-            )
-
-            MainTab.PLAYERS -> PlayersScreen(
-                players = players,
-                diagnostics = diagnostics,
-                listenerGranted = listenerGranted,
-                onTogglePlayer = viewModel::togglePlayerEnabled,
-                modifier = Modifier.padding(innerPadding),
-            )
-        }
+    if (showPendingQueueSheet) {
+        PendingQueueSheet(
+            items = pendingScrobbles,
+            onDismiss = { showPendingQueueSheet = false },
+            onSyncNow = viewModel::syncNow,
+            onRetryAll = viewModel::retryAllFailed,
+            onRetryItem = viewModel::retryPendingItem,
+            onEditAndRetry = viewModel::editAndRetryPendingItem,
+            onDeleteItem = viewModel::deletePendingItem,
+        )
     }
 }
 

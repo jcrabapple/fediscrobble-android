@@ -19,6 +19,20 @@ interface PendingScrobbleDao {
     fun observeFailedCount(): Flow<Int>
 
     @Query(
+        "SELECT * FROM pending_scrobbles " +
+            "ORDER BY CASE WHEN attempts >= :maxAttempts THEN 0 ELSE 1 END ASC, " +
+            "listenedAtEpochSec DESC, id DESC"
+    )
+    fun observeAll(maxAttempts: Int = 5): Flow<List<PendingScrobbleEntity>>
+
+    @Query(
+        "SELECT * FROM pending_scrobbles " +
+            "WHERE attempts < :maxAttempts " +
+            "ORDER BY listenedAtEpochSec ASC, id ASC LIMIT :limit"
+    )
+    suspend fun listOldest(limit: Int = 50, maxAttempts: Int = 5): List<PendingScrobbleEntity>
+
+    @Query(
         "SELECT * FROM pending_scrobbles WHERE attempts < :maxAttempts " +
             "ORDER BY listenedAtEpochSec ASC, id ASC LIMIT :limit"
     )
@@ -45,6 +59,25 @@ interface PendingScrobbleDao {
 
     @Query("UPDATE pending_scrobbles SET attempts = attempts + 1, lastError = :error WHERE id IN (:ids)")
     suspend fun recordFailureByIds(ids: List<Long>, error: String)
+
+    @Query("UPDATE pending_scrobbles SET lastError = :error WHERE id = :id")
+    suspend fun recordTransientError(id: Long, error: String)
+
+    @Query("UPDATE pending_scrobbles SET lastError = :error WHERE id IN (:ids)")
+    suspend fun recordTransientErrorByIds(ids: List<Long>, error: String)
+
+    @Query("UPDATE pending_scrobbles SET attempts = 0, lastError = NULL WHERE id = :id")
+    suspend fun resetAttempts(id: Long)
+
+    @Query("UPDATE pending_scrobbles SET attempts = 0, lastError = NULL WHERE attempts > 0 OR lastError IS NOT NULL")
+    suspend fun resetAllFailed()
+
+    @Query(
+        "UPDATE pending_scrobbles " +
+            "SET artist = :artist, track = :track, album = :album, attempts = 0, lastError = NULL " +
+            "WHERE id = :id"
+    )
+    suspend fun updateMetadataAndReset(id: Long, artist: String, track: String, album: String)
 
     @Query("DELETE FROM pending_scrobbles WHERE id = :id")
     suspend fun deleteById(id: Long)

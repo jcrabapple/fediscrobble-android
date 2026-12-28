@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -74,6 +75,7 @@ import app.fediscrobble.android.data.local.CachedSpinEntity
 import app.fediscrobble.android.scrobble.ActiveTrackUiState
 import app.fediscrobble.android.ui.TurntableUiState
 import app.fediscrobble.android.ui.components.EqualizerBars
+import app.fediscrobble.android.ui.components.FixTagDialog
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.components.VinylSleeveArt
 import app.fediscrobble.android.ui.theme.FediColors
@@ -89,11 +91,12 @@ fun TurntableScreen(
     activeTrack: ActiveTrackUiState?,
     recentSpins: List<CachedSpinEntity>,
     pendingCount: Int,
+    failedCount: Int,
     listenerGranted: Boolean,
     onRefresh: () -> Unit,
     onTogglePaused: () -> Unit,
     onTogglePrivateSession: () -> Unit,
-    onSyncNow: () -> Unit,
+    onOpenPendingQueue: () -> Unit,
     onToggleNowPlayingLove: () -> Unit,
     onSkipActive: () -> Unit,
     onEditActive: (artist: String, track: String, album: String) -> Unit,
@@ -152,12 +155,10 @@ fun TurntableScreen(
 
                 if (pendingCount > 0) {
                     item("queue_banner") {
-                        StatusBannerCard(
-                            title = "$pendingCount spin${if (pendingCount == 1) "" else "s"} queued offline",
-                            subtitle = "Waiting for connection · auto-syncs without duplicates.",
-                            actionLabel = "Sync now",
-                            isWarning = false,
-                            onAction = onSyncNow,
+                        QueueSummaryBanner(
+                            pendingCount = pendingCount,
+                            failedCount = failedCount,
+                            onClick = onOpenPendingQueue,
                         )
                     }
                 }
@@ -710,6 +711,72 @@ private fun TurntableActionButton(
 }
 
 @Composable
+private fun QueueSummaryBanner(
+    pendingCount: Int,
+    failedCount: Int,
+    onClick: () -> Unit,
+) {
+    val isWarning = failedCount > 0
+    val title = if (isWarning) {
+        "$pendingCount spin${if (pendingCount == 1) "" else "s"} queued · $failedCount failed"
+    } else {
+        "$pendingCount spin${if (pendingCount == 1) "" else "s"} queued offline"
+    }
+    val subtitle = if (isWarning) {
+        "Tap to inspect errors, edit tags, or retry."
+    } else {
+        "Tap to view queue · auto-syncs without duplicates."
+    }
+
+    Surface(
+        shape = FediColors.PanelShape,
+        color = if (isWarning) FediColors.Warm.copy(alpha = 0.12f) else FediColors.SurfaceRaised,
+        border = BorderStroke(
+            1.dp,
+            if (isWarning) FediColors.Warm.copy(alpha = 0.45f) else FediColors.ControlBorder,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(FediColors.PanelShape)
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (isWarning) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = FediColors.Warm,
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (isWarning) FediColors.Warm else FediColors.Ink,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FediColors.Muted,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = if (isWarning) FediColors.Warm else FediColors.Muted,
+            )
+        }
+    }
+}
+
+@Composable
 private fun StatusBannerCard(
     title: String,
     subtitle: String,
@@ -872,79 +939,6 @@ private fun SpinRowCard(
             }
         }
     }
-}
-
-@Composable
-private fun FixTagDialog(
-    initialArtist: String,
-    initialTrack: String,
-    initialAlbum: String,
-    onDismiss: () -> Unit,
-    onSave: (artist: String, track: String, album: String) -> Unit,
-) {
-    var artist by remember { mutableStateOf(initialArtist) }
-    var track by remember { mutableStateOf(initialTrack) }
-    var album by remember { mutableStateOf(initialAlbum) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = FediColors.Surface,
-        title = { Text("Fix track tags") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Applies before this spin commits to FediScrobble.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FediColors.Muted,
-                )
-                OutlinedTextField(
-                    value = track,
-                    onValueChange = { track = it },
-                    label = { Text("Track") },
-                    singleLine = true,
-                    colors = fediTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = artist,
-                    onValueChange = { artist = it },
-                    label = { Text("Artist") },
-                    singleLine = true,
-                    colors = fediTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = album,
-                    onValueChange = { album = it },
-                    label = { Text("Album (optional)") },
-                    singleLine = true,
-                    colors = fediTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(artist, track, album) },
-                enabled = artist.isNotBlank() && track.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = FediColors.Accent,
-                    contentColor = FediColors.AccentInk,
-                ),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Cancel")
-            }
-        },
-    )
 }
 
 @Composable

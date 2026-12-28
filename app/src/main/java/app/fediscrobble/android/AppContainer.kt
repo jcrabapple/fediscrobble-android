@@ -15,17 +15,24 @@ import app.fediscrobble.android.scrobble.ScrobbleSyncWorker
 import app.fediscrobble.android.scrobble.ScrobbleTracker
 import java.util.concurrent.TimeUnit
 
-class AppContainer(context: Context) {
-    val appContext: Context = context.applicationContext
-    val database: AppDatabase = AppDatabase.build(appContext)
-    val settingsRepository: SettingsRepository = SettingsRepository(appContext)
-    val tokenStore: SecureTokenStore = SecureTokenStore(appContext)
+class AppContainer(
+    context: Context,
+    val database: AppDatabase = AppDatabase.build(context.applicationContext),
+    val settingsRepository: SettingsRepository = SettingsRepository(context.applicationContext),
+    val tokenStore: SecureTokenStore = SecureTokenStore(context.applicationContext),
     val api: FediScrobbleApi = FediScrobbleApi(
         allowCleartextLocalhost = BuildConfig.DEBUG
-    )
-    val tracker: ScrobbleTracker = ScrobbleTracker()
+    ),
+    val tracker: ScrobbleTracker = ScrobbleTracker(),
+    private val enqueueSyncOverride: (() -> Unit)? = null,
+) {
+    val appContext: Context = context.applicationContext
 
     fun enqueueSync() {
+        enqueueSyncOverride?.let {
+            it()
+            return
+        }
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()

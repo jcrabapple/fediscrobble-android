@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
+import androidx.work.testing.TestListenableWorkerBuilder
+import app.fediscrobble.android.data.SecureTokenStore
+import app.fediscrobble.android.data.SettingsRepository
 import app.fediscrobble.android.data.local.AppDatabase
 import app.fediscrobble.android.data.local.PendingScrobbleDao
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
@@ -22,6 +25,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -33,26 +37,60 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class ScrobbleSyncWorkerTest {
 
+    private lateinit var context: Context
     private lateinit var database: AppDatabase
+    private lateinit var settingsRepository: SettingsRepository
+    private lateinit var tokenStore: SecureTokenStore
     private lateinit var server: MockWebServer
     private lateinit var api: FediScrobbleApi
     private val json = Json { ignoreUnknownKeys = true }
 
     @Before
-    fun setUp() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
+    fun setUp() = runTest {
+        context = ApplicationProvider.getApplicationContext()
         database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
+        settingsRepository = SettingsRepository(context)
+        tokenStore = object : SecureTokenStore(context) {
+            override suspend fun getToken(): String = "test-token-123"
+        }
         server = MockWebServer()
         server.start()
         api = FediScrobbleApi(allowCleartextLocalhost = true)
+
+        val origin = serverOrigin()
+        settingsRepository.saveConnectedAccount(
+            origin = origin,
+            username = "alice",
+            handle = "@alice@example.social",
+            displayName = "Alice",
+            avatarUrl = null,
+            profileUrl = "$origin/@alice",
+            instanceDomain = "example.social",
+            defaultVisibility = "public",
+            requireFollowApproval = false,
+        )
     }
 
     @After
     fun tearDown() {
-        database.close()
         server.shutdown()
+        database.close()
+    }
+
+    private fun buildWorker(): ScrobbleSyncWorker {
+        val container = AppContainer(
+            context = context,
+            database = database,
+            settingsRepository = settingsRepository,
+            tokenStore = tokenStore,
+            api = api,
+            enqueueSyncOverride = {},
+        )
+        return TestListenableWorkerBuilder<ScrobbleSyncWorker>(context).build().also {
+            it.containerOverride = container
+        }
     }
 
     @Test
@@ -217,7 +255,6 @@ class ScrobbleSyncWorkerTest {
 
         assertEquals(ListenableWorker.Result.success(), result)
         assertEquals(1, refreshCount)
-        // 1 failed import + 10 individual fallback submissions
         assertEquals(11, receivedTypes.size)
         assertEquals("import", receivedTypes.first())
         assertTrue(receivedTypes.drop(1).all { it == "single" })
@@ -255,7 +292,7 @@ class ScrobbleSyncWorkerTest {
     }
 
     @Test
-    fun `HTTP 503 and 429 record batch failure and return retry`() = runTest {
+    fun `HTTP 503 and 429 record transient error without burning attempts and return retry`() = runTest {
         val dao = database.pendingScrobbleDao()
         repeat(3) { i ->
             dao.insert(makeEntity(track = "Track $i", listenedAtEpochSec = 1_700_000_000L + i))
@@ -278,7 +315,7 @@ class ScrobbleSyncWorkerTest {
         assertEquals(ListenableWorker.Result.retry(), res503)
         assertFalse(authExpired)
         assertEquals(0, refreshCount)
-        assertTrue(dao.listEligibleOldest().all { it.attempts == 1 })
+        assertTrue(dao.listEligibleOldest().all { it.attempts == 0 && it.lastError?.contains("Service Unavailable") == true })
 
         val res429 = ScrobbleSyncWorker.syncPendingQueue(
             dao = dao,
@@ -289,7 +326,93 @@ class ScrobbleSyncWorkerTest {
             onRefreshHome = { refreshCount += 1 },
         )
         assertEquals(ListenableWorker.Result.retry(), res429)
-        assertTrue(dao.listEligibleOldest().all { it.attempts == 2 })
+        assertTrue(dao.listEligibleOldest().all { it.attempts == 0 && it.lastError?.contains("Rate Limited") == true })
+    }
+
+    @Test
+    fun `5xx error via worker records lastError and returns retry without incrementing attempts`() = runTest {
+        val dao = database.pendingScrobbleDao()
+        val id = dao.insert(
+            makeEntity(
+                artist = "Radiohead",
+                track = "Everything In Its Right Place",
+                album = "Kid A",
+                durationMs = 251_000L,
+            )
+        )
+
+        repeat(6) {
+            server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"Service Unavailable"}"""))
+            val result = buildWorker().doWork()
+            assertEquals(ListenableWorker.Result.retry(), result)
+        }
+
+        val row = dao.observeAll().first().first { it.id == id }
+        assertEquals(0, row.attempts)
+        assertNotNull(row.lastError)
+        assertTrue(row.lastError!!.contains("Service Unavailable") || row.lastError!!.contains("503"))
+    }
+
+    @Test
+    fun `network exception records lastError and returns retry without incrementing attempts`() = runTest {
+        val dao = database.pendingScrobbleDao()
+        val id = dao.insert(
+            makeEntity(
+                artist = "Massive Attack",
+                track = "Teardrop",
+                album = "Mezzanine",
+                durationMs = 329_000L,
+            )
+        )
+
+        server.shutdown()
+        val result = buildWorker().doWork()
+        assertEquals(ListenableWorker.Result.retry(), result)
+
+        val row = dao.observeAll().first().first { it.id == id }
+        assertEquals(0, row.attempts)
+        assertNotNull(row.lastError)
+        assertTrue(row.lastError!!.isNotBlank())
+    }
+
+    @Test
+    fun `50 failed rows do not starve newer queued scrobbles via worker`() = runTest {
+        val dao = database.pendingScrobbleDao()
+        val baseEpoch = 1_700_000_000L
+
+        repeat(50) { idx ->
+            dao.insert(
+                makeEntity(
+                    artist = "Old Failed $idx",
+                    track = "Old Track $idx",
+                    album = "",
+                    durationMs = null,
+                    listenedAtEpochSec = baseEpoch + idx,
+                    attempts = ScrobbleSyncWorker.MAX_ATTEMPTS,
+                    lastError = "HTTP 422 Invalid artist tag",
+                )
+            )
+        }
+        val freshId = dao.insert(
+            makeEntity(
+                artist = "Boards of Canada",
+                track = "Roygbiv",
+                album = "Music Has the Right to Children",
+                durationMs = 151_000L,
+                listenedAtEpochSec = baseEpoch + 500,
+                attempts = 0,
+            )
+        )
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"ok"}"""))
+        server.enqueue(MockResponse().setResponseCode(500).setBody("""{}"""))
+
+        val result = buildWorker().doWork()
+        assertEquals(ListenableWorker.Result.success(), result)
+
+        val remainingIds = dao.observeAll().first().map { it.id }
+        assertEquals(50, remainingIds.size)
+        assertTrue(freshId !in remainingIds)
     }
 
     private fun serverOrigin(): String = server.url("/").toString().trimEnd('/')
