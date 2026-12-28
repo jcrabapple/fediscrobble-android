@@ -902,6 +902,12 @@ fun SettingsScreen(
                                     colors = fediTextFieldColors(),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
+                            } else {
+                                Text(
+                                    text = "SOCKS5 authentication is not supported by OkHttp; only unauthenticated SOCKS5 proxies can be used.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Muted,
+                                )
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -909,12 +915,13 @@ fun SettingsScreen(
                             ) {
                                 Button(
                                     onClick = {
+                                        val isHttp = proxyTypeInput == AppSettings.PROXY_HTTP
                                         onSaveProxySettings(
                                             proxyTypeInput,
                                             proxyHostInput,
                                             proxyPortInput.toIntOrNull() ?: 0,
-                                            proxyUserInput,
-                                            proxyPassInput,
+                                            if (isHttp) proxyUserInput else "",
+                                            if (isHttp) proxyPassInput else "",
                                         )
                                         proxyPassInput = ""
                                     },

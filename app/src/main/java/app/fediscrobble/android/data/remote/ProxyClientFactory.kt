@@ -93,7 +93,8 @@ object ProxyClientFactory {
                         .build()
                 }
             }
-        } else if (config.type == AppSettings.PROXY_NONE) {
+        } else {
+            // Fail closed (including invalid http/socks configs) instead of falling back to system ProxySelector.
             builder.proxy(Proxy.NO_PROXY)
         }
 

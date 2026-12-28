@@ -98,7 +98,5 @@ class OngoingNotificationActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_LOVE = "app.fediscrobble.android.internal.NOTIF_LOVE"
         const val ACTION_CANCEL = "app.fediscrobble.android.internal.NOTIF_CANCEL"
-        const val ACTION_BLOCK_ARTIST = "app.fediscrobble.android.internal.NOTIF_BLOCK_ARTIST"
-        const val ACTION_BLOCK_TRACK = "app.fediscrobble.android.internal.NOTIF_BLOCK_TRACK"
     }
 }

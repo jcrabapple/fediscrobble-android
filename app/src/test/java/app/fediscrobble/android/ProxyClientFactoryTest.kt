@@ -86,4 +86,30 @@ class ProxyClientFactoryTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `buildOkHttpClient fails closed with Proxy NO_PROXY when http or socks config is invalid`() {
+        val direct = ProxyClientFactory.buildOkHttpClient(ProxyConfig(type = AppSettings.PROXY_NONE))
+        assertEquals(Proxy.NO_PROXY, direct.proxy)
+
+        val invalidHttpEmptyHost = ProxyClientFactory.buildOkHttpClient(
+            ProxyConfig(type = AppSettings.PROXY_HTTP, host = "", port = 8118)
+        )
+        assertEquals(Proxy.NO_PROXY, invalidHttpEmptyHost.proxy)
+
+        val invalidHttpBadPort = ProxyClientFactory.buildOkHttpClient(
+            ProxyConfig(type = AppSettings.PROXY_HTTP, host = "127.0.0.1", port = 0)
+        )
+        assertEquals(Proxy.NO_PROXY, invalidHttpBadPort.proxy)
+
+        val invalidSocksScheme = ProxyClientFactory.buildOkHttpClient(
+            ProxyConfig(type = AppSettings.PROXY_SOCKS, host = "socks5://127.0.0.1", port = 9050)
+        )
+        assertEquals(Proxy.NO_PROXY, invalidSocksScheme.proxy)
+
+        val invalidSocksPort = ProxyClientFactory.buildOkHttpClient(
+            ProxyConfig(type = AppSettings.PROXY_SOCKS, host = "127.0.0.1", port = 70000)
+        )
+        assertEquals(Proxy.NO_PROXY, invalidSocksPort.proxy)
+    }
 }

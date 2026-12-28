@@ -1,8 +1,10 @@
 package app.fediscrobble.android
 
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.fediscrobble.android.data.SecureTokenStore
@@ -66,14 +68,17 @@ class OngoingNotificationTest {
     )
 
     @Test
-    fun `pending notification has Edit, Love, Cancel and committed notification removes Cancel`() {
+    fun `pending notification has Edit, Love, Cancel with track name and committed notification removes Cancel`() {
         val pendingNotif = manager.buildNotification(
             active = sampleTrack(scrobbled = false),
             paused = false,
             loved = false,
             showBlockAction = false,
         )
-        assertEquals(listOf("Edit", "Love", "Cancel"), pendingNotif.actions.map { it.title.toString() })
+        assertEquals(
+            listOf("Edit Roygbiv", "Love Roygbiv", "Cancel Roygbiv"),
+            pendingNotif.actions.map { it.title.toString() },
+        )
 
         val committedNotif = manager.buildNotification(
             active = sampleTrack(scrobbled = true),
@@ -81,7 +86,10 @@ class OngoingNotificationTest {
             loved = true,
             showBlockAction = false,
         )
-        assertEquals(listOf("Edit", "Unlove"), committedNotif.actions.map { it.title.toString() })
+        assertEquals(
+            listOf("Edit Roygbiv", "Unlove Roygbiv"),
+            committedNotif.actions.map { it.title.toString() },
+        )
 
         val blockNotif = manager.buildNotification(
             active = sampleTrack(scrobbled = true),
@@ -89,7 +97,33 @@ class OngoingNotificationTest {
             loved = false,
             showBlockAction = true,
         )
-        assertEquals(listOf("Edit", "Love", "Block"), blockNotif.actions.map { it.title.toString() })
+        assertEquals(
+            listOf("Edit Roygbiv", "Love Roygbiv", "Block Roygbiv"),
+            blockNotif.actions.map { it.title.toString() },
+        )
+    }
+
+    @Test
+    fun `F6 OngoingNotificationActionReceiver is non-exported and drops dead block actions`() {
+        val pm = context.packageManager
+        val info = pm.getReceiverInfo(
+            ComponentName(context, OngoingNotificationActionReceiver::class.java),
+            0,
+        )
+        assertFalse(info.exported)
+
+        assertTrue(
+            pm.queryBroadcastReceivers(
+                Intent("app.fediscrobble.android.internal.NOTIF_BLOCK_ARTIST"),
+                PackageManager.MATCH_ALL,
+            ).isEmpty()
+        )
+        assertTrue(
+            pm.queryBroadcastReceivers(
+                Intent("app.fediscrobble.android.internal.NOTIF_BLOCK_TRACK"),
+                PackageManager.MATCH_ALL,
+            ).isEmpty()
+        )
     }
 
     @Test

@@ -7,6 +7,7 @@ import app.fediscrobble.android.FediScrobbleApplication
 import app.fediscrobble.android.data.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -151,63 +152,65 @@ class AutomationIntentReceiver : BroadcastReceiver() {
         val extraTrack = intent.getStringExtra(AutomationCommandProcessor.EXTRA_TRACK)
         val extraAlbum = intent.getStringExtra(AutomationCommandProcessor.EXTRA_ALBUM)
 
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val settings = container.settingsRepository.current()
-                val expectedSecret = if (settings.automationRequireSecret) {
-                    container.tokenStore.getAutomationSecret()
-                } else {
-                    null
-                }
-                val target = object : AutomationTarget {
-                    override suspend fun setPaused(paused: Boolean) {
-                        container.settingsRepository.setScrobblingPaused(paused)
+                runCatching {
+                    val settings = container.settingsRepository.current()
+                    val expectedSecret = if (settings.automationRequireSecret) {
+                        container.tokenStore.getAutomationSecret()
+                    } else {
+                        null
                     }
+                    val target = object : AutomationTarget {
+                        override suspend fun setPaused(paused: Boolean) {
+                            container.settingsRepository.setScrobblingPaused(paused)
+                        }
 
-                    override suspend fun setPrivateSession(enabled: Boolean) {
-                        container.settingsRepository.setPrivateSession(enabled)
-                    }
+                        override suspend fun setPrivateSession(enabled: Boolean) {
+                            container.settingsRepository.setPrivateSession(enabled)
+                        }
 
-                    override suspend fun setLoveCurrent(loved: Boolean) {
-                        val active = container.tracker.activeState.value ?: return
-                        container.setNowPlayingLoved(loved)
-                        val token = container.tokenStore.getToken() ?: return
-                        if (settings.serverOrigin.isBlank()) return
-                        runCatching {
-                            container.api.setFeedback(
-                                origin = settings.serverOrigin,
-                                token = token,
-                                recordingMsid = active.committedScrobbleId,
-                                loved = loved,
-                                artist = active.artist,
-                                track = active.track,
-                                album = active.album.takeIf { it.isNotBlank() },
-                            )
+                        override suspend fun setLoveCurrent(loved: Boolean) {
+                            val active = container.tracker.activeState.value ?: return
+                            container.setNowPlayingLoved(loved)
+                            val token = container.tokenStore.getToken() ?: return
+                            if (settings.serverOrigin.isBlank()) return
+                            runCatching {
+                                container.api.setFeedback(
+                                    origin = settings.serverOrigin,
+                                    token = token,
+                                    recordingMsid = active.committedScrobbleId,
+                                    loved = loved,
+                                    artist = active.artist,
+                                    track = active.track,
+                                    album = active.album.takeIf { it.isNotBlank() },
+                                )
+                            }
+                        }
+
+                        override fun skipCurrent() {
+                            container.tracker.skipCurrent()
+                        }
+
+                        override fun editCurrent(artist: String, track: String, album: String) {
+                            container.tracker.editCurrent(artist, track, album)
+                        }
+
+                        override fun syncNow() {
+                            container.enqueueSync()
                         }
                     }
-
-                    override fun skipCurrent() {
-                        container.tracker.skipCurrent()
-                    }
-
-                    override fun editCurrent(artist: String, track: String, album: String) {
-                        container.tracker.editCurrent(artist, track, album)
-                    }
-
-                    override fun syncNow() {
-                        container.enqueueSync()
-                    }
+                    AutomationCommandProcessor.process(
+                        action = action,
+                        settings = settings,
+                        expectedSecret = expectedSecret,
+                        providedSecret = providedSecret,
+                        extraArtist = extraArtist,
+                        extraTrack = extraTrack,
+                        extraAlbum = extraAlbum,
+                        target = target,
+                    )
                 }
-                AutomationCommandProcessor.process(
-                    action = action,
-                    settings = settings,
-                    expectedSecret = expectedSecret,
-                    providedSecret = providedSecret,
-                    extraArtist = extraArtist,
-                    extraTrack = extraTrack,
-                    extraAlbum = extraAlbum,
-                    target = target,
-                )
             } finally {
                 pendingResult.finish()
             }

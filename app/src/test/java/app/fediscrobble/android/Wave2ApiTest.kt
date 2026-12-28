@@ -127,6 +127,7 @@ class Wave2ApiTest {
             MockResponse().setBody(
                 """
                 {
+                  "actor": { "handle": "@alice@example.org", "username": "alice", "display_name": "Alice Cooper" },
                   "category": "artists",
                   "period": "7d",
                   "page": 1,
@@ -191,6 +192,8 @@ class Wave2ApiTest {
             val origin = server.url("/").toString().trimEnd('/')
 
             val charts = api.fetchActorCharts(origin, "tok_123", "@alice@example.org", includeDeltas = true)
+            assertEquals("Alice Cooper", charts.actor?.displayName)
+            assertEquals("@alice@example.org", charts.actor?.handle)
             assertEquals(2, charts.items.size)
             assertEquals(2, charts.items[0].rankDelta)
             assertTrue(charts.items[1].isNew)
@@ -212,6 +215,79 @@ class Wave2ApiTest {
             assertTrue(req1.path!!.contains("include_deltas=1"))
             val req2 = server.takeRequest()
             assertTrue(req2.path!!.contains("tz_offset=-300"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `fetchActorReport and fetchNeighbors deserialize actor header display_name and neighbor entries`() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "actor": { "handle": "@alice@example.org", "username": "alice", "display_name": "Alice Cooper" },
+                  "period": "week",
+                  "ref": "2026-W52",
+                  "from_iso": "2026-12-21T00:00:00Z",
+                  "to_iso": "2026-12-28T00:00:00Z",
+                  "tz_offset_minutes": -300,
+                  "total_scrobbles": 34,
+                  "prev_total_scrobbles": 20,
+                  "peak_hour_local": 21,
+                  "peak_day_of_week_local": 5
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "actor": { "handle": "@alice@example.org", "username": "alice", "display_name": "Alice Cooper" },
+                  "period": "30d",
+                  "neighbors": [
+                    {
+                      "handle": "@bob@example.org",
+                      "username": "bob",
+                      "display_name": "Bob Dylan",
+                      "avatar_url": "https://example.org/bob.png",
+                      "score": 84,
+                      "label": "Super compatible",
+                      "shared_artists": ["Boards of Canada", "Autechre"]
+                    }
+                  ],
+                  "recommendations": [
+                    {
+                      "artist": "Aphex Twin",
+                      "sample_album": "Selected Ambient Works 85-92",
+                      "cover_url": "https://example.org/saw.png",
+                      "neighbor_count": 3,
+                      "neighbor_handles": ["@bob@example.org"]
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        server.start()
+
+        try {
+            val api = FediScrobbleApi(allowCleartextLocalhost = true)
+            val origin = server.url("/").toString().trimEnd('/')
+
+            val report = api.fetchActorReport(origin, "tok_123", "@alice@example.org", tzOffsetMinutes = -300)
+            assertEquals("Alice Cooper", report.actor?.displayName)
+            assertEquals(21, report.peakHourLocal)
+
+            val neighbors = api.fetchNeighbors(origin, "tok_123", "@alice@example.org")
+            assertEquals("Alice Cooper", neighbors.actor?.displayName)
+            assertEquals(1, neighbors.neighbors.size)
+            assertEquals("Bob Dylan", neighbors.neighbors.first().displayName)
+            assertEquals("https://example.org/bob.png", neighbors.neighbors.first().avatarUrl)
+            assertEquals(listOf("Boards of Canada", "Autechre"), neighbors.neighbors.first().sharedArtists)
+            assertEquals("Selected Ambient Works 85-92", neighbors.recommendations.first().sampleAlbum)
         } finally {
             server.shutdown()
         }

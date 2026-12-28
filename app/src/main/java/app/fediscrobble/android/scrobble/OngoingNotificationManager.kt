@@ -128,8 +128,8 @@ class OngoingNotificationManager(private val context: Context) {
             .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .addAction(0, "Edit", editPending)
-            .addAction(0, if (loved) "Unlove" else "Love", lovePending)
+            .addAction(0, formatActionLabel("Edit", active.track), editPending)
+            .addAction(0, formatActionLabel(if (loved) "Unlove" else "Love", active.track), lovePending)
 
         if (!active.scrobbled && !active.skipped && !active.tooShort && active.targetScrobbleMs > 0L) {
             val max = active.targetScrobbleMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -155,7 +155,7 @@ class OngoingNotificationManager(private val context: Context) {
                 blockIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            builder.addAction(0, "Block", blockPending)
+            builder.addAction(0, formatActionLabel("Block", active.track), blockPending)
         } else if (!active.scrobbled && !active.skipped) {
             val cancelIntent = Intent(context, OngoingNotificationActionReceiver::class.java).apply {
                 action = OngoingNotificationActionReceiver.ACTION_CANCEL
@@ -169,7 +169,7 @@ class OngoingNotificationManager(private val context: Context) {
                 cancelIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            builder.addAction(0, "Cancel", cancelPending)
+            builder.addAction(0, formatActionLabel("Cancel", active.track), cancelPending)
         }
 
         return builder.build()
@@ -210,6 +210,11 @@ class OngoingNotificationManager(private val context: Context) {
             val mins = totalSec / 60L
             val secs = totalSec % 60L
             return "%d:%02d".format(mins, secs)
+        }
+
+        internal fun formatActionLabel(verb: String, track: String): String {
+            val clean = track.trim()
+            return if (clean.isNotEmpty()) "$verb $clean" else verb
         }
     }
 }

@@ -271,7 +271,7 @@ object WidgetRenderer {
             views.setOnClickPendingIntent(R.id.widget_root, openPending)
         }
 
-        val refreshIntent = Intent(context, FediScrobbleWidgetProvider::class.java).apply {
+        val refreshIntent = Intent(context, FediScrobbleWidgetActionReceiver::class.java).apply {
             action = ACTION_REFRESH
             putExtra(EXTRA_APP_WIDGET_ID, appWidgetId)
         }
@@ -283,7 +283,7 @@ object WidgetRenderer {
         )
         views.setOnClickPendingIntent(R.id.widget_refresh_button, refreshPending)
 
-        val loveIntent = Intent(context, FediScrobbleWidgetProvider::class.java).apply {
+        val loveIntent = Intent(context, FediScrobbleWidgetActionReceiver::class.java).apply {
             action = ACTION_LOVE
             putExtra(EXTRA_APP_WIDGET_ID, appWidgetId)
         }
