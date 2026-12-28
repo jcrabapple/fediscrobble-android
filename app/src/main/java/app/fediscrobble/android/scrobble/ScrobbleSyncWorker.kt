@@ -37,6 +37,13 @@ class ScrobbleSyncWorker(
             onRefreshHome = {
                 refreshCachedHome(container, settings.serverOrigin, token, settings.username)
             },
+            onCommittedScrobbleId = { item, scrobbleId ->
+                container.tracker.markCommittedScrobbleId(
+                    listenedAtEpochSec = item.listenedAtEpochSec,
+                    sourcePackage = item.sourcePackage,
+                    scrobbleId = scrobbleId,
+                )
+            },
         )
     }
 
@@ -93,6 +100,7 @@ class ScrobbleSyncWorker(
             token: String,
             onAuthExpired: suspend () -> Unit,
             onRefreshHome: suspend () -> Unit,
+            onCommittedScrobbleId: (PendingScrobbleEntity, String) -> Unit = { _, _ -> },
         ): Result {
             var syncedCount = 0
             var cursorListenedAt: Long? = null
@@ -139,7 +147,17 @@ class ScrobbleSyncWorker(
 
                 if (batch.size == 1) {
                     val item = batch.first()
-                    when (val outcome = submitSingleItem(dao, api, origin, token, item, onAuthExpired)) {
+                    when (
+                        val outcome = submitSingleItem(
+                            dao = dao,
+                            api = api,
+                            origin = origin,
+                            token = token,
+                            item = item,
+                            onAuthExpired = onAuthExpired,
+                            onCommittedScrobbleId = onCommittedScrobbleId,
+                        )
+                    ) {
                         is SingleItemOutcome.Synced -> {
                             dao.deleteById(item.id)
                             syncedCount += 1
@@ -169,7 +187,17 @@ class ScrobbleSyncWorker(
                             return Result.failure()
                         }
                         if (err.statusCode == 400) {
-                            when (val isolated = isolateImportBatch(dao, api, origin, token, batch, onAuthExpired)) {
+                            when (
+                                val isolated = isolateImportBatch(
+                                    dao = dao,
+                                    api = api,
+                                    origin = origin,
+                                    token = token,
+                                    batch = batch,
+                                    onAuthExpired = onAuthExpired,
+                                    onCommittedScrobbleId = onCommittedScrobbleId,
+                                )
+                            ) {
                                 is IsolationOutcome.Completed -> {
                                     syncedCount += isolated.syncedCount
                                     if (isolated.hadNonTransientFailure) {
@@ -224,12 +252,23 @@ class ScrobbleSyncWorker(
             token: String,
             batch: List<PendingScrobbleEntity>,
             onAuthExpired: suspend () -> Unit,
+            onCommittedScrobbleId: (PendingScrobbleEntity, String) -> Unit,
         ): IsolationOutcome {
             val succeededIds = mutableListOf<Long>()
             var hadNonTransientFailure = false
 
             for (item in batch) {
-                when (val outcome = submitSingleItem(dao, api, origin, token, item, onAuthExpired)) {
+                when (
+                    val outcome = submitSingleItem(
+                        dao = dao,
+                        api = api,
+                        origin = origin,
+                        token = token,
+                        item = item,
+                        onAuthExpired = onAuthExpired,
+                        onCommittedScrobbleId = onCommittedScrobbleId,
+                    )
+                ) {
                     is SingleItemOutcome.Synced -> {
                         succeededIds.add(item.id)
                     }
@@ -271,9 +310,10 @@ class ScrobbleSyncWorker(
             token: String,
             item: PendingScrobbleEntity,
             onAuthExpired: suspend () -> Unit,
+            onCommittedScrobbleId: (PendingScrobbleEntity, String) -> Unit,
         ): SingleItemOutcome {
             return try {
-                api.submitSingleScrobble(
+                val response = api.submitSingleScrobble(
                     origin = origin,
                     token = token,
                     artist = item.artist,
@@ -283,6 +323,9 @@ class ScrobbleSyncWorker(
                     listenedAtEpochSec = item.listenedAtEpochSec,
                     visibilityOverride = item.visibilityOverride,
                 )
+                response.recordingMsid?.takeIf { it.isNotBlank() }?.let { scrobbleId ->
+                    onCommittedScrobbleId(item, scrobbleId)
+                }
                 SingleItemOutcome.Synced
             } catch (err: ApiException) {
                 if (err.isAuthError) {

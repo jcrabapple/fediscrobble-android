@@ -173,6 +173,28 @@ data class ShareSpinResponse(
 )
 
 @Serializable
+data class UpdateScrobbleRequest(
+    val track: String,
+    val artist: String,
+    val album: String = "",
+)
+
+@Serializable
+data class UpdateScrobbleResponse(
+    val id: String,
+    val track: String,
+    val artist: String,
+    val album: String? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+)
+
+@Serializable
+internal data class ApiErrorEnvelope(
+    val error: String? = null,
+    val message: String? = null,
+)
+
+@Serializable
 internal data class LbListensEnvelope(
     val payload: LbListensPayload = LbListensPayload(),
 )

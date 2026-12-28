@@ -114,6 +114,9 @@ interface CachedSpinDao {
     @Query("UPDATE cached_spins SET loved = :loved WHERE id = :id")
     suspend fun setLoved(id: String, loved: Boolean)
 
+    @Query("UPDATE cached_spins SET track = :track, artist = :artist, album = :album, coverUrl = :coverUrl WHERE id = :id")
+    suspend fun updateMetadata(id: String, track: String, artist: String, album: String?, coverUrl: String?)
+
     @Query("DELETE FROM cached_spins WHERE id = :id")
     suspend fun deleteById(id: String)
 }
@@ -131,4 +134,70 @@ interface PlayerRuleDao {
 
     @Query("UPDATE player_rules SET enabled = :enabled WHERE packageName = :packageName")
     suspend fun setEnabled(packageName: String, enabled: Boolean)
+}
+
+@Dao
+interface SimpleTagRuleDao {
+    @Query("SELECT * FROM simple_tag_rules ORDER BY updatedAtMs DESC, id DESC")
+    fun observeAll(): Flow<List<SimpleTagRuleEntity>>
+
+    @Query("SELECT * FROM simple_tag_rules ORDER BY updatedAtMs DESC, id DESC")
+    suspend fun listAll(): List<SimpleTagRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: SimpleTagRuleEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(rules: List<SimpleTagRuleEntity>)
+
+    @Query("UPDATE simple_tag_rules SET enabled = :enabled, updatedAtMs = :updatedAtMs WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean, updatedAtMs: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM simple_tag_rules WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM simple_tag_rules")
+    suspend fun clearAll()
+}
+
+@Dao
+interface RegexTagRuleDao {
+    @Query("SELECT * FROM regex_tag_rules ORDER BY orderIndex ASC, id ASC")
+    fun observeAll(): Flow<List<RegexTagRuleEntity>>
+
+    @Query("SELECT * FROM regex_tag_rules ORDER BY orderIndex ASC, id ASC")
+    suspend fun listAll(): List<RegexTagRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: RegexTagRuleEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(rules: List<RegexTagRuleEntity>)
+
+    @Query("UPDATE regex_tag_rules SET enabled = :enabled, updatedAtMs = :updatedAtMs WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean, updatedAtMs: Long = System.currentTimeMillis())
+
+    @Query("UPDATE regex_tag_rules SET orderIndex = :orderIndex WHERE id = :id")
+    suspend fun setOrderIndex(id: Long, orderIndex: Int)
+
+    @Transaction
+    suspend fun reorder(orderedIds: List<Long>) {
+        orderedIds.forEachIndexed { idx, id ->
+            setOrderIndex(id, idx)
+        }
+    }
+
+    @Query("DELETE FROM regex_tag_rules WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM regex_tag_rules")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(rules: List<RegexTagRuleEntity>) {
+        clearAll()
+        if (rules.isNotEmpty()) {
+            upsertAll(rules)
+        }
+    }
 }

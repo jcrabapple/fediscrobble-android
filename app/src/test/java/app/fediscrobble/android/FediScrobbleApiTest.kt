@@ -372,4 +372,61 @@ class FediScrobbleApiTest {
             assertTrue(err.isAuthError)
         }
     }
+
+    @Test
+    fun `updateScrobble sends PATCH request and surfaces 400 and 404 errors cleanly`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "id": "spin-42",
+                  "track": "Karma Police",
+                  "artist": "Radiohead",
+                  "album": "OK Computer",
+                  "cover_url": "https://coverartarchive.org/release/1/front.jpg"
+                }
+                """.trimIndent()
+            )
+        )
+        val origin = server.url("/").toString().trimEnd('/')
+        val updated = api.updateScrobble(
+            origin = origin,
+            token = "tok-edit",
+            scrobbleId = "spin-42",
+            artist = "Radiohead",
+            track = "Karma Police",
+            album = "OK Computer",
+        )
+        assertEquals("spin-42", updated.id)
+        assertEquals("Karma Police", updated.track)
+        assertEquals("OK Computer", updated.album)
+        assertEquals("https://coverartarchive.org/release/1/front.jpg", updated.coverUrl)
+
+        val req = server.takeRequest()
+        assertEquals("PATCH", req.method)
+        assertEquals("/api/v1/mobile/scrobbles/spin-42", req.path)
+        assertEquals("Token tok-edit", req.getHeader("Authorization"))
+        val reqBody = req.body.readUtf8()
+        assertTrue(reqBody.contains("\"track\":\"Karma Police\""))
+        assertTrue(reqBody.contains("\"artist\":\"Radiohead\""))
+
+        // 400 validation error parses JSON error field
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"Track name is required."}"""))
+        try {
+            api.updateScrobble(origin, "tok-edit", "spin-42", "Radiohead", "", "")
+            fail("Expected ApiException for 400")
+        } catch (err: ApiException) {
+            assertEquals(400, err.statusCode)
+            assertEquals("Track name is required.", err.message)
+        }
+
+        // 404 from older server
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"message":"Not found"}"""))
+        try {
+            api.updateScrobble(origin, "tok-edit", "spin-42", "Radiohead", "Karma Police", "")
+            fail("Expected ApiException for 404")
+        } catch (err: ApiException) {
+            assertEquals(404, err.statusCode)
+        }
+    }
 }

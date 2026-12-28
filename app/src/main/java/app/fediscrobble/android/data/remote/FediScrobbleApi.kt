@@ -339,6 +339,33 @@ class FediScrobbleApi(
         return json.decodeFromString(ShareSpinResponse.serializer(), respText)
     }
 
+    suspend fun updateScrobble(
+        origin: String,
+        token: String,
+        scrobbleId: String,
+        artist: String,
+        track: String,
+        album: String,
+    ): UpdateScrobbleResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val encodedId = URLEncoder.encode(scrobbleId, StandardCharsets.UTF_8.name())
+        val body = json.encodeToString(
+            UpdateScrobbleRequest.serializer(),
+            UpdateScrobbleRequest(
+                track = track,
+                artist = artist,
+                album = album,
+            )
+        )
+        val respText = executeJsonMutation(
+            method = "PATCH",
+            url = "$cleanOrigin/api/v1/mobile/scrobbles/$encodedId",
+            token = token,
+            jsonBody = body,
+        )
+        return json.decodeFromString(UpdateScrobbleResponse.serializer(), respText)
+    }
+
     private suspend fun executeGet(url: String, token: String?): String =
         withContext(Dispatchers.IO) {
             val builder = Request.Builder()
@@ -372,7 +399,12 @@ class FediScrobbleApi(
             client.newCall(request).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val snippet = text.take(200).ifBlank { "HTTP ${response.code}" }
+                    val parsedError = runCatching {
+                        json.decodeFromString(ApiErrorEnvelope.serializer(), text)
+                    }.getOrNull()
+                    val snippet = parsedError?.error?.takeIf { it.isNotBlank() }
+                        ?: parsedError?.message?.takeIf { it.isNotBlank() }
+                        ?: text.take(200).ifBlank { "HTTP ${response.code}" }
                     throw ApiException(response.code, snippet)
                 }
                 return text

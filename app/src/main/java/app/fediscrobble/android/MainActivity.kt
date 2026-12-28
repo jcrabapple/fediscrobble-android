@@ -5,8 +5,10 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
@@ -38,12 +40,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -57,10 +61,14 @@ import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.screens.OnboardingScreen
 import app.fediscrobble.android.ui.screens.PlayersScreen
 import app.fediscrobble.android.ui.screens.SettingsScreen
+import app.fediscrobble.android.ui.screens.TagRulesScreen
 import app.fediscrobble.android.ui.screens.TurntableScreen
 import app.fediscrobble.android.ui.theme.AmbientVinylBackdrop
 import app.fediscrobble.android.ui.theme.FediColors
 import app.fediscrobble.android.ui.theme.FediScrobbleTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class MainTab {
     TURNTABLE,
@@ -157,13 +165,53 @@ private fun FediScrobbleRoot(
     val pendingCount by viewModel.pendingCount.collectAsState()
     val failedCount by viewModel.failedCount.collectAsState()
     val pendingScrobbles by viewModel.pendingScrobbles.collectAsState()
+    val simpleTagRules by viewModel.simpleTagRules.collectAsState()
+    val regexTagRules by viewModel.regexTagRules.collectAsState()
     val players by viewModel.players.collectAsState()
     val diagnostics by viewModel.diagnostics.collectAsState()
     val listenerGranted by viewModel.listenerGranted.collectAsState()
 
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
     var currentTab by rememberSaveable { mutableStateOf(MainTab.TURNTABLE) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showPendingQueueSheet by rememberSaveable { mutableStateOf(false) }
+    var showTagRules by rememberSaveable { mutableStateOf(false) }
+
+    val exportRulesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                runCatching {
+                    val jsonText = viewModel.exportTagRulesJson()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(jsonText.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val importRulesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val raw = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
+                }
+                if (raw != null) {
+                    viewModel.importTagRulesJson(raw)
+                }
+            }
+        }
+    }
 
     if (!settings.isConnected || !settings.onboardingCompleted) {
         OnboardingScreen(
@@ -179,14 +227,38 @@ private fun FediScrobbleRoot(
         return
     }
 
+    if (showTagRules) {
+        TagRulesScreen(
+            simpleRules = simpleTagRules,
+            regexRules = regexTagRules,
+            players = players,
+            uiState = uiState,
+            onBack = { showTagRules = false },
+            onDismissBanner = viewModel::clearBanner,
+            onSaveSimpleRule = viewModel::saveSimpleTagRule,
+            onToggleSimpleRule = viewModel::toggleSimpleTagRule,
+            onDeleteSimpleRule = viewModel::deleteSimpleTagRule,
+            onSaveRegexRule = viewModel::saveRegexTagRule,
+            onToggleRegexRule = viewModel::toggleRegexTagRule,
+            onDeleteRegexRule = viewModel::deleteRegexTagRule,
+            onMoveRegexRule = viewModel::moveRegexTagRule,
+            onExportJson = { exportRulesLauncher.launch("fediscrobble-tag-rules.json") },
+            onImportJson = { importRulesLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+        )
+        return
+    }
+
     if (showSettings) {
         SettingsScreen(
             settings = settings,
             pendingCount = pendingCount,
             failedCount = failedCount,
+            simpleRuleCount = simpleTagRules.size,
+            regexRuleCount = regexTagRules.size,
             listenerGranted = listenerGranted,
             onBack = { showSettings = false },
             onOpenUrl = onOpenUrl,
+            onOpenTagRules = { showTagRules = true },
             onUpdateVisibility = viewModel::updateDefaultVisibility,
             onTogglePaused = viewModel::togglePaused,
             onThresholdChanged = viewModel::setThresholdPercent,
@@ -198,6 +270,7 @@ private fun FediScrobbleRoot(
             onSignOut = {
                 showSettings = false
                 showPendingQueueSheet = false
+                showTagRules = false
                 viewModel.signOut()
             },
         )
@@ -282,6 +355,7 @@ private fun FediScrobbleRoot(
                     onToggleNowPlayingLove = viewModel::toggleNowPlayingLove,
                     onSkipActive = viewModel::skipActiveTrack,
                     onEditActive = viewModel::editActiveTrack,
+                    onEditRecentSpin = viewModel::editRecentSpin,
                     onShareActive = viewModel::shareActiveSpin,
                     onShareRecent = viewModel::shareRecentSpin,
                     onToggleSpinLove = viewModel::toggleSpinLove,
