@@ -1,5 +1,6 @@
 package app.fediscrobble.android.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -86,6 +87,7 @@ fun FriendsScreen(
 
     val selectedFriend = state.selectedFriend
     if (selectedFriend != null) {
+        BackHandler(onBack = onCloseFriend)
         FriendDetailView(
             friend = selectedFriend,
             state = state,

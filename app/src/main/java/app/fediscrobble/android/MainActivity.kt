@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -111,7 +112,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class MainTab {
+internal enum class MainTab {
     TURNTABLE,
     CHARTS,
     FRIENDS,
@@ -257,7 +258,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FediScrobbleRoot(
+internal fun FediScrobbleRoot(
     viewModel: MainViewModel,
     requestedTabFromIntent: MainTab?,
     onConsumeRequestedTab: () -> Unit,
@@ -513,6 +514,7 @@ private fun FediScrobbleRoot(
 
     when {
         showTagRules -> {
+            BackHandler { showTagRules = false }
             TagRulesScreen(
                 simpleRules = simpleTagRules,
                 regexRules = regexTagRules,
@@ -564,6 +566,7 @@ private fun FediScrobbleRoot(
         }
 
         showBlocklist -> {
+            BackHandler { showBlocklist = false }
             BlocklistScreen(
                 entries = blocklistEntries,
                 players = players,
@@ -578,6 +581,7 @@ private fun FediScrobbleRoot(
         }
 
         showLocalLogBackup -> {
+            BackHandler { showLocalLogBackup = false }
             LocalLogBackupScreen(
                 localLogEnabled = settings.localLogEnabled,
                 localLogCount = localLogCount,
@@ -595,6 +599,7 @@ private fun FediScrobbleRoot(
         }
 
         showMusicRecognition -> {
+            BackHandler { showMusicRecognition = false }
             MusicRecognitionSettingsScreen(
                 settings = settings,
                 onBack = { showMusicRecognition = false },
@@ -605,6 +610,7 @@ private fun FediScrobbleRoot(
         }
 
         showOfflineQueueSystem -> {
+            BackHandler { showOfflineQueueSystem = false }
             OfflineQueueSystemScreen(
                 pendingCount = pendingCount,
                 failedCount = failedCount,
@@ -621,6 +627,7 @@ private fun FediScrobbleRoot(
         }
 
         showAutomation -> {
+            BackHandler { showAutomation = false }
             AutomationSettingsScreen(
                 settings = settings,
                 automationSecretPreview = automationSecretPreview,
@@ -633,6 +640,7 @@ private fun FediScrobbleRoot(
         }
 
         showNetworkProxy -> {
+            BackHandler { showNetworkProxy = false }
             NetworkProxySettingsScreen(
                 settings = settings,
                 proxyUsernamePreview = proxyUsernamePreview,
@@ -646,6 +654,7 @@ private fun FediScrobbleRoot(
         }
 
         showCollage -> {
+            BackHandler { showCollage = false }
             CollageScreen(
                 state = collageState,
                 onBack = { showCollage = false },
@@ -656,6 +665,7 @@ private fun FediScrobbleRoot(
         }
 
         showHistory -> {
+            BackHandler { showHistory = false }
             HistoryScreen(
                 state = historyState,
                 onBack = { showHistory = false },
@@ -686,6 +696,7 @@ private fun FediScrobbleRoot(
         }
 
         showSearch -> {
+            BackHandler { showSearch = false }
             SearchScreen(
                 state = searchState,
                 recentSearches = settings.recentSearches,
@@ -707,6 +718,7 @@ private fun FediScrobbleRoot(
         }
 
         showSettings -> {
+            BackHandler { showSettings = false }
             SettingsScreen(
                 settings = settings,
                 pendingCount = pendingCount,
