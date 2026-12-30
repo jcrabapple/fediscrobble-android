@@ -60,7 +60,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.ui.TurntableUiState
-import app.fediscrobble.android.ui.components.FeedbackBanner
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.theme.FediColors
 
@@ -73,7 +72,6 @@ fun OnboardingScreen(
     onConnectToken: (serverOrigin: String, token: String) -> Unit,
     onRecheckPermission: () -> Unit,
     onFinish: () -> Unit,
-    onDismissBanner: () -> Unit,
     batteryUnrestricted: Boolean = false,
     isAndroid13Plus: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
     modifier: Modifier = Modifier,
@@ -118,18 +116,6 @@ fun OnboardingScreen(
                         withStyle(SpanStyle(color = FediColors.Accent)) { append("Scrobble") }
                     },
                     style = MaterialTheme.typography.titleLarge,
-                )
-            }
-
-            if (!uiState.bannerMessage.isNullOrBlank()) {
-                FeedbackBanner(
-                    message = uiState.bannerMessage,
-                    isError = uiState.bannerIsError,
-                    onDismiss = onDismissBanner,
-                    dismissLabel = "Dismiss",
-                    verticalPadding = 10.dp,
-                    infoBackgroundAlpha = 0.14f,
-                    infoBorderAlpha = 0.45f,
                 )
             }
 

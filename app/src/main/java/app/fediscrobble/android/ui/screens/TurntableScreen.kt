@@ -88,7 +88,6 @@ import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
 import app.fediscrobble.android.ui.TurntableUiState
 import app.fediscrobble.android.ui.components.EqualizerBars
-import app.fediscrobble.android.ui.components.FeedbackBanner
 import app.fediscrobble.android.ui.components.FixTagDialog
 import app.fediscrobble.android.ui.components.ListenerFixItSheet
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
@@ -121,7 +120,6 @@ fun TurntableScreen(
     onToggleSpinLove: (CachedSpinEntity) -> Unit,
     onDeleteSpin: (CachedSpinEntity) -> Unit,
     onOpenSettingsForReauth: () -> Unit,
-    onDismissBanner: () -> Unit,
     onBlockTarget: (kind: String, artist: String, track: String, album: String, packageName: String, action: String) -> Unit = { _, _, _, _, _, _ -> },
     pendingNotificationEdit: NotificationEditRequest? = null,
     onConsumeNotificationEdit: () -> Unit = {},
@@ -234,16 +232,6 @@ fun TurntableScreen(
                             pendingCount = pendingCount,
                             failedCount = failedCount,
                             onClick = onOpenPendingQueue,
-                        )
-                    }
-                }
-
-                if (!uiState.bannerMessage.isNullOrBlank()) {
-                    item("feedback_banner") {
-                        FeedbackBanner(
-                            message = uiState.bannerMessage,
-                            isError = uiState.bannerIsError,
-                            onDismiss = onDismissBanner,
                         )
                     }
                 }

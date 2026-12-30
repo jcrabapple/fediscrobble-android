@@ -139,7 +139,6 @@ class PendingQueueUiTest {
                     onToggleSpinLove = {},
                     onDeleteSpin = {},
                     onOpenSettingsForReauth = {},
-                    onDismissBanner = {},
                 )
             }
         }

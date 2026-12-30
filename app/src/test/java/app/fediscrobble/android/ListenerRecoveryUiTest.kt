@@ -54,7 +54,6 @@ class ListenerRecoveryUiTest {
                     onConnectToken = { _, _ -> },
                     onRecheckPermission = {},
                     onFinish = {},
-                    onDismissBanner = {},
                 )
             }
         }
@@ -110,7 +109,6 @@ class ListenerRecoveryUiTest {
                     onToggleSpinLove = {},
                     onDeleteSpin = {},
                     onOpenSettingsForReauth = {},
-                    onDismissBanner = {},
                     onRequestRebind = { rebindClicks += 1 },
                     onOpenUrl = { openedUrl = it },
                 )

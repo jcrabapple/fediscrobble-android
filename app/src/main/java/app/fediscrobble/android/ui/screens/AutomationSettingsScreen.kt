@@ -60,6 +60,7 @@ fun AutomationSettingsScreen(
     onToggleAutomationRequireSecret: (Boolean) -> Unit,
     onRotateAutomationSecret: () -> Unit,
     onClearAutomationSecret: () -> Unit,
+    onAutomationSecretCopied: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -157,6 +158,7 @@ fun AutomationSettingsScreen(
                                                 }
                                                 context.getSystemService(ClipboardManager::class.java)
                                                     ?.setPrimaryClip(clip)
+                                                onAutomationSecretCopied()
                                             }
                                         },
                                         enabled = !automationSecretPreview.isNullOrBlank(),
