@@ -599,6 +599,7 @@ internal fun FediScrobbleRoot(
         }
 
         showMusicRecognition -> {
+            BackHandler { showMusicRecognition = false }
             MusicRecognitionSettingsScreen(
                 settings = settings,
                 onBack = { showMusicRecognition = false },
@@ -609,6 +610,7 @@ internal fun FediScrobbleRoot(
         }
 
         showOfflineQueueSystem -> {
+            BackHandler { showOfflineQueueSystem = false }
             OfflineQueueSystemScreen(
                 pendingCount = pendingCount,
                 failedCount = failedCount,
@@ -625,6 +627,7 @@ internal fun FediScrobbleRoot(
         }
 
         showAutomation -> {
+            BackHandler { showAutomation = false }
             AutomationSettingsScreen(
                 settings = settings,
                 automationSecretPreview = automationSecretPreview,
@@ -637,6 +640,7 @@ internal fun FediScrobbleRoot(
         }
 
         showNetworkProxy -> {
+            BackHandler { showNetworkProxy = false }
             NetworkProxySettingsScreen(
                 settings = settings,
                 proxyUsernamePreview = proxyUsernamePreview,

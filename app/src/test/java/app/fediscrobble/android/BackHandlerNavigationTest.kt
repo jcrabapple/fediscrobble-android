@@ -326,14 +326,16 @@ class BackHandlerNavigationTest {
         }
         composeRule.waitForIdle()
 
-        // Open Settings -> PendingQueueSheet (ModalBottomSheet)
+        // Open Settings -> Offline queue & system -> PendingQueueSheet (ModalBottomSheet)
         composeRule.onNodeWithContentDescription("Settings").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Offline queue & system").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("View queue").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Pending queue").assertIsDisplayed()
 
-        // Back on the modal sheet window dismisses only PendingQueueSheet, keeping SettingsScreen open
+        // Back on the modal sheet window dismisses only PendingQueueSheet, keeping Offline queue & system open
         composeRule.runOnIdle {
             val modalDialog = ShadowDialog.getLatestDialog() as? ComponentDialog
             assertNotNull("Expected active ModalBottomSheet dialog", modalDialog)
@@ -341,9 +343,54 @@ class BackHandlerNavigationTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Pending queue").assertDoesNotExist()
+        composeRule.onNodeWithText("Offline queue & system").assertIsDisplayed()
+
+        // Subsequent Back returns to SettingsScreen
+        dispatchSystemBack()
         composeRule.onNodeWithText("Settings").assertIsDisplayed()
+        assertTrue(hasEnabledBackCallback())
 
         // Subsequent Back closes SettingsScreen -> main tab
+        dispatchSystemBack()
+        composeRule.onNodeWithText("FediScrobble").assertIsDisplayed()
+        assertFalse(hasEnabledBackCallback())
+    }
+
+    @Test
+    fun `Back returns to SettingsScreen from split advanced Settings sub-screens`() {
+        val viewModel = createViewModel(onboarded = true)
+
+        composeRule.setContent {
+            FediScrobbleTheme {
+                FediScrobbleRoot(
+                    viewModel = viewModel,
+                    requestedTabFromIntent = null,
+                    onConsumeRequestedTab = {},
+                    onOpenUrl = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("Settings").performClick()
+        composeRule.waitForIdle()
+
+        listOf(
+            "Music recognition" to "Scrobble recognized songs",
+            "Offline queue & system" to "View queue",
+            "Automation (Tasker / MacroDroid)" to "Allow broadcast intents",
+            "Network proxy" to "Direct (None)",
+        ).forEach { (rowLabel, innerMarker) ->
+            composeRule.onNodeWithText(rowLabel).performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText(innerMarker).performScrollTo().assertIsDisplayed()
+            assertTrue("Expected BackHandler on $rowLabel", hasEnabledBackCallback())
+
+            dispatchSystemBack()
+            composeRule.onNodeWithText("Settings").assertIsDisplayed()
+            assertTrue(hasEnabledBackCallback())
+        }
+
         dispatchSystemBack()
         composeRule.onNodeWithText("FediScrobble").assertIsDisplayed()
         assertFalse(hasEnabledBackCallback())
