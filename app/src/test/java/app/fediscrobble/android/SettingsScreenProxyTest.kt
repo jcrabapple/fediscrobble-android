@@ -6,7 +6,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import app.fediscrobble.android.data.AppSettings
-import app.fediscrobble.android.ui.screens.SettingsScreen
+import app.fediscrobble.android.ui.screens.NetworkProxySettingsScreen
 import app.fediscrobble.android.ui.theme.FediScrobbleTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -28,31 +28,15 @@ class SettingsScreenProxyTest {
 
         composeRule.setContent {
             FediScrobbleTheme {
-                SettingsScreen(
+                NetworkProxySettingsScreen(
                     settings = AppSettings(
                         proxyType = AppSettings.PROXY_HTTP,
                         proxyHost = "127.0.0.1",
                         proxyPort = 8118,
                     ),
-                    pendingCount = 0,
-                    failedCount = 0,
-                    simpleRuleCount = 0,
-                    regexRuleCount = 0,
-                    listenerGranted = true,
-                    onBack = {},
-                    onOpenUrl = {},
-                    onOpenTagRules = {},
-                    onUpdateVisibility = {},
-                    onTogglePaused = {},
-                    onThresholdChanged = {},
-                    onCleanYouTubeChanged = {},
-                    onOpenPendingQueue = {},
-                    onSyncNow = {},
-                    onRetryFailed = {},
-                    onClearFailed = {},
-                    onSignOut = {},
                     proxyUsernamePreview = "alice",
                     proxyHasPassword = true,
+                    onBack = {},
                     onSaveProxySettings = { type, host, port, user, pass ->
                         savedTuple = listOf(type, host, port, user, pass)
                     },

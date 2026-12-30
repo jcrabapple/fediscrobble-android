@@ -2,6 +2,10 @@ package app.fediscrobble.android
 
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.fediscrobble.android.data.AppSettings
@@ -13,6 +17,7 @@ import app.fediscrobble.android.ui.MainViewModel
 import app.fediscrobble.android.ui.collage.CollageSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -55,6 +60,8 @@ class MainViewModelCollageTest {
     private lateinit var api: FediScrobbleApi
     private val mainExecutor = Executors.newSingleThreadExecutor()
     private val mainDispatcher = mainExecutor.asCoroutineDispatcher()
+    private val viewModelStores = mutableListOf<ViewModelStore>()
+    private val createdViewModels = mutableListOf<MainViewModel>()
 
     @Before
     fun setUp() = runBlocking {
@@ -90,6 +97,15 @@ class MainViewModelCollageTest {
 
     @After
     fun tearDown() {
+        val jobs = createdViewModels.mapNotNull { it.viewModelScope.coroutineContext[Job] }
+        viewModelStores.forEach { it.clear() }
+        viewModelStores.clear()
+        createdViewModels.clear()
+        runBlocking {
+            withTimeout(5_000) {
+                jobs.forEach { it.join() }
+            }
+        }
         server.shutdown()
         database.close()
         Dispatchers.resetMain()
@@ -129,6 +145,20 @@ class MainViewModelCollageTest {
         enqueueSyncOverride = {},
     )
 
+    private fun createViewModel(): MainViewModel {
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return MainViewModel(buildContainer()) as T
+            }
+        }
+        val vm = ViewModelProvider(store, factory)[MainViewModel::class.java]
+        viewModelStores.add(store)
+        createdViewModels.add(vm)
+        return vm
+    }
+
     @Test
     fun `toggling showLabels and showCounts re-renders with zero HTTP requests while forceRefresh fetches again`() = runBlocking {
         val pngBytes = samplePngBytes()
@@ -159,7 +189,7 @@ class MainViewModelCollageTest {
             }
         }
 
-        val viewModel = MainViewModel(buildContainer())
+        val viewModel = createViewModel()
         val initialSpec = CollageSpec(gridSize = 3, category = "albums", period = "7d", showLabels = true, showCounts = true, tileSizePx = 120)
 
         viewModel.generateCollage(initialSpec)
@@ -233,7 +263,7 @@ class MainViewModelCollageTest {
             }
         }
 
-        val viewModel = MainViewModel(buildContainer())
+        val viewModel = createViewModel()
         val staleSpec = CollageSpec(gridSize = 3, category = "albums", period = "7d", tileSizePx = 120)
         val freshSpec = CollageSpec(gridSize = 3, category = "albums", period = "30d", tileSizePx = 120)
 

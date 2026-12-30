@@ -7,6 +7,7 @@ import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,22 +65,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.OutlinedTextField
 import app.fediscrobble.android.BuildConfig
 import app.fediscrobble.android.data.AppSettings
-import app.fediscrobble.android.scrobble.AutomationCommandProcessor
 import app.fediscrobble.android.scrobble.RecognitionCatalog
 import app.fediscrobble.android.ui.theme.FediColors
 import coil.compose.AsyncImage
@@ -100,10 +93,6 @@ fun SettingsScreen(
     onTogglePaused: () -> Unit,
     onThresholdChanged: (Int) -> Unit,
     onCleanYouTubeChanged: (Boolean) -> Unit,
-    onOpenPendingQueue: () -> Unit,
-    onSyncNow: () -> Unit,
-    onRetryFailed: () -> Unit,
-    onClearFailed: () -> Unit,
     onSignOut: () -> Unit,
     onMinDurationChanged: (Int) -> Unit = {},
     onMaxDelayChanged: (Int) -> Unit = {},
@@ -115,43 +104,27 @@ fun SettingsScreen(
     postNotificationsGranted: Boolean = true,
     onOpenBlocklist: () -> Unit = {},
     onOpenLocalLogBackup: () -> Unit = {},
+    onOpenMusicRecognition: () -> Unit = {},
+    onOpenOfflineQueueSystem: () -> Unit = {},
+    onOpenAutomation: () -> Unit = {},
+    onOpenNetworkProxy: () -> Unit = {},
     onToggleOngoingNotification: (Boolean) -> Unit = {},
     onToggleNotificationShowBlock: (Boolean) -> Unit = {},
-    onToggleRecognitionScrobbling: (Boolean) -> Unit = {},
-    onToggleRecognitionPackage: (String, Boolean) -> Unit = { _, _ -> },
-    onRecognitionCooldownChanged: (Int) -> Unit = {},
     onToggleSyncPlayerRating: (Boolean) -> Unit = {},
     onToggleSyncPlayerUnlove: (Boolean) -> Unit = {},
     onToggleSyncEditRulesToServer: (Boolean) -> Unit = {},
-    // Wave 2 callbacks
     onSelectThemeMode: (String) -> Unit = {},
     onToggleDynamicColor: (Boolean) -> Unit = {},
     onToggleSurfaceBlur: (Boolean) -> Unit = {},
     onToggleDigestWeekly: (Boolean) -> Unit = {},
     onToggleDigestMonthly: (Boolean) -> Unit = {},
     onToggleDigestYearly: (Boolean) -> Unit = {},
-    onToggleAutomationEnabled: (Boolean) -> Unit = {},
-    onToggleAutomationRequireSecret: (Boolean) -> Unit = {},
     automationSecretPreview: String? = null,
-    onRotateAutomationSecret: () -> Unit = {},
-    onClearAutomationSecret: () -> Unit = {},
-    proxyUsernamePreview: String = "",
-    proxyHasPassword: Boolean = false,
-    proxyTestStatus: String? = null,
-    onSaveProxySettings: (type: String, host: String, port: Int, username: String, password: String) -> Unit = { _, _, _, _, _ -> },
-    onClearProxyCredentials: () -> Unit = {},
-    onTestProxyConnection: () -> Unit = {},
     listenerBound: Boolean = false,
-    batteryUnrestricted: Boolean = false,
-    onRequestRebind: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
     var showSignOutDialog by remember { mutableStateOf(false) }
-    var showClearFailedDialog by remember { mutableStateOf(false) }
-    var showAutomationHelpDialog by remember { mutableStateOf(false) }
     var sliderVal by remember(settings.thresholdPercent) {
         mutableFloatStateOf(settings.thresholdPercent.toFloat())
     }
@@ -161,16 +134,6 @@ fun SettingsScreen(
     var maxDelayVal by remember(settings.maxDelaySeconds) {
         mutableFloatStateOf(settings.maxDelaySeconds.toFloat())
     }
-    var recognitionCooldownVal by remember(settings.recognitionCooldownMinutes) {
-        mutableFloatStateOf(settings.recognitionCooldownMinutes.toFloat())
-    }
-    var proxyTypeInput by remember(settings.proxyType) { mutableStateOf(settings.proxyType) }
-    var proxyHostInput by remember(settings.proxyHost) { mutableStateOf(settings.proxyHost) }
-    var proxyPortInput by remember(settings.proxyPort) {
-        mutableStateOf(if (settings.proxyPort > 0) settings.proxyPort.toString() else "")
-    }
-    var proxyUserInput by remember(proxyUsernamePreview) { mutableStateOf(proxyUsernamePreview) }
-    var proxyPassInput by remember { mutableStateOf("") }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -209,7 +172,7 @@ fun SettingsScreen(
                     .widthIn(max = 720.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // Group 1: Account & privacy
+                // Section 1: Account & privacy
                 SectionLabel("Account & privacy")
                 Surface(
                     shape = FediColors.PanelShape,
@@ -353,7 +316,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // Group 2: Scrobbling
+                // Section 2: Scrobbling
                 SectionLabel("Scrobbling")
                 Surface(
                     shape = FediColors.PanelShape,
@@ -543,236 +506,18 @@ fun SettingsScreen(
                                 onCheckedChange = { onToggleSyncPlayerUnlove(!settings.syncPlayerUnlove) },
                             )
                         }
-                    }
-                }
 
-                // Music recognition scrobbling
-                Surface(
-                    shape = FediColors.PanelShape,
-                    color = FediColors.Surface,
-                    border = FediColors.PanelBorder,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = "Music recognition",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        SettingsSwitchRow(
-                            title = "Scrobble recognized songs",
-                            subtitle = "Log songs identified by Shazam, Audile, Ambient Music Mod, or Now Playing notifications",
-                            checked = settings.recognitionScrobblingEnabled,
-                            onCheckedChange = { onToggleRecognitionScrobbling(!settings.recognitionScrobblingEnabled) },
-                        )
-                        if (settings.recognitionScrobblingEnabled) {
-                            HorizontalDivider(color = FediColors.Line)
-                            for (spec in RecognitionCatalog.SUPPORTED_APPS) {
-                                SettingsSwitchRow(
-                                    title = spec.displayName,
-                                    subtitle = spec.note ?: spec.packageName,
-                                    checked = spec.packageName in settings.recognitionEnabledPackages,
-                                    onCheckedChange = {
-                                        onToggleRecognitionPackage(
-                                            spec.packageName,
-                                            spec.packageName !in settings.recognitionEnabledPackages,
-                                        )
-                                    },
-                                )
-                            }
-                            HorizontalDivider(color = FediColors.Line)
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = "Duplicate cooldown",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(
-                                        text = "${recognitionCooldownVal.roundToInt()} min",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = FediColors.Accent,
-                                    )
-                                }
-                                Slider(
-                                    value = recognitionCooldownVal,
-                                    onValueChange = { recognitionCooldownVal = it },
-                                    onValueChangeFinished = {
-                                        onRecognitionCooldownChanged(recognitionCooldownVal.roundToInt())
-                                    },
-                                    valueRange = 5f..120f,
-                                    steps = 22,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = FediColors.Accent,
-                                        activeTrackColor = FediColors.Accent,
-                                        inactiveTrackColor = Color(0xFF1A2231),
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Offline queue & Android permissions
-                Surface(
-                    shape = FediColors.PanelShape,
-                    color = FediColors.Surface,
-                    border = FediColors.PanelBorder,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = "Offline queue & system",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        val listenerStatusLabel = when {
-                            !listenerGranted -> "not enabled"
-                            listenerBound -> "active"
-                            else -> "disconnected"
-                        }
-                        Text(
-                            text = "$pendingCount queued · $failedCount needing attention · Listener $listenerStatusLabel",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (listenerGranted && !listenerBound) FediColors.Warm else FediColors.Muted,
-                        )
-                        Text(
-                            text = "Battery optimization: ${if (batteryUnrestricted) "Unrestricted" else "Restricted"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (batteryUnrestricted) FediColors.Accent else FediColors.Warm,
-                        )
-                        if (listenerGranted && !listenerBound) {
-                            Button(
-                                onClick = onRequestRebind,
-                                shape = FediColors.ControlShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = FediColors.Accent,
-                                    contentColor = FediColors.AccentInk,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp),
-                            ) {
-                                Text("Reconnect listener")
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = onOpenPendingQueue,
-                                shape = FediColors.ControlShape,
-                                border = BorderStroke(1.dp, FediColors.ControlBorder),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp),
-                            ) {
-                                Text("View queue")
-                            }
-                            OutlinedButton(
-                                onClick = onSyncNow,
-                                enabled = pendingCount > 0,
-                                shape = FediColors.ControlShape,
-                                border = BorderStroke(1.dp, FediColors.ControlBorder),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp),
-                            ) {
-                                Text("Sync now")
-                            }
-                        }
-                        if (failedCount > 0) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Button(
-                                    onClick = onRetryFailed,
-                                    shape = FediColors.ControlShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = FediColors.Accent,
-                                        contentColor = FediColors.AccentInk,
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp),
-                                ) {
-                                    Text("Retry failed")
-                                }
-                                OutlinedButton(
-                                    onClick = { showClearFailedDialog = true },
-                                    shape = FediColors.ControlShape,
-                                    border = BorderStroke(1.dp, FediColors.Danger.copy(alpha = 0.6f)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp),
-                                ) {
-                                    Text("Clear failed", color = FediColors.Danger)
-                                }
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { openNotificationListenerSettings(context) },
-                            shape = FediColors.ControlShape,
-                            border = BorderStroke(1.dp, FediColors.ControlBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Text("Notification Access settings")
-                        }
-                        OutlinedButton(
-                            onClick = { openBatteryOptimizationSettings(context) },
-                            shape = FediColors.ControlShape,
-                            border = BorderStroke(1.dp, FediColors.ControlBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Text("Battery optimization settings")
-                        }
-                    }
-                }
-
-                // Group 3: Rules & blocklist
-                SectionLabel("Rules & blocklist")
-                Surface(
-                    shape = FediColors.PanelShape,
-                    color = FediColors.Surface,
-                    border = FediColors.PanelBorder,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        SettingsLinkRow(
-                            title = "Tag rules",
-                            subtitle = "$simpleRuleCount simple · $regexRuleCount regex & extraction",
-                            onClick = onOpenTagRules,
-                        )
                         HorizontalDivider(color = FediColors.Line)
+
                         SettingsLinkRow(
-                            title = "Blocklist",
-                            subtitle = "$blocklistCount blocked · auto-skip & mute rules",
-                            onClick = onOpenBlocklist,
-                        )
-                        HorizontalDivider(color = FediColors.Line)
-                        SettingsSwitchRow(
-                            title = "Sync regex rules with server",
-                            subtitle = "Save rules to your FediScrobble account when supported",
-                            checked = settings.syncEditRulesToServer,
-                            onCheckedChange = { onToggleSyncEditRulesToServer(!settings.syncEditRulesToServer) },
+                            title = "Music recognition",
+                            subtitle = musicRecognitionSummary(settings),
+                            onClick = onOpenMusicRecognition,
                         )
                     }
                 }
 
-                // Group 4: Notifications
+                // Section 3: Notifications
                 SectionLabel("Notifications")
                 Surface(
                     shape = FediColors.PanelShape,
@@ -833,30 +578,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // Group 5: Data & backup
-                SectionLabel("Data & backup")
-                Surface(
-                    shape = FediColors.PanelShape,
-                    color = FediColors.Surface,
-                    border = FediColors.PanelBorder,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        SettingsLinkRow(
-                            title = "Local log & JSON backup",
-                            subtitle = if (settings.localLogEnabled) {
-                                "$localLogCount local entries · CSV/JSONL export & settings restore"
-                            } else {
-                                "Local log off · JSON backup & restore available"
-                            },
-                            onClick = onOpenLocalLogBackup,
-                        )
-                    }
-                }
-
-                // Group 6: Appearance & app
+                // Section 4: Appearance & app
                 SectionLabel("Appearance & app")
                 Surface(
                     shape = FediColors.PanelShape,
@@ -869,7 +591,9 @@ fun SettingsScreen(
                     ) {
                         Text("Theme", style = MaterialTheme.typography.titleMedium)
                         Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             listOf(
@@ -914,8 +638,8 @@ fun SettingsScreen(
                     }
                 }
 
-                // Automation (Tasker / MacroDroid)
-                SectionLabel("Automation (Tasker / MacroDroid)")
+                // Section 5: Advanced & tools
+                SectionLabel("Advanced & tools")
                 Surface(
                     shape = FediColors.PanelShape,
                     color = FediColors.Surface,
@@ -925,183 +649,59 @@ fun SettingsScreen(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        SettingsSwitchRow(
-                            title = "Allow broadcast intents",
-                            subtitle = "Accept external PAUSE, RESUME, PRIVATE_ON/OFF, LOVE_CURRENT, SKIP_CURRENT, EDIT_CURRENT, and SYNC_NOW broadcasts",
-                            checked = settings.automationIntentsEnabled,
-                            onCheckedChange = { onToggleAutomationEnabled(!settings.automationIntentsEnabled) },
+                        SettingsLinkRow(
+                            title = "Tag rules",
+                            subtitle = "$simpleRuleCount simple · $regexRuleCount regex & extraction",
+                            onClick = onOpenTagRules,
                         )
-                        if (settings.automationIntentsEnabled) {
-                            HorizontalDivider(color = FediColors.Line)
-                            SettingsSwitchRow(
-                                title = "Require shared secret (extra_secret)",
-                                subtitle = "Recommended: reject broadcasts missing a matching secret string",
-                                checked = settings.automationRequireSecret,
-                                onCheckedChange = { onToggleAutomationRequireSecret(!settings.automationRequireSecret) },
-                            )
-                            if (settings.automationRequireSecret) {
-                                Text(
-                                    text = if (!automationSecretPreview.isNullOrBlank()) {
-                                        "Secret active (${automationSecretPreview.take(6)}••••)"
-                                    } else {
-                                        "No secret generated yet — tap Rotate to generate one."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = FediColors.Muted,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (!automationSecretPreview.isNullOrBlank()) {
-                                                clipboard.setText(AnnotatedString(automationSecretPreview))
-                                            }
-                                        },
-                                        enabled = !automationSecretPreview.isNullOrBlank(),
-                                        border = BorderStroke(1.dp, FediColors.ControlBorder),
-                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                    ) { Text("Copy") }
-                                    OutlinedButton(
-                                        onClick = onRotateAutomationSecret,
-                                        border = BorderStroke(1.dp, FediColors.ControlBorder),
-                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                    ) { Text("Rotate") }
-                                    OutlinedButton(
-                                        onClick = onClearAutomationSecret,
-                                        enabled = !automationSecretPreview.isNullOrBlank(),
-                                        border = BorderStroke(1.dp, FediColors.Danger.copy(alpha = 0.6f)),
-                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                    ) { Text("Revoke", color = FediColors.Danger) }
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { showAutomationHelpDialog = true },
-                                border = BorderStroke(1.dp, FediColors.ControlBorder),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            ) {
-                                Text("View broadcast intent actions")
-                            }
-                        }
-                    }
-                }
-
-                // Network Proxy
-                SectionLabel("Network proxy")
-                Surface(
-                    shape = FediColors.PanelShape,
-                    color = FediColors.Surface,
-                    border = FediColors.PanelBorder,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                AppSettings.PROXY_NONE to "Direct (None)",
-                                AppSettings.PROXY_HTTP to "HTTP",
-                                AppSettings.PROXY_SOCKS to "SOCKS5",
-                            ).forEach { (type, label) ->
-                                FilterChip(
-                                    selected = proxyTypeInput == type,
-                                    onClick = {
-                                        proxyTypeInput = type
-                                        if (type == AppSettings.PROXY_NONE) {
-                                            onSaveProxySettings(AppSettings.PROXY_NONE, "", 0, "", "")
-                                        }
-                                    },
-                                    label = { Text(label) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                )
-                            }
-                        }
-                        if (proxyTypeInput != AppSettings.PROXY_NONE) {
-                            OutlinedTextField(
-                                value = proxyHostInput,
-                                onValueChange = { proxyHostInput = it },
-                                label = { Text("Proxy host (e.g. 127.0.0.1)") },
-                                singleLine = true,
-                                colors = fediTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = proxyPortInput,
-                                onValueChange = { proxyPortInput = it.filter { ch -> ch.isDigit() }.take(5) },
-                                label = { Text("Port (1–65535)") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                colors = fediTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (proxyTypeInput == AppSettings.PROXY_HTTP) {
-                                OutlinedTextField(
-                                    value = proxyUserInput,
-                                    onValueChange = { proxyUserInput = it },
-                                    label = { Text("Username (optional)") },
-                                    singleLine = true,
-                                    colors = fediTextFieldColors(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = proxyPassInput,
-                                    onValueChange = { proxyPassInput = it },
-                                    label = { Text(if (proxyHasPassword) "Password (saved — enter to replace)" else "Password (optional)") },
-                                    singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    colors = fediTextFieldColors(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                        HorizontalDivider(color = FediColors.Line)
+                        SettingsLinkRow(
+                            title = "Blocklist",
+                            subtitle = "$blocklistCount blocked · auto-skip & mute rules",
+                            onClick = onOpenBlocklist,
+                        )
+                        HorizontalDivider(color = FediColors.Line)
+                        val offlineQueueWarning = failedCount > 0 || (listenerGranted && !listenerBound)
+                        SettingsLinkRow(
+                            title = "Offline queue & system",
+                            subtitle = offlineQueueSummary(
+                                pendingCount = pendingCount,
+                                failedCount = failedCount,
+                                listenerGranted = listenerGranted,
+                                listenerBound = listenerBound,
+                            ),
+                            subtitleColor = if (offlineQueueWarning) FediColors.Warm else FediColors.Muted,
+                            onClick = onOpenOfflineQueueSystem,
+                        )
+                        HorizontalDivider(color = FediColors.Line)
+                        SettingsLinkRow(
+                            title = "Local log & JSON backup",
+                            subtitle = if (settings.localLogEnabled) {
+                                "$localLogCount local entries · CSV/JSONL export & settings restore"
                             } else {
-                                Text(
-                                    text = "SOCKS5 authentication is not supported by OkHttp; only unauthenticated SOCKS5 proxies can be used.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = FediColors.Muted,
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Button(
-                                    onClick = {
-                                        val isHttp = proxyTypeInput == AppSettings.PROXY_HTTP
-                                        onSaveProxySettings(
-                                            proxyTypeInput,
-                                            proxyHostInput,
-                                            proxyPortInput.toIntOrNull() ?: 0,
-                                            if (isHttp) proxyUserInput else "",
-                                            if (isHttp) proxyPassInput else "",
-                                        )
-                                        proxyPassInput = ""
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = FediColors.Accent, contentColor = FediColors.AccentInk),
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                ) { Text("Save proxy") }
-                                OutlinedButton(
-                                    onClick = onTestProxyConnection,
-                                    border = BorderStroke(1.dp, FediColors.ControlBorder),
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                ) { Text("Test") }
-                            }
-                            if (proxyUserInput.isNotBlank() || proxyHasPassword) {
-                                OutlinedButton(
-                                    onClick = {
-                                        proxyUserInput = ""
-                                        proxyPassInput = ""
-                                        onClearProxyCredentials()
-                                    },
-                                    border = BorderStroke(1.dp, FediColors.Danger.copy(alpha = 0.6f)),
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                                ) {
-                                    Text("Clear proxy credentials", color = FediColors.Danger)
-                                }
-                            }
-                            if (!proxyTestStatus.isNullOrBlank()) {
-                                Text(proxyTestStatus, style = MaterialTheme.typography.bodySmall, color = FediColors.Accent)
-                            }
-                        }
+                                "Local log off · JSON backup & restore available"
+                            },
+                            onClick = onOpenLocalLogBackup,
+                        )
+                        HorizontalDivider(color = FediColors.Line)
+                        SettingsLinkRow(
+                            title = "Automation (Tasker / MacroDroid)",
+                            subtitle = automationSummary(settings, automationSecretPreview),
+                            onClick = onOpenAutomation,
+                        )
+                        HorizontalDivider(color = FediColors.Line)
+                        SettingsLinkRow(
+                            title = "Network proxy",
+                            subtitle = networkProxySummary(settings),
+                            onClick = onOpenNetworkProxy,
+                        )
+                        HorizontalDivider(color = FediColors.Line)
+                        SettingsSwitchRow(
+                            title = "Sync regex rules with server",
+                            subtitle = "Save rules to your FediScrobble account when supported",
+                            checked = settings.syncEditRulesToServer,
+                            onCheckedChange = { onToggleSyncEditRulesToServer(!settings.syncEditRulesToServer) },
+                        )
                     }
                 }
 
@@ -1130,81 +730,6 @@ fun SettingsScreen(
                 Spacer(Modifier.height(16.dp))
             }
         }
-    }
-
-    if (showClearFailedDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearFailedDialog = false },
-            containerColor = FediColors.Surface,
-            title = { Text("Clear failed scrobbles?") },
-            text = {
-                Text(
-                    text = "Permanently remove $failedCount failed scrobble${if (failedCount == 1) "" else "s"} from the offline queue? You can inspect or retry them from View queue instead.",
-                    color = FediColors.Muted,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showClearFailedDialog = false
-                        onClearFailed()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = FediColors.Danger,
-                        contentColor = FediColors.OnDanger,
-                    ),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("Clear failed")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showClearFailedDialog = false },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("Cancel")
-                }
-            },
-        )
-    }
-
-    if (showAutomationHelpDialog) {
-        AlertDialog(
-            onDismissRequest = { showAutomationHelpDialog = false },
-            containerColor = FediColors.Surface,
-            title = { Text("Automation broadcast intents") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "Target package: ${context.packageName}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FediColors.Accent,
-                    )
-                    Text(
-                        text = "Actions:\n" + AutomationCommandProcessor.ALL_ACTIONS.joinToString("\n"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FediColors.Ink,
-                    )
-                    Text(
-                        text = "Extras: extra_secret (when required), extra_artist, extra_track, extra_album (for EDIT_CURRENT).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FediColors.Muted,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { showAutomationHelpDialog = false },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("Close")
-                }
-            },
-        )
     }
 
     if (showSignOutDialog) {
@@ -1245,6 +770,61 @@ fun SettingsScreen(
     }
 }
 
+internal fun musicRecognitionSummary(settings: AppSettings): String {
+    if (!settings.recognitionScrobblingEnabled) {
+        return "Off · Shazam, Audile, Now Playing"
+    }
+    val enabledCount = RecognitionCatalog.SUPPORTED_APPS.count {
+        it.packageName in settings.recognitionEnabledPackages
+    }
+    val appLabel = if (enabledCount == 1) "1 app" else "$enabledCount apps"
+    return "On · $appLabel · ${settings.recognitionCooldownMinutes} min cooldown"
+}
+
+internal fun offlineQueueSummary(
+    pendingCount: Int,
+    failedCount: Int,
+    listenerGranted: Boolean,
+    listenerBound: Boolean,
+): String {
+    val listenerStatusLabel = when {
+        !listenerGranted -> "not enabled"
+        listenerBound -> "active"
+        else -> "disconnected"
+    }
+    return if (failedCount > 0) {
+        "$pendingCount queued · $failedCount needing attention · Listener $listenerStatusLabel"
+    } else {
+        "$pendingCount queued · Listener $listenerStatusLabel"
+    }
+}
+
+internal fun automationSummary(
+    settings: AppSettings,
+    automationSecretPreview: String?,
+): String {
+    if (!settings.automationIntentsEnabled) return "Off"
+    if (!settings.automationRequireSecret) return "On · No secret required"
+    return if (!automationSecretPreview.isNullOrBlank()) {
+        "On · Secret required"
+    } else {
+        "On · Secret not set"
+    }
+}
+
+internal fun networkProxySummary(settings: AppSettings): String {
+    val endpoint = if (settings.proxyHost.isNotBlank() && settings.proxyPort > 0) {
+        " · ${settings.proxyHost}:${settings.proxyPort}"
+    } else {
+        ""
+    }
+    return when (settings.proxyType) {
+        AppSettings.PROXY_HTTP -> "HTTP$endpoint"
+        AppSettings.PROXY_SOCKS -> "SOCKS5$endpoint"
+        else -> "Direct (None)"
+    }
+}
+
 @Composable
 private fun SectionLabel(title: String) {
     Text(
@@ -1260,6 +840,7 @@ private fun SettingsLinkRow(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
+    subtitleColor: Color = FediColors.Muted,
 ) {
     Row(
         modifier = Modifier
@@ -1280,7 +861,7 @@ private fun SettingsLinkRow(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = FediColors.Muted,
+                color = subtitleColor,
             )
         }
         Icon(
@@ -1337,7 +918,7 @@ private fun VisibilityOptionRow(
 }
 
 @Composable
-private fun SettingsSwitchRow(
+internal fun SettingsSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
