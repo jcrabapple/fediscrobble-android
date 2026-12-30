@@ -45,6 +45,7 @@ data class AppSettings(
     // Wave 1 preferences
     val showOngoingNotification: Boolean = false,
     val notificationShowBlockAction: Boolean = false,
+    val promptNewMediaApps: Boolean = true,
     val recognitionScrobblingEnabled: Boolean = false,
     val recognitionEnabledPackages: Set<String> = emptySet(),
     val recognitionCooldownMinutes: Int = 30,
@@ -120,6 +121,7 @@ class SettingsRepository(private val context: Context) {
         // Wave 1
         val SHOW_ONGOING_NOTIFICATION = booleanPreferencesKey("show_ongoing_notification")
         val NOTIFICATION_SHOW_BLOCK_ACTION = booleanPreferencesKey("notification_show_block_action")
+        val PROMPT_NEW_MEDIA_APPS = booleanPreferencesKey("prompt_new_media_apps")
         val RECOGNITION_SCROBBLING_ENABLED = booleanPreferencesKey("recognition_scrobbling_enabled")
         val RECOGNITION_ENABLED_PACKAGES = stringSetPreferencesKey("recognition_enabled_packages")
         val RECOGNITION_COOLDOWN_MINUTES = intPreferencesKey("recognition_cooldown_minutes")
@@ -177,6 +179,7 @@ class SettingsRepository(private val context: Context) {
             pendingAuthOrigin = prefs[Keys.PENDING_AUTH_ORIGIN],
             showOngoingNotification = prefs[Keys.SHOW_ONGOING_NOTIFICATION] ?: false,
             notificationShowBlockAction = prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] ?: false,
+            promptNewMediaApps = prefs[Keys.PROMPT_NEW_MEDIA_APPS] ?: true,
             recognitionScrobblingEnabled = prefs[Keys.RECOGNITION_SCROBBLING_ENABLED] ?: false,
             recognitionEnabledPackages = prefs[Keys.RECOGNITION_ENABLED_PACKAGES] ?: emptySet(),
             recognitionCooldownMinutes = (prefs[Keys.RECOGNITION_COOLDOWN_MINUTES] ?: 30).coerceIn(5, 120),
@@ -342,6 +345,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setNotificationShowBlockAction(showBlock: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] = showBlock
+        }
+    }
+
+    suspend fun setPromptNewMediaApps(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PROMPT_NEW_MEDIA_APPS] = enabled
         }
     }
 
@@ -512,6 +521,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SCROBBLE_REMOTE_PLAYBACK] = restored.scrobbleRemotePlayback
             prefs[Keys.SHOW_ONGOING_NOTIFICATION] = restored.showOngoingNotification
             prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] = restored.notificationShowBlockAction
+            prefs[Keys.PROMPT_NEW_MEDIA_APPS] = restored.promptNewMediaApps
             prefs[Keys.RECOGNITION_SCROBBLING_ENABLED] = restored.recognitionScrobblingEnabled
             prefs[Keys.RECOGNITION_ENABLED_PACKAGES] = restored.recognitionEnabledPackages
             prefs[Keys.RECOGNITION_COOLDOWN_MINUTES] = restored.recognitionCooldownMinutes.coerceIn(5, 120)
@@ -613,6 +623,7 @@ data class RestorableSettings(
     val scrobbleRemotePlayback: Boolean = false,
     val showOngoingNotification: Boolean = false,
     val notificationShowBlockAction: Boolean = false,
+    val promptNewMediaApps: Boolean = true,
     val recognitionScrobblingEnabled: Boolean = false,
     val recognitionEnabledPackages: Set<String> = emptySet(),
     val recognitionCooldownMinutes: Int = 30,

@@ -42,6 +42,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,8 +72,9 @@ fun PlayersScreen(
             it.appName.lowercase().contains(q) || it.packageName.lowercase().contains(q)
         }
     }
+    val needsDecisionPlayers = filtered.filter { it.needsDecision }
     val enabledPlayers = filtered.filter { it.enabled }
-    val ignoredPlayers = filtered.filter { !it.enabled }
+    val ignoredPlayers = filtered.filter { !it.enabled && !it.needsDecision }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -91,7 +94,7 @@ fun PlayersScreen(
                         style = MaterialTheme.typography.titleLarge,
                     )
                     Text(
-                        text = "Choose which apps FediScrobble listens to. Music apps enable automatically when played; video and podcast apps stay off unless you switch them on.",
+                        text = "Choose which apps FediScrobble listens to. Known music apps enable automatically; unlisted apps prompt before scrobbling.",
                         style = MaterialTheme.typography.bodySmall,
                         color = FediColors.Muted,
                     )
@@ -125,6 +128,24 @@ fun PlayersScreen(
                     colors = fediTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+
+            if (needsDecisionPlayers.isNotEmpty()) {
+                item("hdr_needs_decision") {
+                    Text(
+                        text = "NEEDS DECISION (${needsDecisionPlayers.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = FediColors.Warm,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                items(needsDecisionPlayers, key = { "decide_${it.packageName}" }) { player ->
+                    NeedsDecisionPlayerCard(
+                        player = player,
+                        onScrobble = { onTogglePlayer(player.packageName, true, player.appName) },
+                        onIgnore = { onTogglePlayer(player.packageName, false, player.appName) },
+                    )
+                }
             }
 
             if (enabledPlayers.isNotEmpty()) {
@@ -248,6 +269,103 @@ fun PlayersScreen(
                             Text("Open Android Notification Access")
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NeedsDecisionPlayerCard(
+    player: DiscoveredPlayerUi,
+    onScrobble: () -> Unit,
+    onIgnore: () -> Unit,
+) {
+    Surface(
+        shape = FediColors.PanelShape,
+        color = FediColors.Surface,
+        border = BorderStroke(1.dp, FediColors.Warm.copy(alpha = 0.5f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (player.icon != null) {
+                    AsyncImage(
+                        model = player.icon,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp)),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(FediColors.WarmContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = FediColors.Warm,
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = player.appName,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = player.packageName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FediColors.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onScrobble,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = FediColors.Accent,
+                        contentColor = FediColors.AccentInk,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = "Scrobble ${player.appName}" },
+                ) {
+                    Text("Scrobble")
+                }
+                OutlinedButton(
+                    onClick = onIgnore,
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, FediColors.ControlBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = "Ignore ${player.appName}" },
+                ) {
+                    Text("Ignore")
                 }
             }
         }

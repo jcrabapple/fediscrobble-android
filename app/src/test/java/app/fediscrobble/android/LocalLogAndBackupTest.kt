@@ -105,6 +105,7 @@ class LocalLogAndBackupTest {
             cleanSpotifySmartShuffle = false,
             scrobbleSpotifyNonMusic = true,
             scrobbleRemotePlayback = true,
+            promptNewMediaApps = false,
             showOngoingNotification = true,
             notificationShowBlockAction = true,
             recognitionScrobblingEnabled = true,
@@ -197,6 +198,7 @@ class LocalLogAndBackupTest {
         assertFalse(imported.settings.cleanSpotifySmartShuffle)
         assertTrue(imported.settings.scrobbleSpotifyNonMusic)
         assertTrue(imported.settings.scrobbleRemotePlayback)
+        assertFalse(imported.settings.promptNewMediaApps)
         assertTrue(imported.settings.showOngoingNotification)
         assertTrue(imported.settings.notificationShowBlockAction)
         assertTrue(imported.settings.recognitionScrobblingEnabled)

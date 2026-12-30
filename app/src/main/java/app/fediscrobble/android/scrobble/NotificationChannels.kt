@@ -9,8 +9,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 object NotificationChannels {
     const val CHANNEL_SCROBBLE_ONGOING = "scrobble_ongoing"
     const val CHANNEL_SCROBBLE_DIGESTS = "scrobble_digests"
+    const val CHANNEL_NEW_APP = "scrobble_new_app"
 
     const val ONGOING_NOTIFICATION_ID = 1001
+    const val NEW_APP_NOTIFICATION_ID_BASE = 3000
 
     private val created = AtomicBoolean(false)
 
@@ -47,6 +49,15 @@ object NotificationChannels {
             setShowBadge(true)
         }
 
-        createChannelsInvoker(mgr, listOf(ongoing, digests))
+        val newApp = NotificationChannel(
+            CHANNEL_NEW_APP,
+            context.getString(R.string.channel_new_app_name),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = context.getString(R.string.channel_new_app_description)
+            setShowBadge(true)
+        }
+
+        createChannelsInvoker(mgr, listOf(ongoing, digests, newApp))
     }
 }
