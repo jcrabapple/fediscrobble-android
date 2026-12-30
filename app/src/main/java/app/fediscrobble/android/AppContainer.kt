@@ -38,6 +38,7 @@ class AppContainer(
     ),
     val tracker: ScrobbleTracker = ScrobbleTracker(),
     private val enqueueSyncOverride: (() -> Unit)? = null,
+    private val cancelSyncOverride: (() -> Unit)? = null,
     val ongoingNotificationManager: OngoingNotificationManager = OngoingNotificationManager(context.applicationContext),
     val playbackMuteGuard: PlaybackMuteGuard = PlaybackMuteGuard(SystemAudioMuteController(context.applicationContext)),
     val recognitionDeduplicator: RecognitionDeduplicator = RecognitionDeduplicator(),
@@ -109,6 +110,15 @@ class AppContainer(
             ExistingWorkPolicy.APPEND_OR_REPLACE,
             request
         )
+    }
+
+    fun cancelSync() {
+        cancelSyncOverride?.let {
+            it()
+            return
+        }
+        if (enqueueSyncOverride != null) return
+        WorkManager.getInstance(appContext).cancelUniqueWork(ScrobbleSyncWorker.WORK_NAME)
     }
 
     companion object {
