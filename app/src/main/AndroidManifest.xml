@@ -102,6 +102,15 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".scrobble.NewAppPromptActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="app.fediscrobble.android.internal.NEW_APP_SCROBBLE" />
+                <action android:name="app.fediscrobble.android.internal.NEW_APP_IGNORE" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

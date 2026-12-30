@@ -66,6 +66,10 @@ data class PlayerRuleEntity(
     val enabled: Boolean,
     val autoDetected: Boolean,
     val lastSeenAtMs: Long,
+    @ColumnInfo(defaultValue = "1")
+    val reviewed: Boolean = true,
+    @ColumnInfo(defaultValue = "0")
+    val prompted: Boolean = false,
 )
 
 @Entity(

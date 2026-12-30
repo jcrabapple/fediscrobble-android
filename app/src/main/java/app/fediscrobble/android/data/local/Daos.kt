@@ -144,6 +144,12 @@ interface PlayerRuleDao {
     @Query("UPDATE player_rules SET enabled = :enabled WHERE packageName = :packageName")
     suspend fun setEnabled(packageName: String, enabled: Boolean)
 
+    @Query("UPDATE player_rules SET prompted = 1 WHERE packageName = :packageName")
+    suspend fun markPrompted(packageName: String)
+
+    @Query("UPDATE player_rules SET appName = :appName, lastSeenAtMs = :lastSeenAtMs WHERE packageName = :packageName")
+    suspend fun updateSeen(packageName: String, appName: String, lastSeenAtMs: Long)
+
     @Query("DELETE FROM player_rules")
     suspend fun clearAll()
 

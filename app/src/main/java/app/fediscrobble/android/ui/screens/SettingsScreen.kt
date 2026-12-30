@@ -114,6 +114,7 @@ fun SettingsScreen(
     onOpenNetworkProxy: () -> Unit = {},
     onToggleOngoingNotification: (Boolean) -> Unit = {},
     onToggleNotificationShowBlock: (Boolean) -> Unit = {},
+    onTogglePromptNewMediaApps: (Boolean) -> Unit = {},
     onToggleSyncPlayerRating: (Boolean) -> Unit = {},
     onToggleSyncPlayerUnlove: (Boolean) -> Unit = {},
     onToggleSyncEditRulesToServer: (Boolean) -> Unit = {},
@@ -635,6 +636,13 @@ fun SettingsScreen(
                                 onCheckedChange = { onToggleNotificationShowBlock(!settings.notificationShowBlockAction) },
                             )
                         }
+                        HorizontalDivider(color = FediColors.Line)
+                        SettingsSwitchRow(
+                            title = "Prompt for new media apps",
+                            subtitle = "Notify when an unlisted media app plays so you can scrobble or ignore it in one tap",
+                            checked = settings.promptNewMediaApps,
+                            onCheckedChange = { onTogglePromptNewMediaApps(!settings.promptNewMediaApps) },
+                        )
                         HorizontalDivider(color = FediColors.Line)
                         Text("Listening digests", style = MaterialTheme.typography.titleMedium)
                         SettingsSwitchRow(

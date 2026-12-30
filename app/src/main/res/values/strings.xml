@@ -7,6 +7,8 @@
     <string name="channel_scrobble_ongoing_description">Shows currently playing track progress with Edit, Love, Cancel, and Block actions</string>
     <string name="channel_scrobble_digests_name">Listening digests</string>
     <string name="channel_scrobble_digests_description">Periodic weekly, monthly, and yearly listening summaries</string>
+    <string name="channel_new_app_name">New media apps</string>
+    <string name="channel_new_app_description">Prompts when an unlisted media app starts playing so you can choose to scrobble or ignore it</string>
     <string name="widget_description">Live now playing, recent spins, and top charts from FediScrobble</string>
     <string name="widget_refresh_cd">Refresh widget</string>
     <string name="widget_love_cd">Love current track</string>

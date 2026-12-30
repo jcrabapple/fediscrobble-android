@@ -323,6 +323,7 @@ internal fun FediScrobbleRoot(
     var showNetworkProxy by rememberSaveable { mutableStateOf(false) }
     var pendingBackupImportJson by remember { mutableStateOf<String?>(null) }
     var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingNotificationDeniedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val activeFeedback by viewModel.activeFeedback.collectAsState()
 
     LaunchedEffect(activeFeedback?.id) {
@@ -362,7 +363,7 @@ internal fun FediScrobbleRoot(
         }
     }
 
-    val postNotificationsGranted = remember(listenerGranted, settings.showOngoingNotification, settings.digestWeeklyEnabled, settings.digestMonthlyEnabled, settings.digestYearlyEnabled) {
+    val postNotificationsGranted = remember(listenerGranted, settings.showOngoingNotification, settings.promptNewMediaApps, settings.digestWeeklyEnabled, settings.digestMonthlyEnabled, settings.digestYearlyEnabled) {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(
                 context,
@@ -374,11 +375,13 @@ internal fun FediScrobbleRoot(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         val deferred = pendingNotificationAction
+        val deferredDenied = pendingNotificationDeniedAction
         pendingNotificationAction = null
+        pendingNotificationDeniedAction = null
         if (granted) {
             deferred?.invoke() ?: viewModel.setShowOngoingNotification(true)
         } else {
-            viewModel.setShowOngoingNotification(false)
+            deferredDenied?.invoke() ?: viewModel.setShowOngoingNotification(false)
             viewModel.emitFeedback(
                 message = "Notification permission was denied. Enable notifications in Android settings to receive scrobble or digest notifications.",
                 severity = FeedbackSeverity.ERROR,
@@ -386,11 +389,15 @@ internal fun FediScrobbleRoot(
         }
     }
 
-    fun withNotificationPermission(onGranted: () -> Unit) {
+    fun withNotificationPermission(
+        onDenied: () -> Unit = {},
+        onGranted: () -> Unit,
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             pendingNotificationAction = onGranted
+            pendingNotificationDeniedAction = onDenied
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             onGranted()
@@ -812,10 +819,21 @@ internal fun FediScrobbleRoot(
                     if (!enable) {
                         viewModel.setShowOngoingNotification(false)
                     } else {
-                        withNotificationPermission { viewModel.setShowOngoingNotification(true) }
+                        withNotificationPermission(
+                            onDenied = { viewModel.setShowOngoingNotification(false) },
+                        ) { viewModel.setShowOngoingNotification(true) }
                     }
                 },
                 onToggleNotificationShowBlock = viewModel::setNotificationShowBlockAction,
+                onTogglePromptNewMediaApps = { enable ->
+                    if (!enable) {
+                        viewModel.setPromptNewMediaApps(false)
+                    } else {
+                        withNotificationPermission(
+                            onDenied = { viewModel.setPromptNewMediaApps(false) },
+                        ) { viewModel.setPromptNewMediaApps(true) }
+                    }
+                },
                 onToggleSyncPlayerRating = viewModel::setSyncPlayerRatingToLove,
                 onToggleSyncPlayerUnlove = viewModel::setSyncPlayerUnlove,
                 onToggleSyncEditRulesToServer = viewModel::setSyncEditRulesToServer,

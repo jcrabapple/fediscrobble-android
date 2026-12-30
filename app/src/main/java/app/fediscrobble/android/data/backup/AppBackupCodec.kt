@@ -51,6 +51,7 @@ data class BackupSettingsDto(
     @SerialName("scrobble_remote_playback") val scrobbleRemotePlayback: Boolean = false,
     @SerialName("show_ongoing_notification") val showOngoingNotification: Boolean = false,
     @SerialName("notification_show_block_action") val notificationShowBlockAction: Boolean = false,
+    @SerialName("prompt_new_media_apps") val promptNewMediaApps: Boolean = true,
     @SerialName("recognition_scrobbling_enabled") val recognitionScrobblingEnabled: Boolean = false,
     @SerialName("recognition_enabled_packages") val recognitionEnabledPackages: List<String> = emptyList(),
     @SerialName("recognition_cooldown_minutes") val recognitionCooldownMinutes: Int = 30,
@@ -140,6 +141,7 @@ object AppBackupCodec {
                 scrobbleRemotePlayback = settings.scrobbleRemotePlayback,
                 showOngoingNotification = settings.showOngoingNotification,
                 notificationShowBlockAction = settings.notificationShowBlockAction,
+                promptNewMediaApps = settings.promptNewMediaApps,
                 recognitionScrobblingEnabled = settings.recognitionScrobblingEnabled,
                 recognitionEnabledPackages = settings.recognitionEnabledPackages.sorted(),
                 recognitionCooldownMinutes = settings.recognitionCooldownMinutes.coerceIn(5, 120),
@@ -264,6 +266,7 @@ object AppBackupCodec {
             scrobbleRemotePlayback = s.scrobbleRemotePlayback,
             showOngoingNotification = s.showOngoingNotification,
             notificationShowBlockAction = s.notificationShowBlockAction,
+            promptNewMediaApps = s.promptNewMediaApps,
             recognitionScrobblingEnabled = s.recognitionScrobblingEnabled,
             recognitionEnabledPackages = s.recognitionEnabledPackages
                 .filter { it in RecognitionCatalog.PACKAGE_NAMES }

@@ -13,6 +13,7 @@ import app.fediscrobble.android.data.local.AppDatabase
 import app.fediscrobble.android.data.remote.FediScrobbleApi
 import app.fediscrobble.android.data.remote.ProxyClientFactory
 import app.fediscrobble.android.data.remote.ProxyConfig
+import app.fediscrobble.android.scrobble.NewAppPromptNotificationManager
 import app.fediscrobble.android.scrobble.OngoingNotificationManager
 import app.fediscrobble.android.scrobble.PlaybackMuteGuard
 import app.fediscrobble.android.scrobble.RecognitionDeduplicator
@@ -40,6 +41,7 @@ class AppContainer(
     private val enqueueSyncOverride: (() -> Unit)? = null,
     private val cancelSyncOverride: (() -> Unit)? = null,
     val ongoingNotificationManager: OngoingNotificationManager = OngoingNotificationManager(context.applicationContext),
+    val newAppPromptNotificationManager: NewAppPromptNotificationManager = NewAppPromptNotificationManager(context.applicationContext),
     val playbackMuteGuard: PlaybackMuteGuard = PlaybackMuteGuard(SystemAudioMuteController(context.applicationContext)),
     val recognitionDeduplicator: RecognitionDeduplicator = RecognitionDeduplicator(),
 ) {

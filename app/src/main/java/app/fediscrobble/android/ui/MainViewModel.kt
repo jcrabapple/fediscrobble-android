@@ -79,6 +79,7 @@ data class DiscoveredPlayerUi(
     val enabled: Boolean,
     val icon: Drawable?,
     val isActiveNow: Boolean,
+    val needsDecision: Boolean = false,
 )
 
 data class TurntableUiState(
@@ -1487,6 +1488,12 @@ class MainViewModel(
         }
     }
 
+    fun setPromptNewMediaApps(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setPromptNewMediaApps(enabled)
+        }
+    }
+
     fun setRecognitionScrobblingEnabled(enabled: Boolean) {
         viewModelScope.launch {
             container.settingsRepository.setRecognitionScrobblingEnabled(enabled)
@@ -2717,8 +2724,12 @@ class MainViewModel(
                     enabled = enabled,
                     autoDetected = false,
                     lastSeenAtMs = System.currentTimeMillis(),
+                    reviewed = true,
+                    prompted = true,
                 )
             )
+            container.newAppPromptNotificationManager.cancel(pkg)
+            ListenerStateBus.requestSessionEvaluation()
         }
     }
 
@@ -2790,6 +2801,7 @@ class MainViewModel(
                 enabled = rule.enabled,
                 icon = loadAppIcon(pm, rule.packageName),
                 isActiveNow = rule.packageName == activePackage,
+                needsDecision = !rule.enabled && !rule.reviewed,
             )
         }
 
@@ -2827,7 +2839,8 @@ class MainViewModel(
         }
 
         return byPkg.values.sortedWith(
-            compareByDescending<DiscoveredPlayerUi> { it.enabled }
+            compareByDescending<DiscoveredPlayerUi> { it.needsDecision }
+                .thenByDescending { it.enabled }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.appName }
         )
     }

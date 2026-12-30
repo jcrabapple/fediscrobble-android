@@ -32,8 +32,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -52,8 +55,15 @@ object ListenerStateBus {
     private val _diagnostics = MutableStateFlow(ListenerDiagnostics())
     val diagnostics: StateFlow<ListenerDiagnostics> = _diagnostics.asStateFlow()
 
+    private val _sessionEvaluationRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val sessionEvaluationRequests: SharedFlow<Unit> = _sessionEvaluationRequests.asSharedFlow()
+
     fun update(transform: (ListenerDiagnostics) -> ListenerDiagnostics) {
         _diagnostics.value = transform(_diagnostics.value)
+    }
+
+    fun requestSessionEvaluation() {
+        _sessionEvaluationRequests.tryEmit(Unit)
     }
 
     fun isNotificationAccessGranted(context: Context): Boolean =
@@ -144,6 +154,16 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         scope.launch {
             container.database.blocklistDao().observeAll().collect { entries ->
                 latestBlocklist = entries
+                evaluateActiveSessions()
+            }
+        }
+        scope.launch {
+            container.database.playerRuleDao().observeAll().collect {
+                evaluateActiveSessions()
+            }
+        }
+        scope.launch {
+            ListenerStateBus.sessionEvaluationRequests.collect {
                 evaluateActiveSessions()
             }
         }
@@ -321,7 +341,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             }
         }
 
-        val addedPackages = mutableListOf<String>()
+        val addedPackages = mutableListOf<Pair<String, Boolean>>()
         for (controller in controllers) {
             val shouldRegister = synchronized(callbacksLock) { controller.sessionToken !in callbacks }
             if (shouldRegister) {
@@ -355,39 +375,63 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                 synchronized(callbacksLock) {
                     callbacks[controller.sessionToken] = RegisteredController(controller, cb)
                 }
-                addedPackages += controller.packageName
+                val ctrlPlaying = isPlayingState(runCatching { controller.playbackState?.state }.getOrNull())
+                addedPackages += controller.packageName to ctrlPlaying
             }
         }
 
-        for (pkg in addedPackages) {
-            ensurePlayerRuleRecorded(pkg)
+        for ((pkg, ctrlPlaying) in addedPackages) {
+            ensurePlayerRuleRecorded(pkg, isPlaying = ctrlPlaying)
         }
 
         evaluateActiveSessions()
     }
 
-    private suspend fun ensurePlayerRuleRecorded(packageName: String) {
+    internal suspend fun ensurePlayerRuleRecorded(packageName: String, isPlaying: Boolean = true) {
         if (packageName == this.packageName) return
         val existing = container.database.playerRuleDao().getByPackage(packageName)
         val appName = resolveAppLabel(packageName)
+        val settings = container.settingsRepository.current()
+        val canPrompt = isPlaying &&
+            settings.promptNewMediaApps &&
+            settings.isConnected &&
+            settings.onboardingCompleted &&
+            !settings.scrobblingPaused
         if (existing == null) {
-            container.database.playerRuleDao().upsert(
-                PlayerRuleEntity(
-                    packageName = packageName,
-                    appName = appName,
-                    enabled = PlayerCatalog.isAutoEnabledByDefault(packageName),
-                    autoDetected = true,
-                    lastSeenAtMs = System.currentTimeMillis(),
-                )
+            val isListed = packageName in PlayerCatalog.KNOWN_MUSIC_PACKAGES ||
+                packageName in PlayerCatalog.IGNORED_NON_MUSIC_PACKAGES
+            val initialRule = PlayerRuleEntity(
+                packageName = packageName,
+                appName = appName,
+                enabled = PlayerCatalog.isAutoEnabledByDefault(packageName),
+                autoDetected = true,
+                lastSeenAtMs = System.currentTimeMillis(),
+                reviewed = isListed,
+                prompted = false,
             )
+            container.database.playerRuleDao().upsert(initialRule)
+            if (!isListed && canPrompt) {
+                val posted = container.newAppPromptNotificationManager.showPrompt(packageName, appName)
+                if (posted) {
+                    container.database.playerRuleDao().markPrompted(packageName)
+                }
+            }
         } else {
-            container.database.playerRuleDao().upsert(
-                existing.copy(appName = appName, lastSeenAtMs = System.currentTimeMillis())
+            container.database.playerRuleDao().updateSeen(
+                packageName = packageName,
+                appName = appName,
+                lastSeenAtMs = System.currentTimeMillis(),
             )
+            if (!existing.reviewed && !existing.prompted && canPrompt) {
+                val posted = container.newAppPromptNotificationManager.showPrompt(packageName, appName)
+                if (posted) {
+                    container.database.playerRuleDao().markPrompted(packageName)
+                }
+            }
         }
     }
 
-    private suspend fun evaluateActiveSessions() {
+    internal suspend fun evaluateActiveSessions() {
         val activeList = synchronized(callbacksLock) { callbacks.values.map { it.controller } }
         val playingControllers = activeList.filter { isPlayingState(it.playbackState?.state) }
         val candidates = playingControllers.ifEmpty { activeList }
@@ -398,7 +442,14 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             if (ctrl.packageName == packageName) continue
             val rule = container.database.playerRuleDao().getByPackage(ctrl.packageName)
             val enabled = rule?.enabled ?: PlayerCatalog.isAutoEnabledByDefault(ctrl.packageName)
-            if (!enabled) continue
+            if (!enabled) {
+                if (rule != null && !rule.reviewed && !rule.prompted &&
+                    isPlayingState(runCatching { ctrl.playbackState?.state }.getOrNull())
+                ) {
+                    ensurePlayerRuleRecorded(ctrl.packageName, isPlaying = true)
+                }
+                continue
+            }
             if (MediaSessionFilter.shouldSkipController(
                     controller = ctrl,
                     scrobbleSpotifyNonMusic = latestSettings.scrobbleSpotifyNonMusic,
