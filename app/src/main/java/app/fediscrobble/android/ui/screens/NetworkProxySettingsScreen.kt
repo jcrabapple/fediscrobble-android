@@ -1,6 +1,7 @@
 package app.fediscrobble.android.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -114,7 +115,10 @@ fun NetworkProxySettingsScreen(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             listOf(
                                 AppSettings.PROXY_NONE to "Direct (None)",
                                 AppSettings.PROXY_HTTP to "HTTP",
@@ -231,13 +235,13 @@ fun NetworkProxySettingsScreen(
                                     Text("Clear proxy credentials", color = FediColors.Danger)
                                 }
                             }
-                            if (!proxyTestStatus.isNullOrBlank()) {
-                                Text(
-                                    text = proxyTestStatus,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = FediColors.Accent,
-                                )
-                            }
+                        }
+                        if (!proxyTestStatus.isNullOrBlank()) {
+                            Text(
+                                text = proxyTestStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FediColors.Accent,
+                            )
                         }
                     }
                 }

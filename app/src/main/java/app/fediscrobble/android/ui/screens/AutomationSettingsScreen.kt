@@ -1,5 +1,10 @@
 package app.fediscrobble.android.ui.screens
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,9 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.scrobble.AutomationCommandProcessor
@@ -60,8 +63,6 @@ fun AutomationSettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
     var showAutomationHelpDialog by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -145,7 +146,17 @@ fun AutomationSettingsScreen(
                                     OutlinedButton(
                                         onClick = {
                                             if (!automationSecretPreview.isNullOrBlank()) {
-                                                clipboard.setText(AnnotatedString(automationSecretPreview))
+                                                val clip = ClipData.newPlainText(
+                                                    "Automation secret",
+                                                    automationSecretPreview,
+                                                )
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                    clip.description.extras = PersistableBundle().apply {
+                                                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                                    }
+                                                }
+                                                context.getSystemService(ClipboardManager::class.java)
+                                                    ?.setPrimaryClip(clip)
                                             }
                                         },
                                         enabled = !automationSecretPreview.isNullOrBlank(),

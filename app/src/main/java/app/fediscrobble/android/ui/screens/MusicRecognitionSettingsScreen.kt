@@ -36,6 +36,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.AppSettings
@@ -156,6 +159,10 @@ fun MusicRecognitionSettingsScreen(
                                         activeTrackColor = FediColors.Accent,
                                         inactiveTrackColor = FediColors.SurfaceRaised,
                                     ),
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "Duplicate cooldown"
+                                        stateDescription = "${recognitionCooldownVal.roundToInt()} minutes"
+                                    },
                                 )
                             }
                         }
