@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
 import app.fediscrobble.android.scrobble.ScrobbleSyncWorker
+import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.theme.FediColors
 import java.time.Instant
 import java.time.ZoneId
@@ -59,6 +60,8 @@ fun PendingQueueSheet(
     onRetryItem: (Long) -> Unit,
     onEditAndRetry: (id: Long, artist: String, track: String, album: String) -> Unit,
     onDeleteItem: (Long) -> Unit,
+    feedback: FeedbackEvent? = null,
+    onDismissFeedback: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -80,6 +83,8 @@ fun PendingQueueSheet(
             onRetryItem = onRetryItem,
             onEditAndRetry = onEditAndRetry,
             onDeleteItem = onDeleteItem,
+            feedback = feedback,
+            onDismissFeedback = onDismissFeedback,
         )
     }
 }
@@ -93,6 +98,8 @@ internal fun PendingQueueSheetContent(
     onEditAndRetry: (id: Long, artist: String, track: String, album: String) -> Unit,
     onDeleteItem: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    feedback: FeedbackEvent? = null,
+    onDismissFeedback: () -> Unit = {},
 ) {
     var editingItem by remember { mutableStateOf<PendingScrobbleEntity?>(null) }
 
@@ -155,6 +162,22 @@ internal fun PendingQueueSheetContent(
             ) {
                 Text("Retry all", maxLines = 1)
             }
+        }
+
+        if (feedback != null) {
+            FeedbackBanner(
+                message = feedback.message,
+                isError = feedback.isError,
+                onDismiss = onDismissFeedback,
+                dismissLabel = feedback.dismissLabel,
+                actionLabel = feedback.actionLabel,
+                onAction = feedback.onAction,
+                elevated = true,
+                verticalPadding = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            )
         }
 
         if (items.isEmpty()) {

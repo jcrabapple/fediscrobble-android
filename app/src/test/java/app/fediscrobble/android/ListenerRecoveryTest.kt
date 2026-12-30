@@ -9,10 +9,15 @@ import app.fediscrobble.android.data.local.AppDatabase
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.ListenerRecoveryHelper
 import app.fediscrobble.android.scrobble.ListenerStateBus
+import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.MainViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -192,7 +197,7 @@ class ListenerRecoveryTest {
     }
 
     @Test
-    fun `MainViewModel manual requestListenerRebind sets success and error banner feedback`() {
+    fun `MainViewModel manual requestListenerRebind sets success and error banner feedback`() = runBlocking {
         var shouldSucceed = true
         var rebindCalls = 0
         val vm = MainViewModel(
@@ -208,13 +213,17 @@ class ListenerRecoveryTest {
 
         vm.requestListenerRebind()
         assertEquals(1, rebindCalls)
-        assertFalse(vm.uiState.value.bannerIsError)
-        assertTrue(vm.uiState.value.bannerMessage.orEmpty().contains("reconnect", ignoreCase = true))
+        val firstEvent = vm.activeFeedback.value
+        assertNotNull(firstEvent)
+        assertFalse(firstEvent!!.isError)
+        assertTrue(firstEvent.message.contains("reconnect", ignoreCase = true))
 
         shouldSucceed = false
         vm.requestListenerRebind()
         assertEquals(2, rebindCalls)
-        assertTrue(vm.uiState.value.bannerIsError)
-        assertTrue(vm.uiState.value.bannerMessage.orEmpty().contains("Notification Access", ignoreCase = true))
+        val secondEvent = vm.activeFeedback.value
+        assertNotNull(secondEvent)
+        assertTrue(secondEvent!!.isError)
+        assertTrue(secondEvent.message.contains("Notification Access", ignoreCase = true))
     }
 }

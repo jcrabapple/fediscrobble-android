@@ -94,8 +94,6 @@ import app.fediscrobble.android.scrobble.RegexValidationResult
 import app.fediscrobble.android.scrobble.SamplePreviewResult
 import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.ui.DiscoveredPlayerUi
-import app.fediscrobble.android.ui.TurntableUiState
-import app.fediscrobble.android.ui.components.FeedbackBanner
 import app.fediscrobble.android.ui.theme.FediColors
 
 enum class TagRulesTab {
@@ -109,9 +107,7 @@ fun TagRulesScreen(
     simpleRules: List<SimpleTagRuleEntity>,
     regexRules: List<RegexTagRuleEntity>,
     players: List<DiscoveredPlayerUi>,
-    uiState: TurntableUiState,
     onBack: () -> Unit,
-    onDismissBanner: () -> Unit,
     onSaveSimpleRule: (
         existingId: Long?,
         origArtist: String,
@@ -340,16 +336,6 @@ fun TagRulesScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (!uiState.bannerMessage.isNullOrBlank()) {
-                    item("banner") {
-                        FeedbackBanner(
-                            message = uiState.bannerMessage,
-                            isError = uiState.bannerIsError,
-                            onDismiss = onDismissBanner,
-                        )
-                    }
-                }
-
                 item("search_bar") {
                     OutlinedTextField(
                         value = searchQuery,

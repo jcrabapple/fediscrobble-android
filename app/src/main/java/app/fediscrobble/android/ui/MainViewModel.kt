@@ -68,6 +68,7 @@ import java.time.ZoneId
 import java.time.format.TextStyle
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicLong
 
 data class DiscoveredPlayerUi(
     val packageName: String,
@@ -79,8 +80,6 @@ data class DiscoveredPlayerUi(
 
 data class TurntableUiState(
     val refreshing: Boolean = false,
-    val bannerMessage: String? = null,
-    val bannerIsError: Boolean = false,
     val authBusy: Boolean = false,
     val nowPlayingCoverUrl: String? = null,
     val nowPlayingLoved: Boolean = false,
@@ -176,6 +175,10 @@ class MainViewModel(
     private val _launchBrowserEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val launchBrowserEvents: SharedFlow<String> = _launchBrowserEvents.asSharedFlow()
 
+    private val nextFeedbackId = AtomicLong(0L)
+    private val _activeFeedback = MutableStateFlow<FeedbackEvent?>(null)
+    val activeFeedback: StateFlow<FeedbackEvent?> = _activeFeedback.asStateFlow()
+
     private val _notificationEditRequest = MutableStateFlow<NotificationEditRequest?>(null)
     val notificationEditRequest: StateFlow<NotificationEditRequest?> = _notificationEditRequest.asStateFlow()
 
@@ -267,11 +270,11 @@ class MainViewModel(
         lastAutoRebindAtMs = clockMs()
         val requested = requestRebindAction()
         if (requested) {
-            setBanner("Requested Android to reconnect the playback listener.")
+            emitFeedback("Requested Android to reconnect the playback listener.")
         } else {
-            setBanner(
-                "Could not reconnect listener automatically. Open Notification Access settings to toggle it.",
-                isError = true,
+            emitFeedback(
+                message = "Could not reconnect listener automatically. Open Notification Access settings to toggle it.",
+                severity = FeedbackSeverity.ERROR,
             )
         }
     }
@@ -280,12 +283,32 @@ class MainViewModel(
         internal const val AUTO_REBIND_COOLDOWN_MS = 30_000L
     }
 
-    fun clearBanner() {
-        _uiState.value = _uiState.value.copy(bannerMessage = null, bannerIsError = false)
+    fun clearFeedback() {
+        _activeFeedback.value = null
     }
 
-    fun setBanner(message: String, isError: Boolean = false) {
-        _uiState.value = _uiState.value.copy(bannerMessage = message, bannerIsError = isError)
+    fun dismissFeedback(id: Long? = null) {
+        if (id == null || _activeFeedback.value?.id == id) {
+            _activeFeedback.value = null
+        }
+    }
+
+    fun emitFeedback(
+        message: String,
+        severity: FeedbackSeverity = FeedbackSeverity.INFO,
+        dismissLabel: String = "OK",
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
+    ) {
+        if (message.isBlank()) return
+        _activeFeedback.value = FeedbackEvent(
+            id = nextFeedbackId.incrementAndGet(),
+            message = message,
+            severity = severity,
+            dismissLabel = dismissLabel,
+            actionLabel = actionLabel,
+            onAction = onAction,
+        )
     }
 
     fun requestNotificationEdit(request: NotificationEditRequest) {
@@ -306,7 +329,8 @@ class MainViewModel(
 
     fun startOneTapSignIn(serverInput: String, handleInput: String) {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(authBusy = true, bannerMessage = null, bannerIsError = false)
+            _uiState.value = _uiState.value.copy(authBusy = true)
+            clearFeedback()
             try {
                 container.api.discoverServer(serverInput)
                 val normalizedOrigin = container.api.normalizeServerOrigin(serverInput)
@@ -319,9 +343,9 @@ class MainViewModel(
                 val url = PkceHelper.buildAuthorizationUrl(pkce, handleInput)
                 _launchBrowserEvents.emit(url)
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = err.message ?: "Could not reach FediScrobble server.",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = err.message ?: "Could not reach FediScrobble server.",
+                    severity = FeedbackSeverity.ERROR,
                 )
             } finally {
                 _uiState.value = _uiState.value.copy(authBusy = false)
@@ -331,7 +355,8 @@ class MainViewModel(
 
     fun handleAuthCallbackUri(uriString: String) {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(authBusy = true, bannerMessage = null, bannerIsError = false)
+            _uiState.value = _uiState.value.copy(authBusy = true)
+            clearFeedback()
             try {
                 val cur = container.settingsRepository.current()
                 val verifier = cur.pendingPkceVerifier
@@ -339,9 +364,9 @@ class MainViewModel(
                 val origin = cur.pendingAuthOrigin
 
                 if (verifier.isNullOrBlank() || expectedState.isNullOrBlank() || origin.isNullOrBlank()) {
-                    _uiState.value = _uiState.value.copy(
-                        bannerMessage = "Sign-in session expired — please tap Sign in again.",
-                        bannerIsError = true,
+                    emitFeedback(
+                        message = "Sign-in session expired — please tap Sign in again.",
+                        severity = FeedbackSeverity.ERROR,
                     )
                     return@launch
                 }
@@ -349,9 +374,9 @@ class MainViewModel(
                 when (val parsed = PkceHelper.parseCallbackUri(uriString, expectedState)) {
                     is AuthCallbackResult.Failure -> {
                         container.settingsRepository.clearPendingPkce()
-                        _uiState.value = _uiState.value.copy(
-                            bannerMessage = parsed.reason,
-                            bannerIsError = true,
+                        emitFeedback(
+                            message = parsed.reason,
+                            severity = FeedbackSeverity.ERROR,
                         )
                     }
                     is AuthCallbackResult.Success -> {
@@ -383,9 +408,9 @@ class MainViewModel(
                     }
                 }
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = err.message ?: "Sign-in exchange failed.",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = err.message ?: "Sign-in exchange failed.",
+                    severity = FeedbackSeverity.ERROR,
                 )
             } finally {
                 _uiState.value = _uiState.value.copy(authBusy = false)
@@ -396,22 +421,23 @@ class MainViewModel(
     fun connectWithManualToken(serverInput: String, rawToken: String) {
         val cleanToken = rawToken.trim()
         if (cleanToken.isEmpty()) {
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = "Please paste your personal scrobble token.",
-                bannerIsError = true,
+            emitFeedback(
+                message = "Please paste your personal scrobble token.",
+                severity = FeedbackSeverity.ERROR,
             )
             return
         }
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(authBusy = true, bannerMessage = null, bannerIsError = false)
+            _uiState.value = _uiState.value.copy(authBusy = true)
+            clearFeedback()
             try {
                 container.api.discoverServer(serverInput)
                 val origin = container.api.normalizeServerOrigin(skipBlank(serverInput))
                 val check = container.api.validateToken(origin, cleanToken)
                 if (!check.valid || check.userName.isNullOrBlank()) {
-                    _uiState.value = _uiState.value.copy(
-                        bannerMessage = check.message ?: "Invalid scrobble token.",
-                        bannerIsError = true,
+                    emitFeedback(
+                        message = check.message ?: "Invalid scrobble token.",
+                        severity = FeedbackSeverity.ERROR,
                     )
                     return@launch
                 }
@@ -451,9 +477,9 @@ class MainViewModel(
                     container.settingsRepository.setOnboardingCompleted(true)
                 }
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = err.message ?: "Connection failed.",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = err.message ?: "Connection failed.",
+                    severity = FeedbackSeverity.ERROR,
                 )
             } finally {
                 _uiState.value = _uiState.value.copy(authBusy = false)
@@ -542,16 +568,15 @@ class MainViewModel(
                     track = active.track,
                     album = active.album,
                 )
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = if (nextLoved) "Loved \"${active.track}\"" else "Removed love for \"${active.track}\"",
-                    bannerIsError = false,
+                emitFeedback(
+                    if (nextLoved) "Loved \"${active.track}\"" else "Removed love for \"${active.track}\""
                 )
             } catch (err: Exception) {
                 container.setNowPlayingLoved(!nextLoved)
-                _uiState.value = _uiState.value.copy(
-                    nowPlayingLoved = !nextLoved,
-                    bannerMessage = err.message ?: "Failed to update love state",
-                    bannerIsError = true,
+                _uiState.value = _uiState.value.copy(nowPlayingLoved = !nextLoved)
+                emitFeedback(
+                    message = err.message ?: "Failed to update love state",
+                    severity = FeedbackSeverity.ERROR,
                 )
             }
         }
@@ -559,10 +584,7 @@ class MainViewModel(
 
     fun skipActiveTrack() {
         container.tracker.skipCurrent()
-        _uiState.value = _uiState.value.copy(
-            bannerMessage = "Skipped this spin",
-            bannerIsError = false,
-        )
+        emitFeedback("Skipped this spin")
     }
 
     fun editActiveTrack(artist: String, track: String, album: String, rememberRule: Boolean = true) {
@@ -572,10 +594,7 @@ class MainViewModel(
         val cleanAlbum = album.trim()
         val validationError = validateScrobbleFields(cleanArtist, cleanTrack, cleanAlbum)
         if (validationError != null) {
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = validationError,
-                bannerIsError = true,
-            )
+            emitFeedback(validationError, FeedbackSeverity.ERROR)
             return
         }
 
@@ -593,26 +612,25 @@ class MainViewModel(
 
             if (!active.scrobbled) {
                 container.tracker.editCurrent(cleanArtist, cleanTrack, cleanAlbum)
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = if (rememberRule) {
+                emitFeedback(
+                    if (rememberRule) {
                         "Updated track tags and saved rule for future plays"
                     } else {
                         "Updated track tags before scrobbling"
-                    },
-                    bannerIsError = false,
+                    }
                 )
                 return@launch
             }
 
             val scrobbleId = active.committedScrobbleId
             if (scrobbleId.isNullOrBlank()) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = if (rememberRule) {
+                emitFeedback(
+                    message = if (rememberRule) {
                         "Saved rule for future plays. Wait for sync to edit this committed spin."
                     } else {
                         "Wait for this spin to finish syncing before editing."
                     },
-                    bannerIsError = true,
+                    severity = FeedbackSeverity.ERROR,
                 )
                 return@launch
             }
@@ -636,26 +654,25 @@ class MainViewModel(
                     album = updated.album,
                     coverUrl = updated.coverUrl,
                 )
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = if (rememberRule) {
+                emitFeedback(
+                    if (rememberRule) {
                         "Updated scrobble and saved rule for future plays"
                     } else {
                         "Updated scrobble tags"
-                    },
-                    bannerIsError = false,
+                    }
                 )
             } catch (err: ApiException) {
                 if (err.isAuthError) {
                     container.settingsRepository.setAuthExpired(true)
                 }
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = formatScrobbleEditError(err, rememberRule),
-                    bannerIsError = true,
+                emitFeedback(
+                    message = formatScrobbleEditError(err, rememberRule),
+                    severity = FeedbackSeverity.ERROR,
                 )
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = err.message ?: "Could not update scrobble",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = err.message ?: "Could not update scrobble",
+                    severity = FeedbackSeverity.ERROR,
                 )
             }
         }
@@ -673,10 +690,7 @@ class MainViewModel(
         val cleanAlbum = album.trim()
         val validationError = validateScrobbleFields(cleanArtist, cleanTrack, cleanAlbum)
         if (validationError != null) {
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = validationError,
-                bannerIsError = true,
-            )
+            emitFeedback(validationError, FeedbackSeverity.ERROR)
             return
         }
 
@@ -711,26 +725,25 @@ class MainViewModel(
                     album = updated.album,
                     coverUrl = nextCover,
                 )
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = if (rememberRule) {
+                emitFeedback(
+                    if (rememberRule) {
                         "Updated spin and saved rule for future plays"
                     } else {
                         "Updated spin tags"
-                    },
-                    bannerIsError = false,
+                    }
                 )
             } catch (err: ApiException) {
                 if (err.isAuthError) {
                     container.settingsRepository.setAuthExpired(true)
                 }
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = formatScrobbleEditError(err, rememberRule),
-                    bannerIsError = true,
+                emitFeedback(
+                    message = formatScrobbleEditError(err, rememberRule),
+                    severity = FeedbackSeverity.ERROR,
                 )
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = err.message ?: "Could not update scrobble",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = err.message ?: "Could not update scrobble",
+                    severity = FeedbackSeverity.ERROR,
                 )
             }
         }
@@ -757,7 +770,7 @@ class MainViewModel(
         val err2 = validateScrobbleFields(cleanNewArtist, cleanNewTrack, cleanNewAlbum)
         val err = err1 ?: err2
         if (err != null) {
-            _uiState.value = _uiState.value.copy(bannerMessage = err, bannerIsError = true)
+            emitFeedback(err, FeedbackSeverity.ERROR)
             return
         }
 
@@ -778,10 +791,7 @@ class MainViewModel(
                     updatedAtMs = System.currentTimeMillis(),
                 )
             )
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = "Saved simple edit rule",
-                bannerIsError = false,
-            )
+            emitFeedback("Saved simple edit rule")
         }
     }
 
@@ -820,13 +830,13 @@ class MainViewModel(
             extractSourceField = extractSourceField,
         )
         if (validation is RegexValidationResult.Invalid) {
-            _uiState.value = _uiState.value.copy(bannerMessage = validation.message, bannerIsError = true)
+            emitFeedback(validation.message, FeedbackSeverity.ERROR)
             return
         }
         if (!extractMode && !applyToTrack && !applyToArtist && !applyToAlbum && !applyToAlbumArtist) {
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = "Select at least one target field (Track, Artist, Album, or Album artist).",
-                bannerIsError = true,
+            emitFeedback(
+                message = "Select at least one target field (Track, Artist, Album, or Album artist).",
+                severity = FeedbackSeverity.ERROR,
             )
             return
         }
@@ -897,10 +907,7 @@ class MainViewModel(
                     }
                 }
             }
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = "Rule saved. It will apply to new plays as they arrive.$syncNote",
-                bannerIsError = false,
-            )
+            emitFeedback("Rule saved. It will apply to new plays as they arrive.$syncNote")
         }
     }
 
@@ -909,9 +916,9 @@ class MainViewModel(
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken()
             if (!cur.isConnected || token.isNullOrBlank()) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = "Sign in to sync rules with your FediScrobble server.",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = "Sign in to sync rules with your FediScrobble server.",
+                    severity = FeedbackSeverity.ERROR,
                 )
                 return@launch
             }
@@ -987,27 +994,26 @@ class MainViewModel(
                         }
                     }
                 }
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = if (importedCount > 0) {
+                emitFeedback(
+                    if (importedCount > 0) {
                         "Synced $importedCount new rule${if (importedCount == 1) "" else "s"} from server"
                     } else {
                         "Rules are up to date with server (${remoteRules.size} remote)"
-                    },
-                    bannerIsError = false,
+                    }
                 )
             } catch (err: ApiException) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = if (err.statusCode == 404) {
+                emitFeedback(
+                    message = if (err.statusCode == 404) {
                         "This server does not support synced rules. Rules stay saved on this device only."
                     } else {
                         err.message
                     },
-                    bannerIsError = err.statusCode != 404,
+                    severity = if (err.statusCode == 404) FeedbackSeverity.INFO else FeedbackSeverity.ERROR,
                 )
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = err.message ?: "Could not sync rules",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = err.message ?: "Could not sync rules",
+                    severity = FeedbackSeverity.ERROR,
                 )
             }
         }
@@ -1061,14 +1067,11 @@ class MainViewModel(
                 } else {
                     ""
                 }
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = "Imported ${parsed.simpleRules.size} simple & ${parsed.regexRules.size} regex rules$skippedNote",
-                    bannerIsError = false,
-                )
+                emitFeedback("Imported ${parsed.simpleRules.size} simple & ${parsed.regexRules.size} regex rules$skippedNote")
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = "Import failed: ${err.message ?: "invalid JSON"}",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = "Import failed: ${err.message ?: "invalid JSON"}",
+                    severity = FeedbackSeverity.ERROR,
                 )
             }
         }
@@ -1098,19 +1101,13 @@ class MainViewModel(
             else -> entry.normalizedArtist.isNotBlank()
         }
         if (!hasTarget) {
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = "Enter a valid target to block.",
-                bannerIsError = true,
-            )
+            emitFeedback("Enter a valid target to block.", FeedbackSeverity.ERROR)
             return
         }
 
         viewModelScope.launch {
             container.database.blocklistDao().upsert(entry)
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = "Added blocklist entry (${BlocklistEngine.describeAction(entry.action)})",
-                bannerIsError = false,
-            )
+            emitFeedback("Added blocklist entry (${BlocklistEngine.describeAction(entry.action)})")
         }
     }
 
@@ -1154,10 +1151,7 @@ class MainViewModel(
     fun clearLocalLog() {
         viewModelScope.launch {
             container.database.localScrobbleLogDao().clearAll()
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = "Cleared local scrobble log",
-                bannerIsError = false,
-            )
+            emitFeedback("Cleared local scrobble log")
         }
     }
 
@@ -1207,14 +1201,13 @@ class MainViewModel(
                 } else {
                     ""
                 }
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = "Restored backup: ${parsed.playerRules.size} players, ${parsed.simpleRules.size} simple, ${parsed.regexRules.size} regex, ${parsed.blocklistEntries.size} blocklist$skippedNote",
-                    bannerIsError = false,
+                emitFeedback(
+                    "Restored backup: ${parsed.playerRules.size} players, ${parsed.simpleRules.size} simple, ${parsed.regexRules.size} regex, ${parsed.blocklistEntries.size} blocklist$skippedNote"
                 )
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = "Backup restore failed: ${err.message ?: "invalid JSON"}",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = "Backup restore failed: ${err.message ?: "invalid JSON"}",
+                    severity = FeedbackSeverity.ERROR,
                 )
             }
         }
@@ -1628,9 +1621,15 @@ class MainViewModel(
             val token = container.tokenStore.getToken() ?: return@launch
             runCatching {
                 container.api.setFeedback(cur.serverOrigin, token, item.id, nextLoved, item.artist, item.track, item.album)
-            }.onFailure {
+            }.onFailure { err ->
                 _historyState.value = _historyState.value.copy(
                     items = _historyState.value.items.map { if (it.id == item.id) it.copy(loved = !nextLoved) else it }
+                )
+                emitFeedback(
+                    message = err.message ?: "Could not update love",
+                    severity = FeedbackSeverity.ERROR,
+                    actionLabel = "Retry",
+                    onAction = { toggleHistorySpinLove(item) },
                 )
             }
         }
@@ -1651,6 +1650,17 @@ class MainViewModel(
                         }
                     }
                 )
+                emitFeedback("Updated \"${updated.track}\"")
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                emitFeedback(
+                    message = err.message ?: "Could not update scrobble",
+                    severity = FeedbackSeverity.ERROR,
+                    actionLabel = "Retry",
+                    onAction = { editHistorySpin(item, artist, track, album) },
+                )
             }
         }
     }
@@ -1664,6 +1674,17 @@ class MainViewModel(
                 container.api.deleteListen(cur.serverOrigin, token, item.id, epochSec)
                 _historyState.value = _historyState.value.copy(
                     items = _historyState.value.items.filterNot { it.id == item.id }
+                )
+                emitFeedback("Deleted \"${item.track}\"")
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                emitFeedback(
+                    message = err.message ?: "Delete failed",
+                    severity = FeedbackSeverity.ERROR,
+                    actionLabel = "Retry",
+                    onAction = { deleteHistorySpin(item) },
                 )
             }
         }
@@ -2231,14 +2252,13 @@ class MainViewModel(
                     comment = comment,
                     postToMastodon = postToMastodon,
                 )
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = if (res.mastodonUrl != null) "Shared spin & posted to ${cur.instanceDomain}" else "Shared spin to followers",
-                    bannerIsError = false,
+                emitFeedback(
+                    if (res.mastodonUrl != null) "Shared spin & posted to ${cur.instanceDomain}" else "Shared spin to followers"
                 )
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = err.message ?: "Could not share spin",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = err.message ?: "Could not share spin",
+                    severity = FeedbackSeverity.ERROR,
                 )
             }
         }
@@ -2256,14 +2276,13 @@ class MainViewModel(
                     comment = comment,
                     postToMastodon = postToMastodon,
                 )
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = if (res.mastodonUrl != null) "Shared spin & posted to ${cur.instanceDomain}" else "Shared spin to followers",
-                    bannerIsError = false,
+                emitFeedback(
+                    if (res.mastodonUrl != null) "Shared spin & posted to ${cur.instanceDomain}" else "Shared spin to followers"
                 )
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = err.message ?: "Could not share spin",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = err.message ?: "Could not share spin",
+                    severity = FeedbackSeverity.ERROR,
                 )
             }
         }
@@ -2287,9 +2306,9 @@ class MainViewModel(
                 )
             } catch (err: Exception) {
                 container.database.cachedSpinDao().setLoved(spin.id, !nextLoved)
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = err.message ?: "Could not update love",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = err.message ?: "Could not update love",
+                    severity = FeedbackSeverity.ERROR,
                 )
             }
         }
@@ -2308,14 +2327,11 @@ class MainViewModel(
                     listenedAtEpochSec = epochSec,
                 )
                 container.database.cachedSpinDao().deleteById(spin.id)
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = "Deleted \"${spin.track}\"",
-                    bannerIsError = false,
-                )
+                emitFeedback("Deleted \"${spin.track}\"")
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = err.message ?: "Delete failed",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = err.message ?: "Delete failed",
+                    severity = FeedbackSeverity.ERROR,
                 )
             }
         }
@@ -2384,14 +2400,11 @@ class MainViewModel(
             try {
                 val res = container.api.updateVisibility(cur.serverOrigin, token, visibility)
                 container.settingsRepository.setVisibilityState(res.defaultVisibility, res.requireFollowApproval)
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = "Default scope updated to ${res.defaultVisibility}",
-                    bannerIsError = false,
-                )
+                emitFeedback("Default scope updated to ${res.defaultVisibility}")
             } catch (err: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    bannerMessage = err.message ?: "Failed to update visibility",
-                    bannerIsError = true,
+                emitFeedback(
+                    message = err.message ?: "Failed to update visibility",
+                    severity = FeedbackSeverity.ERROR,
                 )
             }
         }
@@ -2399,20 +2412,14 @@ class MainViewModel(
 
     fun syncNow() {
         container.enqueueSync()
-        _uiState.value = _uiState.value.copy(
-            bannerMessage = "Queued offline sync",
-            bannerIsError = false,
-        )
+        emitFeedback("Queued offline sync")
     }
 
     fun retryPendingItem(id: Long) {
         viewModelScope.launch {
             container.database.pendingScrobbleDao().resetAttempts(id)
             container.enqueueSync()
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = "Retrying queued spin",
-                bannerIsError = false,
-            )
+            emitFeedback("Retrying queued spin")
         }
     }
 
@@ -2420,10 +2427,7 @@ class MainViewModel(
         viewModelScope.launch {
             container.database.pendingScrobbleDao().resetAllFailed()
             container.enqueueSync()
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = "Retrying failed spins",
-                bannerIsError = false,
-            )
+            emitFeedback("Retrying failed spins")
         }
     }
 
@@ -2440,10 +2444,7 @@ class MainViewModel(
                 album = cleanAlbum,
             )
             container.enqueueSync()
-            _uiState.value = _uiState.value.copy(
-                bannerMessage = "Updated tags and queued retry",
-                bannerIsError = false,
-            )
+            emitFeedback("Updated tags and queued retry")
         }
     }
 

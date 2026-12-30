@@ -79,9 +79,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.fediscrobble.android.scrobble.DigestSchedulePlanner
 import app.fediscrobble.android.scrobble.OngoingNotificationManager
+import app.fediscrobble.android.ui.FeedbackEvent
+import app.fediscrobble.android.ui.FeedbackSeverity
 import app.fediscrobble.android.ui.MainViewModel
 import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
+import app.fediscrobble.android.ui.components.FEEDBACK_AUTO_DISMISS_MS
+import app.fediscrobble.android.ui.components.FloatingFeedbackOverlay
 import app.fediscrobble.android.ui.components.PendingQueueSheet
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.screens.AutomationSettingsScreen
@@ -109,6 +113,7 @@ import app.fediscrobble.android.ui.theme.LocalFediColors
 import app.fediscrobble.android.ui.theme.resolveEffectiveIsLight
 import app.fediscrobble.android.ui.widget.WidgetRenderer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -312,6 +317,15 @@ internal fun FediScrobbleRoot(
     var showNetworkProxy by rememberSaveable { mutableStateOf(false) }
     var pendingBackupImportJson by remember { mutableStateOf<String?>(null) }
     var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val activeFeedback by viewModel.activeFeedback.collectAsState()
+
+    LaunchedEffect(activeFeedback?.id) {
+        val current = activeFeedback ?: return@LaunchedEffect
+        if (!current.isError) {
+            delay(FEEDBACK_AUTO_DISMISS_MS)
+            viewModel.dismissFeedback(current.id)
+        }
+    }
 
     fun closeAllSettingsSubScreens() {
         showTagRules = false
@@ -352,9 +366,9 @@ internal fun FediScrobbleRoot(
             deferred?.invoke() ?: viewModel.setShowOngoingNotification(true)
         } else {
             viewModel.setShowOngoingNotification(false)
-            viewModel.setBanner(
-                "Notification permission was denied. Enable notifications in Android settings to receive scrobble or digest notifications.",
-                isError = true,
+            viewModel.emitFeedback(
+                message = "Notification permission was denied. Enable notifications in Android settings to receive scrobble or digest notifications.",
+                severity = FeedbackSeverity.ERROR,
             )
         }
     }
@@ -382,9 +396,9 @@ internal fun FediScrobbleRoot(
                             stream.write(jsonText.toByteArray(Charsets.UTF_8))
                         }
                     }
-                    viewModel.setBanner("Exported tag rules JSON")
+                    viewModel.emitFeedback("Exported tag rules JSON")
                 }.onFailure {
-                    viewModel.setBanner("Could not export tag rules: ${it.message}", isError = true)
+                    viewModel.emitFeedback("Could not export tag rules: ${it.message}", FeedbackSeverity.ERROR)
                 }
             }
         }
@@ -419,9 +433,9 @@ internal fun FediScrobbleRoot(
                             stream.write(csvText.toByteArray(Charsets.UTF_8))
                         }
                     }
-                    viewModel.setBanner("Exported local scrobble log CSV")
+                    viewModel.emitFeedback("Exported local scrobble log CSV")
                 }.onFailure {
-                    viewModel.setBanner("CSV export failed: ${it.message}", isError = true)
+                    viewModel.emitFeedback("CSV export failed: ${it.message}", FeedbackSeverity.ERROR)
                 }
             }
         }
@@ -439,9 +453,9 @@ internal fun FediScrobbleRoot(
                             stream.write(jsonlText.toByteArray(Charsets.UTF_8))
                         }
                     }
-                    viewModel.setBanner("Exported local scrobble log JSONL")
+                    viewModel.emitFeedback("Exported local scrobble log JSONL")
                 }.onFailure {
-                    viewModel.setBanner("JSONL export failed: ${it.message}", isError = true)
+                    viewModel.emitFeedback("JSONL export failed: ${it.message}", FeedbackSeverity.ERROR)
                 }
             }
         }
@@ -459,9 +473,9 @@ internal fun FediScrobbleRoot(
                             stream.write(jsonText.toByteArray(Charsets.UTF_8))
                         }
                     }
-                    viewModel.setBanner("Exported FediScrobble backup JSON")
+                    viewModel.emitFeedback("Exported FediScrobble backup JSON")
                 }.onFailure {
-                    viewModel.setBanner("Backup export failed: ${it.message}", isError = true)
+                    viewModel.emitFeedback("Backup export failed: ${it.message}", FeedbackSeverity.ERROR)
                 }
             }
         }
@@ -480,7 +494,7 @@ internal fun FediScrobbleRoot(
                 if (raw != null) {
                     pendingBackupImportJson = raw
                 } else {
-                    viewModel.setBanner("Could not read selected backup file", isError = true)
+                    viewModel.emitFeedback("Could not read selected backup file", FeedbackSeverity.ERROR)
                 }
             }
         }
@@ -497,32 +511,56 @@ internal fun FediScrobbleRoot(
         }
     }
 
-    if (!settings.isConnected || !settings.onboardingCompleted) {
-        OnboardingScreen(
-            settings = settings,
-            uiState = uiState,
-            listenerGranted = listenerGranted,
-            onSignInWithFediverse = viewModel::startOneTapSignIn,
-            onConnectToken = viewModel::connectWithManualToken,
-            onRecheckPermission = viewModel::recheckPermissions,
-            onFinish = viewModel::finishOnboarding,
-            onDismissBanner = viewModel::clearBanner,
-            batteryUnrestricted = batteryUnrestricted,
-        )
-        return
+    val inOnboarding = !settings.isConnected || !settings.onboardingCompleted
+    val activeRouteKey = when {
+        inOnboarding -> "onboarding"
+        showTagRules -> "tag_rules"
+        showBlocklist -> "blocklist"
+        showLocalLogBackup -> "local_log_backup"
+        showMusicRecognition -> "music_recognition"
+        showOfflineQueueSystem -> "offline_queue_system"
+        showAutomation -> "automation"
+        showNetworkProxy -> "network_proxy"
+        showCollage -> "collage"
+        showHistory -> "history"
+        showSearch -> "search"
+        showSettings -> "settings"
+        else -> "tab_${currentTab.name}"
     }
 
-    when {
-        showTagRules -> {
-            BackHandler { showTagRules = false }
-            TagRulesScreen(
-                simpleRules = simpleTagRules,
-                regexRules = regexTagRules,
-                players = players,
-                uiState = uiState,
-                onBack = { showTagRules = false },
-                onDismissBanner = viewModel::clearBanner,
-                onSaveSimpleRule = viewModel::saveSimpleTagRule,
+    var previousRouteKey by remember { mutableStateOf(activeRouteKey) }
+    LaunchedEffect(activeRouteKey) {
+        if (previousRouteKey != activeRouteKey) {
+            previousRouteKey = activeRouteKey
+            viewModel.clearFeedback()
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        when {
+            inOnboarding -> {
+                OnboardingScreen(
+                    settings = settings,
+                    uiState = uiState,
+                    listenerGranted = listenerGranted,
+                    onSignInWithFediverse = viewModel::startOneTapSignIn,
+                    onConnectToken = viewModel::connectWithManualToken,
+                    onRecheckPermission = viewModel::recheckPermissions,
+                    onFinish = viewModel::finishOnboarding,
+                    batteryUnrestricted = batteryUnrestricted,
+                )
+            }
+
+            showTagRules -> {
+                BackHandler { showTagRules = false }
+                TagRulesScreen(
+                    simpleRules = simpleTagRules,
+                    regexRules = regexTagRules,
+                    players = players,
+                    onBack = { showTagRules = false },
+                    onSaveSimpleRule = viewModel::saveSimpleTagRule,
                 onToggleSimpleRule = viewModel::toggleSimpleTagRule,
                 onDeleteSimpleRule = viewModel::deleteSimpleTagRule,
                 onSaveRegexRule = { existingId, name, pattern, replacement, track, artist, album, cs, pkg, enabled ->
@@ -586,9 +624,7 @@ internal fun FediScrobbleRoot(
                 localLogEnabled = settings.localLogEnabled,
                 localLogCount = localLogCount,
                 recentLogEntries = localLogEntries,
-                uiState = uiState,
                 onBack = { showLocalLogBackup = false },
-                onDismissBanner = viewModel::clearBanner,
                 onToggleLocalLog = viewModel::setLocalLogEnabled,
                 onExportCsv = { exportCsvLauncher.launch("fediscrobble-log.csv") },
                 onExportJsonl = { exportJsonlLauncher.launch("fediscrobble-log.jsonl") },
@@ -636,6 +672,7 @@ internal fun FediScrobbleRoot(
                 onToggleAutomationRequireSecret = viewModel::setAutomationRequireSecret,
                 onRotateAutomationSecret = viewModel::rotateAutomationSecret,
                 onClearAutomationSecret = viewModel::clearAutomationSecret,
+                onAutomationSecretCopied = { viewModel.emitFeedback("Automation secret copied to clipboard") },
             )
         }
 
@@ -659,7 +696,7 @@ internal fun FediScrobbleRoot(
                 state = collageState,
                 onBack = { showCollage = false },
                 onGenerate = { spec -> viewModel.generateCollage(spec) },
-                onShareError = { msg -> viewModel.setBanner(msg, isError = true) },
+                onShareError = { msg -> viewModel.emitFeedback(msg, FeedbackSeverity.ERROR) },
                 onRefresh = { viewModel.generateCollage(collageState.spec, forceRefresh = true) },
             )
         }
@@ -788,10 +825,7 @@ internal fun FediScrobbleRoot(
         }
 
         else -> {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val useRail = maxWidth >= 600.dp
-
-                Row(modifier = Modifier.fillMaxSize()) {
+            Row(modifier = Modifier.fillMaxSize()) {
                     if (useRail) {
                         NavigationRail(
                             containerColor = FediColors.Surface.copy(alpha = 0.96f),
@@ -918,7 +952,6 @@ internal fun FediScrobbleRoot(
                                 onToggleSpinLove = viewModel::toggleSpinLove,
                                 onDeleteSpin = viewModel::deleteSpin,
                                 onOpenSettingsForReauth = { showSettings = true },
-                                onDismissBanner = viewModel::clearBanner,
                                 onBlockTarget = { kind, artist, track, album, pkg, action ->
                                     viewModel.addBlocklistEntry(kind, artist, track, album, pkg, action)
                                 },
@@ -926,7 +959,7 @@ internal fun FediScrobbleRoot(
                                 onConsumeNotificationEdit = viewModel::clearNotificationEditRequest,
                                 pendingNotificationBlock = pendingNotifBlock,
                                 onConsumeNotificationBlock = viewModel::clearNotificationBlockRequest,
-                                onShowStaleTrackNotice = { msg -> viewModel.setBanner(msg) },
+                                onShowStaleTrackNotice = { msg -> viewModel.emitFeedback(msg) },
                                 onOpenHistory = { showHistory = true },
                                 onOpenEntityInfo = viewModel::openEntityInfo,
                                 diagnostics = diagnostics,
@@ -977,6 +1010,23 @@ internal fun FediScrobbleRoot(
                 }
             }
         }
+
+        val feedbackBottomOffset = when {
+            inOnboarding -> 16.dp
+            showBlocklist || showTagRules -> 84.dp
+            showLocalLogBackup || showMusicRecognition || showOfflineQueueSystem || showAutomation || showNetworkProxy || showCollage || showHistory || showSearch || showSettings -> 16.dp
+            !useRail -> 92.dp
+            else -> 16.dp
+        }
+
+        if (!showPendingQueueSheet) {
+            FloatingFeedbackOverlay(
+                event = activeFeedback,
+                onDismiss = viewModel::clearFeedback,
+                bottomOffset = feedbackBottomOffset,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
     }
 
     if (entityInfoState.target != null) {
@@ -997,12 +1047,17 @@ internal fun FediScrobbleRoot(
     if (showPendingQueueSheet) {
         PendingQueueSheet(
             items = pendingScrobbles,
-            onDismiss = { showPendingQueueSheet = false },
+            onDismiss = {
+                showPendingQueueSheet = false
+                viewModel.clearFeedback()
+            },
             onSyncNow = viewModel::syncNow,
             onRetryAll = viewModel::retryAllFailed,
             onRetryItem = viewModel::retryPendingItem,
             onEditAndRetry = viewModel::editAndRetryPendingItem,
             onDeleteItem = viewModel::deletePendingItem,
+            feedback = activeFeedback,
+            onDismissFeedback = viewModel::clearFeedback,
         )
     }
 

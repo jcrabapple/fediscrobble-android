@@ -48,8 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.local.LocalScrobbleLogEntity
-import app.fediscrobble.android.ui.TurntableUiState
-import app.fediscrobble.android.ui.components.FeedbackBanner
 import app.fediscrobble.android.ui.theme.FediColors
 import java.time.Instant
 import java.time.ZoneId
@@ -61,9 +59,7 @@ fun LocalLogBackupScreen(
     localLogEnabled: Boolean,
     localLogCount: Int,
     recentLogEntries: List<LocalScrobbleLogEntity>,
-    uiState: TurntableUiState,
     onBack: () -> Unit,
-    onDismissBanner: () -> Unit,
     onToggleLocalLog: (Boolean) -> Unit,
     onExportCsv: () -> Unit,
     onExportJsonl: () -> Unit,
@@ -110,16 +106,6 @@ fun LocalLogBackupScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                if (!uiState.bannerMessage.isNullOrBlank()) {
-                    item("banner") {
-                        FeedbackBanner(
-                            message = uiState.bannerMessage,
-                            isError = uiState.bannerIsError,
-                            onDismiss = onDismissBanner,
-                        )
-                    }
-                }
-
                 item("backup_card") {
                     Surface(
                         shape = FediColors.PanelShape,

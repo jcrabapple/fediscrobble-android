@@ -10,7 +10,6 @@ import androidx.compose.ui.test.performScrollToNode
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.ui.DiscoveredPlayerUi
-import app.fediscrobble.android.ui.TurntableUiState
 import app.fediscrobble.android.ui.screens.TagRulesScreen
 import app.fediscrobble.android.ui.theme.FediScrobbleTheme
 import org.junit.Assert.assertTrue
@@ -81,9 +80,7 @@ class TagRulesScreenTest {
                     simpleRules = simpleRules,
                     regexRules = regexRules,
                     players = players,
-                    uiState = TurntableUiState(),
                     onBack = {},
-                    onDismissBanner = {},
                     onSaveSimpleRule = { _, _, _, _, _, _, _, _ -> },
                     onToggleSimpleRule = { _, _ -> },
                     onDeleteSimpleRule = {},
