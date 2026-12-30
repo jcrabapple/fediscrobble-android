@@ -31,7 +31,12 @@ data class AppSettings(
     val scrobblingPaused: Boolean = false,
     val privateSession: Boolean = false,
     val thresholdPercent: Int = 50,
+    val minDurationSeconds: Int = DEFAULT_MIN_DURATION_SECONDS,
+    val maxDelaySeconds: Int = DEFAULT_MAX_DELAY_SECONDS,
     val cleanYouTubeTags: Boolean = true,
+    val cleanSpotifySmartShuffle: Boolean = true,
+    val scrobbleSpotifyNonMusic: Boolean = false,
+    val scrobbleRemotePlayback: Boolean = false,
     val onboardingCompleted: Boolean = false,
     val authExpired: Boolean = false,
     val pendingPkceVerifier: String? = null,
@@ -69,6 +74,12 @@ data class AppSettings(
 
     companion object {
         const val DEFAULT_ORIGIN = "https://fediscrobble.app"
+        const val DEFAULT_MIN_DURATION_SECONDS = 30
+        const val MIN_DURATION_MIN_SECONDS = 10
+        const val MIN_DURATION_MAX_SECONDS = 120
+        const val DEFAULT_MAX_DELAY_SECONDS = 240
+        const val MAX_DELAY_MIN_SECONDS = 30
+        const val MAX_DELAY_MAX_SECONDS = 480
         const val THEME_NOCTURNAL = "nocturnal"
         const val THEME_DARK = "dark"
         const val THEME_LIGHT = "light"
@@ -94,7 +105,12 @@ class SettingsRepository(private val context: Context) {
         val SCROBBLING_PAUSED = booleanPreferencesKey("scrobbling_paused")
         val PRIVATE_SESSION = booleanPreferencesKey("private_session")
         val THRESHOLD_PERCENT = intPreferencesKey("threshold_percent")
+        val MIN_DURATION_SECONDS = intPreferencesKey("min_duration_seconds")
+        val MAX_DELAY_SECONDS = intPreferencesKey("max_delay_seconds")
         val CLEAN_YOUTUBE_TAGS = booleanPreferencesKey("clean_youtube_tags")
+        val CLEAN_SPOTIFY_SMART_SHUFFLE = booleanPreferencesKey("clean_spotify_smart_shuffle")
+        val SCROBBLE_SPOTIFY_NON_MUSIC = booleanPreferencesKey("scrobble_spotify_non_music")
+        val SCROBBLE_REMOTE_PLAYBACK = booleanPreferencesKey("scrobble_remote_playback")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val AUTH_EXPIRED = booleanPreferencesKey("auth_expired")
         val PENDING_PKCE_VERIFIER = stringPreferencesKey("pending_pkce_verifier")
@@ -146,7 +162,14 @@ class SettingsRepository(private val context: Context) {
             scrobblingPaused = prefs[Keys.SCROBBLING_PAUSED] ?: false,
             privateSession = prefs[Keys.PRIVATE_SESSION] ?: false,
             thresholdPercent = (prefs[Keys.THRESHOLD_PERCENT] ?: 50).coerceIn(30, 90),
+            minDurationSeconds = (prefs[Keys.MIN_DURATION_SECONDS] ?: AppSettings.DEFAULT_MIN_DURATION_SECONDS)
+                .coerceIn(AppSettings.MIN_DURATION_MIN_SECONDS, AppSettings.MIN_DURATION_MAX_SECONDS),
+            maxDelaySeconds = (prefs[Keys.MAX_DELAY_SECONDS] ?: AppSettings.DEFAULT_MAX_DELAY_SECONDS)
+                .coerceIn(AppSettings.MAX_DELAY_MIN_SECONDS, AppSettings.MAX_DELAY_MAX_SECONDS),
             cleanYouTubeTags = prefs[Keys.CLEAN_YOUTUBE_TAGS] ?: true,
+            cleanSpotifySmartShuffle = prefs[Keys.CLEAN_SPOTIFY_SMART_SHUFFLE] ?: true,
+            scrobbleSpotifyNonMusic = prefs[Keys.SCROBBLE_SPOTIFY_NON_MUSIC] ?: false,
+            scrobbleRemotePlayback = prefs[Keys.SCROBBLE_REMOTE_PLAYBACK] ?: false,
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             authExpired = prefs[Keys.AUTH_EXPIRED] ?: false,
             pendingPkceVerifier = prefs[Keys.PENDING_PKCE_VERIFIER],
@@ -268,9 +291,45 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setMinDurationSeconds(seconds: Int) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.MIN_DURATION_SECONDS] = seconds.coerceIn(
+                AppSettings.MIN_DURATION_MIN_SECONDS,
+                AppSettings.MIN_DURATION_MAX_SECONDS,
+            )
+        }
+    }
+
+    suspend fun setMaxDelaySeconds(seconds: Int) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.MAX_DELAY_SECONDS] = seconds.coerceIn(
+                AppSettings.MAX_DELAY_MIN_SECONDS,
+                AppSettings.MAX_DELAY_MAX_SECONDS,
+            )
+        }
+    }
+
     suspend fun setCleanYouTubeTags(clean: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.CLEAN_YOUTUBE_TAGS] = clean
+        }
+    }
+
+    suspend fun setCleanSpotifySmartShuffle(clean: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.CLEAN_SPOTIFY_SMART_SHUFFLE] = clean
+        }
+    }
+
+    suspend fun setScrobbleSpotifyNonMusic(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SCROBBLE_SPOTIFY_NON_MUSIC] = enabled
+        }
+    }
+
+    suspend fun setScrobbleRemotePlayback(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SCROBBLE_REMOTE_PLAYBACK] = enabled
         }
     }
 
@@ -439,7 +498,18 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SCROBBLING_PAUSED] = restored.scrobblingPaused
             prefs[Keys.PRIVATE_SESSION] = restored.privateSession
             prefs[Keys.THRESHOLD_PERCENT] = restored.thresholdPercent.coerceIn(30, 90)
+            prefs[Keys.MIN_DURATION_SECONDS] = restored.minDurationSeconds.coerceIn(
+                AppSettings.MIN_DURATION_MIN_SECONDS,
+                AppSettings.MIN_DURATION_MAX_SECONDS,
+            )
+            prefs[Keys.MAX_DELAY_SECONDS] = restored.maxDelaySeconds.coerceIn(
+                AppSettings.MAX_DELAY_MIN_SECONDS,
+                AppSettings.MAX_DELAY_MAX_SECONDS,
+            )
             prefs[Keys.CLEAN_YOUTUBE_TAGS] = restored.cleanYouTubeTags
+            prefs[Keys.CLEAN_SPOTIFY_SMART_SHUFFLE] = restored.cleanSpotifySmartShuffle
+            prefs[Keys.SCROBBLE_SPOTIFY_NON_MUSIC] = restored.scrobbleSpotifyNonMusic
+            prefs[Keys.SCROBBLE_REMOTE_PLAYBACK] = restored.scrobbleRemotePlayback
             prefs[Keys.SHOW_ONGOING_NOTIFICATION] = restored.showOngoingNotification
             prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] = restored.notificationShowBlockAction
             prefs[Keys.RECOGNITION_SCROBBLING_ENABLED] = restored.recognitionScrobblingEnabled
@@ -535,7 +605,12 @@ data class RestorableSettings(
     val scrobblingPaused: Boolean = false,
     val privateSession: Boolean = false,
     val thresholdPercent: Int = 50,
+    val minDurationSeconds: Int = AppSettings.DEFAULT_MIN_DURATION_SECONDS,
+    val maxDelaySeconds: Int = AppSettings.DEFAULT_MAX_DELAY_SECONDS,
     val cleanYouTubeTags: Boolean = true,
+    val cleanSpotifySmartShuffle: Boolean = true,
+    val scrobbleSpotifyNonMusic: Boolean = false,
+    val scrobbleRemotePlayback: Boolean = false,
     val showOngoingNotification: Boolean = false,
     val notificationShowBlockAction: Boolean = false,
     val recognitionScrobblingEnabled: Boolean = false,

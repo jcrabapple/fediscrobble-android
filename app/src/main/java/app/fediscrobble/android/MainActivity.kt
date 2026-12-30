@@ -720,7 +720,12 @@ private fun FediScrobbleRoot(
                 onUpdateVisibility = viewModel::updateDefaultVisibility,
                 onTogglePaused = viewModel::togglePaused,
                 onThresholdChanged = viewModel::setThresholdPercent,
+                onMinDurationChanged = viewModel::setMinDurationSeconds,
+                onMaxDelayChanged = viewModel::setMaxDelaySeconds,
                 onCleanYouTubeChanged = viewModel::setCleanYouTubeTags,
+                onCleanSpotifySmartShuffleChanged = viewModel::setCleanSpotifySmartShuffle,
+                onScrobbleSpotifyNonMusicChanged = viewModel::setScrobbleSpotifyNonMusic,
+                onScrobbleRemotePlaybackChanged = viewModel::setScrobbleRemotePlayback,
                 onSignOut = {
                     showSettings = false
                     showPendingQueueSheet = false

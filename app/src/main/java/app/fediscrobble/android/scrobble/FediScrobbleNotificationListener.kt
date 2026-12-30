@@ -8,6 +8,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -225,6 +226,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                 album = recognized.album,
                 packageName = recognized.packageName,
                 cleanYouTubeTags = settings.cleanYouTubeTags,
+                cleanSpotifySmartShuffle = false,
                 regexRules = regexSnapshot,
                 simpleRules = simpleSnapshot,
             )
@@ -332,6 +334,14 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                         scope.launch { evaluateActiveSessions() }
                     }
 
+                    override fun onExtrasChanged(extras: Bundle?) {
+                        scope.launch { evaluateActiveSessions() }
+                    }
+
+                    override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) {
+                        scope.launch { evaluateActiveSessions() }
+                    }
+
                     override fun onSessionDestroyed() {
                         scope.launch {
                             synchronized(callbacksLock) {
@@ -388,22 +398,21 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             if (ctrl.packageName == packageName) continue
             val rule = container.database.playerRuleDao().getByPackage(ctrl.packageName)
             val enabled = rule?.enabled ?: PlayerCatalog.isAutoEnabledByDefault(ctrl.packageName)
-            if (enabled) {
-                chosen = ctrl
-                chosenEnabled = true
-                break
+            if (!enabled) continue
+            if (MediaSessionFilter.shouldSkipController(
+                    controller = ctrl,
+                    scrobbleSpotifyNonMusic = latestSettings.scrobbleSpotifyNonMusic,
+                    scrobbleRemotePlayback = latestSettings.scrobbleRemotePlayback,
+                )
+            ) {
+                continue
             }
+            chosen = ctrl
+            chosenEnabled = true
+            break
         }
 
-        val config = TrackerConfig(
-            paused = latestSettings.scrobblingPaused,
-            privateSession = latestSettings.privateSession,
-            thresholdPercent = latestSettings.thresholdPercent,
-            cleanYouTubeTags = latestSettings.cleanYouTubeTags,
-            simpleRules = latestSimpleRules,
-            regexRules = latestRegexRules,
-            blocklistEntries = latestBlocklist,
-        )
+        val config = currentTrackerConfig()
 
         if (chosen == null || !chosenEnabled) {
             ListenerStateBus.update { it.copy(activePackage = null, activeAppName = null) }
@@ -423,37 +432,27 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             it.copy(activePackage = chosen.packageName, activeAppName = appLabel)
         }
 
-        val meta = chosen.metadata
-        val state = chosen.playbackState
+        val meta = runCatching { chosen.metadata }.getOrNull()
+        val state = runCatching { chosen.playbackState }.getOrNull()
+        val chosenExtras = runCatching { chosen.extras }.getOrNull()
         val isPlaying = isPlayingState(state?.state)
-        val extras = MetadataExtrasExtractor.extract(meta, chosen.extras)
-        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            ?: extras.albumArtist.takeIf { it.isNotBlank() }
-            ?: ""
-        val track = meta?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
-        val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
-        val durationMs = (meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
+        val extras = MetadataExtrasExtractor.extract(meta, chosenExtras)
         val positionMs = (state?.position ?: 0L).coerceAtLeast(0L)
-
-        val snapshot = if (artist.isNotBlank() && track.isNotBlank()) {
-            MediaSnapshot(
-                packageName = chosen.packageName,
-                appName = appLabel,
-                artist = artist,
-                track = track,
-                album = album,
-                durationMs = durationMs,
-                albumArtist = extras.albumArtist,
-                recordingMbid = extras.recordingMbid,
-                releaseMbid = extras.releaseMbid,
-                trackMbid = extras.trackMbid,
-                artistMbids = extras.artistMbids,
-                isrc = extras.isrc,
-                originUrl = extras.originUrl,
-            )
-        } else {
-            null
-        }
+        val snapshot = buildSnapshotIfAllowed(
+            packageName = chosen.packageName,
+            appName = appLabel,
+            metadata = meta,
+            controllerExtras = chosenExtras,
+            playbackStateExtras = runCatching { state?.extras }.getOrNull(),
+            controllerTag = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                runCatching { chosen.tag }.getOrNull()
+            } else {
+                null
+            },
+            playbackType = runCatching { chosen.playbackInfo?.playbackType }.getOrNull(),
+            settings = latestSettings,
+            extractedExtras = extras,
+        )
 
         val effects = container.tracker.updatePlayback(snapshot, isPlaying, positionMs, config)
         handleEffects(effects)
@@ -534,21 +533,26 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         }
     }
 
+    private fun currentTrackerConfig(): TrackerConfig = TrackerConfig(
+        paused = latestSettings.scrobblingPaused,
+        privateSession = latestSettings.privateSession,
+        thresholdPercent = latestSettings.thresholdPercent,
+        minDurationSeconds = latestSettings.minDurationSeconds,
+        maxDelaySeconds = latestSettings.maxDelaySeconds,
+        cleanYouTubeTags = latestSettings.cleanYouTubeTags,
+        cleanSpotifySmartShuffle = latestSettings.cleanSpotifySmartShuffle,
+        simpleRules = latestSimpleRules,
+        regexRules = latestRegexRules,
+        blocklistEntries = latestBlocklist,
+    )
+
     private fun startTicker() {
         if (tickerJob?.isActive == true) return
         tickerJob = scope.launch {
             try {
                 while (isActive) {
                     delay(1_000L)
-                    val config = TrackerConfig(
-                        paused = latestSettings.scrobblingPaused,
-                        privateSession = latestSettings.privateSession,
-                        thresholdPercent = latestSettings.thresholdPercent,
-                        cleanYouTubeTags = latestSettings.cleanYouTubeTags,
-                        simpleRules = latestSimpleRules,
-                        regexRules = latestRegexRules,
-                        blocklistEntries = latestBlocklist,
-                    )
+                    val config = currentTrackerConfig()
                     val effects = container.tracker.tick(config)
                     handleEffects(effects)
                     updateOngoingNotification()
@@ -684,6 +688,54 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     }
 
     companion object {
+        internal fun buildSnapshotIfAllowed(
+            packageName: String,
+            appName: String,
+            metadata: MediaMetadata?,
+            controllerExtras: Bundle? = null,
+            playbackStateExtras: Bundle? = null,
+            controllerTag: String? = null,
+            playbackType: Int? = null,
+            settings: AppSettings = AppSettings(),
+            extractedExtras: ExtractedMediaExtras = MetadataExtrasExtractor.extract(metadata, controllerExtras),
+        ): MediaSnapshot? {
+            if (MediaSessionFilter.shouldSkipSession(
+                    packageName = packageName,
+                    metadata = metadata,
+                    controllerTag = controllerTag,
+                    playbackType = playbackType,
+                    controllerExtras = controllerExtras,
+                    playbackStateExtras = playbackStateExtras,
+                    scrobbleSpotifyNonMusic = settings.scrobbleSpotifyNonMusic,
+                    scrobbleRemotePlayback = settings.scrobbleRemotePlayback,
+                )
+            ) {
+                return null
+            }
+            val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: extractedExtras.albumArtist.takeIf { it.isNotBlank() }
+                ?: ""
+            val track = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
+            val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+            val durationMs = (metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
+            if (artist.isBlank() || track.isBlank()) return null
+            return MediaSnapshot(
+                packageName = packageName,
+                appName = appName,
+                artist = artist,
+                track = track,
+                album = album,
+                durationMs = durationMs,
+                albumArtist = extractedExtras.albumArtist,
+                recordingMbid = extractedExtras.recordingMbid,
+                releaseMbid = extractedExtras.releaseMbid,
+                trackMbid = extractedExtras.trackMbid,
+                artistMbids = extractedExtras.artistMbids,
+                isrc = extractedExtras.isrc,
+                originUrl = extractedExtras.originUrl,
+            )
+        }
+
         internal fun shouldRunTicker(
             active: ActiveTrackUiState?,
             scrobblingPaused: Boolean,

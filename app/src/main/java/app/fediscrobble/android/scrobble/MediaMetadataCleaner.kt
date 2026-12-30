@@ -21,10 +21,17 @@ object MediaMetadataCleaner {
         album: String,
         cleanYouTubeTags: Boolean,
         albumArtist: String = "",
+        cleanSpotifySmartShuffle: Boolean = cleanYouTubeTags,
     ): CleanedMetadata {
-        val cleanArtist = sanitize(
-            if (cleanYouTubeTags) YOUTUBE_TOPIC_RE.replace(artist.trim(), "") else artist.trim()
-        )
+        var workingArtist = artist.trim()
+        if (cleanYouTubeTags) {
+            workingArtist = YOUTUBE_TOPIC_RE.replace(workingArtist, "")
+        }
+        if (cleanSpotifySmartShuffle) {
+            workingArtist = stripSpotifySmartShuffle(workingArtist)
+        }
+        val cleanArtist = sanitize(workingArtist)
+
         var workingTrack = track.trim()
         if (cleanYouTubeTags) {
             repeat(2) {
@@ -33,15 +40,28 @@ object MediaMetadataCleaner {
         }
         val cleanTrack = sanitize(workingTrack)
         val cleanAlbum = sanitize(album.trim())
-        val cleanAlbumArtist = sanitize(
-            if (cleanYouTubeTags) YOUTUBE_TOPIC_RE.replace(albumArtist.trim(), "") else albumArtist.trim()
-        )
+
+        var workingAlbumArtist = albumArtist.trim()
+        if (cleanYouTubeTags) {
+            workingAlbumArtist = YOUTUBE_TOPIC_RE.replace(workingAlbumArtist, "")
+        }
+        if (cleanSpotifySmartShuffle) {
+            workingAlbumArtist = stripSpotifySmartShuffle(workingAlbumArtist)
+        }
+        val cleanAlbumArtist = sanitize(workingAlbumArtist)
         return CleanedMetadata(
             artist = cleanArtist,
             track = cleanTrack,
             album = cleanAlbum,
             albumArtist = cleanAlbumArtist,
         )
+    }
+
+    private fun stripSpotifySmartShuffle(input: String): String {
+        val idx = input.indexOf(" • ")
+        if (idx <= 0) return input
+        val candidate = input.substring(0, idx).trimEnd()
+        return candidate.ifBlank { input }
     }
 
     private fun sanitize(input: String): String {

@@ -99,7 +99,12 @@ class LocalLogAndBackupTest {
             username = "alice",
             defaultVisibility = "unlisted",
             thresholdPercent = 65,
+            minDurationSeconds = 45,
+            maxDelaySeconds = 300,
             cleanYouTubeTags = false,
+            cleanSpotifySmartShuffle = false,
+            scrobbleSpotifyNonMusic = true,
+            scrobbleRemotePlayback = true,
             showOngoingNotification = true,
             notificationShowBlockAction = true,
             recognitionScrobblingEnabled = true,
@@ -187,6 +192,11 @@ class LocalLogAndBackupTest {
         assertEquals("https://scrobble.example.org", imported.settings.serverOrigin)
         assertEquals("unlisted", imported.settings.defaultVisibility)
         assertEquals(65, imported.settings.thresholdPercent)
+        assertEquals(45, imported.settings.minDurationSeconds)
+        assertEquals(300, imported.settings.maxDelaySeconds)
+        assertFalse(imported.settings.cleanSpotifySmartShuffle)
+        assertTrue(imported.settings.scrobbleSpotifyNonMusic)
+        assertTrue(imported.settings.scrobbleRemotePlayback)
         assertTrue(imported.settings.showOngoingNotification)
         assertTrue(imported.settings.notificationShowBlockAction)
         assertTrue(imported.settings.recognitionScrobblingEnabled)
