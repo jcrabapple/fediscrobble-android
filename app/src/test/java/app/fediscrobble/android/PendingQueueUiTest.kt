@@ -15,7 +15,7 @@ import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
 import app.fediscrobble.android.ui.TurntableUiState
 import app.fediscrobble.android.ui.components.PendingQueueSheetContent
-import app.fediscrobble.android.ui.screens.SettingsScreen
+import app.fediscrobble.android.ui.screens.OfflineQueueSystemScreen
 import app.fediscrobble.android.ui.screens.TurntableScreen
 import app.fediscrobble.android.ui.theme.FediScrobbleTheme
 import org.junit.Assert.assertEquals
@@ -150,32 +150,25 @@ class PendingQueueUiTest {
     }
 
     @Test
-    fun `SettingsScreen supports View queue, Retry failed, and confirms before Clear failed`() {
+    fun `OfflineQueueSystemScreen supports View queue, Retry failed, and confirms before Clear failed`() {
         var openedQueue = false
         var retriedFailed = false
         var clearedFailed = false
 
         composeRule.setContent {
             FediScrobbleTheme {
-                SettingsScreen(
-                    settings = AppSettings(onboardingCompleted = true, username = "alice"),
+                OfflineQueueSystemScreen(
                     pendingCount = 4,
                     failedCount = 2,
-                    simpleRuleCount = 0,
-                    regexRuleCount = 0,
                     listenerGranted = true,
+                    listenerBound = true,
+                    batteryUnrestricted = true,
                     onBack = {},
-                    onOpenUrl = {},
-                    onOpenTagRules = {},
-                    onUpdateVisibility = {},
-                    onTogglePaused = {},
-                    onThresholdChanged = {},
-                    onCleanYouTubeChanged = {},
                     onOpenPendingQueue = { openedQueue = true },
                     onSyncNow = {},
                     onRetryFailed = { retriedFailed = true },
                     onClearFailed = { clearedFailed = true },
-                    onSignOut = {},
+                    onRequestRebind = {},
                 )
             }
         }

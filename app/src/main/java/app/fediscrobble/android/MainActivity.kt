@@ -83,6 +83,7 @@ import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
 import app.fediscrobble.android.ui.components.PendingQueueSheet
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
+import app.fediscrobble.android.ui.screens.AutomationSettingsScreen
 import app.fediscrobble.android.ui.screens.BlocklistScreen
 import app.fediscrobble.android.ui.screens.ChartsScreen
 import app.fediscrobble.android.ui.screens.CollageScreen
@@ -91,6 +92,9 @@ import app.fediscrobble.android.ui.screens.EntityLookupTarget
 import app.fediscrobble.android.ui.screens.FriendsScreen
 import app.fediscrobble.android.ui.screens.HistoryScreen
 import app.fediscrobble.android.ui.screens.LocalLogBackupScreen
+import app.fediscrobble.android.ui.screens.MusicRecognitionSettingsScreen
+import app.fediscrobble.android.ui.screens.NetworkProxySettingsScreen
+import app.fediscrobble.android.ui.screens.OfflineQueueSystemScreen
 import app.fediscrobble.android.ui.screens.OnboardingScreen
 import app.fediscrobble.android.ui.screens.PlayersScreen
 import app.fediscrobble.android.ui.screens.SearchScreen
@@ -301,8 +305,22 @@ private fun FediScrobbleRoot(
     var showTagRules by rememberSaveable { mutableStateOf(false) }
     var showBlocklist by rememberSaveable { mutableStateOf(false) }
     var showLocalLogBackup by rememberSaveable { mutableStateOf(false) }
+    var showMusicRecognition by rememberSaveable { mutableStateOf(false) }
+    var showOfflineQueueSystem by rememberSaveable { mutableStateOf(false) }
+    var showAutomation by rememberSaveable { mutableStateOf(false) }
+    var showNetworkProxy by rememberSaveable { mutableStateOf(false) }
     var pendingBackupImportJson by remember { mutableStateOf<String?>(null) }
     var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun closeAllSettingsSubScreens() {
+        showTagRules = false
+        showBlocklist = false
+        showLocalLogBackup = false
+        showMusicRecognition = false
+        showOfflineQueueSystem = false
+        showAutomation = false
+        showNetworkProxy = false
+    }
 
     LaunchedEffect(requestedTabFromIntent) {
         if (requestedTabFromIntent != null) {
@@ -311,9 +329,7 @@ private fun FediScrobbleRoot(
             showSearch = false
             showHistory = false
             showCollage = false
-            showTagRules = false
-            showBlocklist = false
-            showLocalLogBackup = false
+            closeAllSettingsSubScreens()
             onConsumeRequestedTab()
         }
     }
@@ -475,9 +491,7 @@ private fun FediScrobbleRoot(
             showSearch = false
             showHistory = false
             showCollage = false
-            showTagRules = false
-            showBlocklist = false
-            showLocalLogBackup = false
+            closeAllSettingsSubScreens()
             currentTab = MainTab.TURNTABLE
         }
     }
@@ -580,6 +594,57 @@ private fun FediScrobbleRoot(
             )
         }
 
+        showMusicRecognition -> {
+            MusicRecognitionSettingsScreen(
+                settings = settings,
+                onBack = { showMusicRecognition = false },
+                onToggleRecognitionScrobbling = viewModel::setRecognitionScrobblingEnabled,
+                onToggleRecognitionPackage = viewModel::setRecognitionPackageEnabled,
+                onRecognitionCooldownChanged = viewModel::setRecognitionCooldownMinutes,
+            )
+        }
+
+        showOfflineQueueSystem -> {
+            OfflineQueueSystemScreen(
+                pendingCount = pendingCount,
+                failedCount = failedCount,
+                listenerGranted = listenerGranted,
+                listenerBound = diagnostics.listenerBound,
+                batteryUnrestricted = batteryUnrestricted,
+                onBack = { showOfflineQueueSystem = false },
+                onOpenPendingQueue = { showPendingQueueSheet = true },
+                onSyncNow = viewModel::syncNow,
+                onRetryFailed = viewModel::retryAllFailed,
+                onClearFailed = viewModel::clearFailedQueue,
+                onRequestRebind = viewModel::requestListenerRebind,
+            )
+        }
+
+        showAutomation -> {
+            AutomationSettingsScreen(
+                settings = settings,
+                automationSecretPreview = automationSecretPreview,
+                onBack = { showAutomation = false },
+                onToggleAutomationEnabled = viewModel::setAutomationIntentsEnabled,
+                onToggleAutomationRequireSecret = viewModel::setAutomationRequireSecret,
+                onRotateAutomationSecret = viewModel::rotateAutomationSecret,
+                onClearAutomationSecret = viewModel::clearAutomationSecret,
+            )
+        }
+
+        showNetworkProxy -> {
+            NetworkProxySettingsScreen(
+                settings = settings,
+                proxyUsernamePreview = proxyUsernamePreview,
+                proxyHasPassword = proxyHasPassword,
+                proxyTestStatus = proxyTestStatus,
+                onBack = { showNetworkProxy = false },
+                onSaveProxySettings = viewModel::saveProxySettings,
+                onClearProxyCredentials = viewModel::clearProxyCredentials,
+                onTestProxyConnection = viewModel::testProxyConnection,
+            )
+        }
+
         showCollage -> {
             CollageScreen(
                 state = collageState,
@@ -656,16 +721,10 @@ private fun FediScrobbleRoot(
                 onTogglePaused = viewModel::togglePaused,
                 onThresholdChanged = viewModel::setThresholdPercent,
                 onCleanYouTubeChanged = viewModel::setCleanYouTubeTags,
-                onOpenPendingQueue = { showPendingQueueSheet = true },
-                onSyncNow = viewModel::syncNow,
-                onRetryFailed = viewModel::retryAllFailed,
-                onClearFailed = viewModel::clearFailedQueue,
                 onSignOut = {
                     showSettings = false
                     showPendingQueueSheet = false
-                    showTagRules = false
-                    showBlocklist = false
-                    showLocalLogBackup = false
+                    closeAllSettingsSubScreens()
                     showHistory = false
                     showSearch = false
                     showCollage = false
@@ -676,6 +735,10 @@ private fun FediScrobbleRoot(
                 postNotificationsGranted = postNotificationsGranted,
                 onOpenBlocklist = { showBlocklist = true },
                 onOpenLocalLogBackup = { showLocalLogBackup = true },
+                onOpenMusicRecognition = { showMusicRecognition = true },
+                onOpenOfflineQueueSystem = { showOfflineQueueSystem = true },
+                onOpenAutomation = { showAutomation = true },
+                onOpenNetworkProxy = { showNetworkProxy = true },
                 onToggleOngoingNotification = { enable ->
                     if (!enable) {
                         viewModel.setShowOngoingNotification(false)
@@ -684,9 +747,6 @@ private fun FediScrobbleRoot(
                     }
                 },
                 onToggleNotificationShowBlock = viewModel::setNotificationShowBlockAction,
-                onToggleRecognitionScrobbling = viewModel::setRecognitionScrobblingEnabled,
-                onToggleRecognitionPackage = viewModel::setRecognitionPackageEnabled,
-                onRecognitionCooldownChanged = viewModel::setRecognitionCooldownMinutes,
                 onToggleSyncPlayerRating = viewModel::setSyncPlayerRatingToLove,
                 onToggleSyncPlayerUnlove = viewModel::setSyncPlayerUnlove,
                 onToggleSyncEditRulesToServer = viewModel::setSyncEditRulesToServer,
@@ -705,20 +765,8 @@ private fun FediScrobbleRoot(
                     if (!enable) viewModel.setDigestYearlyEnabled(false)
                     else withNotificationPermission { viewModel.setDigestYearlyEnabled(true) }
                 },
-                onToggleAutomationEnabled = viewModel::setAutomationIntentsEnabled,
-                onToggleAutomationRequireSecret = viewModel::setAutomationRequireSecret,
                 automationSecretPreview = automationSecretPreview,
-                onRotateAutomationSecret = viewModel::rotateAutomationSecret,
-                onClearAutomationSecret = viewModel::clearAutomationSecret,
-                proxyUsernamePreview = proxyUsernamePreview,
-                proxyHasPassword = proxyHasPassword,
-                proxyTestStatus = proxyTestStatus,
-                onSaveProxySettings = viewModel::saveProxySettings,
-                onClearProxyCredentials = viewModel::clearProxyCredentials,
-                onTestProxyConnection = viewModel::testProxyConnection,
                 listenerBound = diagnostics.listenerBound,
-                batteryUnrestricted = batteryUnrestricted,
-                onRequestRebind = viewModel::requestListenerRebind,
             )
         }
 

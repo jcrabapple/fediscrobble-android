@@ -11,9 +11,9 @@ import androidx.test.core.app.ApplicationProvider
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.ui.TurntableUiState
+import app.fediscrobble.android.ui.screens.OfflineQueueSystemScreen
 import app.fediscrobble.android.ui.screens.OnboardingScreen
 import app.fediscrobble.android.ui.screens.PlayersScreen
-import app.fediscrobble.android.ui.screens.SettingsScreen
 import app.fediscrobble.android.ui.screens.TurntableScreen
 import app.fediscrobble.android.ui.theme.FediScrobbleTheme
 import org.junit.Assert.assertEquals
@@ -136,33 +136,23 @@ class ListenerRecoveryUiTest {
     }
 
     @Test
-    fun `SettingsScreen reports Listener disconnected when granted but unbound and offers Reconnect`() {
+    fun `OfflineQueueSystemScreen reports Listener disconnected when granted but unbound and offers Reconnect`() {
         var rebindClicks = 0
 
         composeRule.setContent {
             FediScrobbleTheme {
-                SettingsScreen(
-                    settings = AppSettings(),
+                OfflineQueueSystemScreen(
                     pendingCount = 0,
                     failedCount = 0,
-                    simpleRuleCount = 0,
-                    regexRuleCount = 0,
                     listenerGranted = true,
                     listenerBound = false,
                     batteryUnrestricted = false,
-                    onRequestRebind = { rebindClicks += 1 },
                     onBack = {},
-                    onOpenUrl = {},
-                    onOpenTagRules = {},
-                    onUpdateVisibility = {},
-                    onTogglePaused = {},
-                    onThresholdChanged = {},
-                    onCleanYouTubeChanged = {},
                     onOpenPendingQueue = {},
                     onSyncNow = {},
                     onRetryFailed = {},
                     onClearFailed = {},
-                    onSignOut = {},
+                    onRequestRebind = { rebindClicks += 1 },
                 )
             }
         }
