@@ -201,3 +201,38 @@ data class WidgetConfigEntity(
         const val THEME_DYNAMIC = "dynamic"
     }
 }
+
+@Entity(
+    tableName = "pending_loves",
+    indices = [
+        Index(
+            value = ["normalizedArtist", "normalizedTrack"],
+            unique = true,
+            name = PendingLoveEntity.INDEX_UNIQUE_TRACK,
+        ),
+        Index(
+            value = ["attempts", "updatedAtMs", "id"],
+            name = PendingLoveEntity.INDEX_ATTEMPTS_UPDATED_AT_ID,
+        ),
+    ],
+)
+data class PendingLoveEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val normalizedArtist: String,
+    val normalizedTrack: String,
+    val artist: String,
+    val track: String,
+    val album: String? = null,
+    val recordingMsid: String? = null,
+    val loved: Boolean,
+    val attempts: Int = 0,
+    val lastError: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        const val INDEX_UNIQUE_TRACK =
+            "index_pending_loves_normalizedArtist_normalizedTrack"
+        const val INDEX_ATTEMPTS_UPDATED_AT_ID =
+            "index_pending_loves_attempts_updatedAtMs_id"
+    }
+}

@@ -13,6 +13,7 @@ import app.fediscrobble.android.data.local.AppDatabase
 import app.fediscrobble.android.data.remote.FediScrobbleApi
 import app.fediscrobble.android.data.remote.ProxyClientFactory
 import app.fediscrobble.android.data.remote.ProxyConfig
+import app.fediscrobble.android.scrobble.LoveSyncRepository
 import app.fediscrobble.android.scrobble.NewAppPromptNotificationManager
 import app.fediscrobble.android.scrobble.OngoingNotificationManager
 import app.fediscrobble.android.scrobble.PlaybackMuteGuard
@@ -46,6 +47,14 @@ class AppContainer(
     val recognitionDeduplicator: RecognitionDeduplicator = RecognitionDeduplicator(),
 ) {
     val appContext: Context = context.applicationContext
+
+    val loveSyncRepository: LoveSyncRepository = LoveSyncRepository(
+        pendingLoveDao = database.pendingLoveDao(),
+        api = api,
+        settingsRepository = settingsRepository,
+        tokenStore = tokenStore,
+        enqueueSync = ::enqueueSync,
+    )
 
     private val coverArtCache: Cache = Cache(
         directory = File(appContext.cacheDir, COVER_ART_CACHE_DIR),

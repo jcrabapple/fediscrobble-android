@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
@@ -75,6 +78,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,6 +90,7 @@ import app.fediscrobble.android.scrobble.ActiveTrackUiState
 import app.fediscrobble.android.scrobble.BlocklistEngine
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.TagRuleEngine
+import app.fediscrobble.android.scrobble.TrackLoveKey
 import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
 import app.fediscrobble.android.ui.TurntableUiState
@@ -133,6 +140,8 @@ fun TurntableScreen(
     batteryUnrestricted: Boolean = true,
     onRequestRebind: () -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
+    pendingLoveCount: Int = 0,
+    pendingLoveKeys: Set<TrackLoveKey> = emptySet(),
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -217,10 +226,15 @@ fun TurntableScreen(
 
                 if (settings.authExpired) {
                     item("auth_banner") {
-                        val subtitle = if (pendingCount > 0) {
-                            "Sign back in to keep syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"}."
-                        } else {
-                            "Sign back in to keep syncing your plays."
+                        val subtitle = when {
+                            pendingCount > 0 && pendingLoveCount > 0 ->
+                                "Sign back in to keep syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"} and $pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"}."
+                            pendingCount > 0 ->
+                                "Sign back in to keep syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"}."
+                            pendingLoveCount > 0 ->
+                                "Sign back in to keep syncing your $pendingLoveCount queued love${if (pendingLoveCount == 1) "" else "s"}."
+                            else ->
+                                "Sign back in to keep syncing your plays."
                         }
                         StatusBannerCard(
                             title = "Session token expired",
@@ -232,10 +246,11 @@ fun TurntableScreen(
                     }
                 }
 
-                if (pendingCount > 0) {
+                if (pendingCount > 0 || pendingLoveCount > 0) {
                     item("queue_banner") {
                         QueueSummaryBanner(
                             pendingCount = pendingCount,
+                            pendingLoveCount = pendingLoveCount,
                             failedCount = failedCount,
                             onClick = onOpenPendingQueue,
                         )
@@ -243,10 +258,13 @@ fun TurntableScreen(
                 }
 
                 item("now_playing_hero") {
+                    val nowPlayingLovePending = activeTrack != null &&
+                        TrackLoveKey.of(activeTrack.artist, activeTrack.track) in pendingLoveKeys
                     NowPlayingHeroCard(
                         active = activeTrack,
                         coverUrl = uiState.nowPlayingCoverUrl,
                         loved = uiState.nowPlayingLoved,
+                        lovePending = nowPlayingLovePending,
                         paused = settings.scrobblingPaused,
                         privateSession = settings.privateSession,
                         onToggleLove = onToggleNowPlayingLove,
@@ -426,8 +444,10 @@ fun TurntableScreen(
                     }
                 } else {
                     itemsIndexed(recentSpins, key = { _, item -> item.id }) { idx, spin ->
+                        val spinLovePending = TrackLoveKey.of(spin.artist, spin.track) in pendingLoveKeys
                         SpinRowCard(
                             spin = spin,
+                            lovePending = spinLovePending,
                             onInfo = {
                                 onOpenEntityInfo(
                                     EntityLookupTarget(
@@ -597,6 +617,7 @@ private fun NowPlayingHeroCard(
     active: ActiveTrackUiState?,
     coverUrl: String?,
     loved: Boolean,
+    lovePending: Boolean = false,
     paused: Boolean,
     privateSession: Boolean,
     onToggleLove: () -> Unit,
@@ -810,15 +831,24 @@ private fun NowPlayingHeroCard(
 
                     HorizontalDivider(color = FediColors.Line)
 
-                    Row(
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.Start),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        val heroLoveDesc = buildString {
+                            append(if (loved) "Unlove ${active.track}" else "Love ${active.track}")
+                            if (lovePending) append(", queued offline")
+                        }
                         TurntableActionButton(
                             icon = if (loved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             label = if (loved) "Loved" else "Love",
                             tint = if (loved) FediColors.Accent else FediColors.Ink,
+                            badgeText = if (lovePending) "Queued" else null,
+                            badgeMuted = lovePending && !loved,
+                            highlighted = loved,
+                            contentDescription = heroLoveDesc,
                             onClick = onToggleLove,
                         )
                         TurntableActionButton(
@@ -835,12 +865,16 @@ private fun NowPlayingHeroCard(
                             enabled = !active.skipped && (!active.scrobbled || active.committedScrobbleId != null),
                             onClick = onEdit,
                         )
-                        TurntableActionButton(
-                            icon = Icons.Rounded.Share,
-                            label = "Share",
-                            tint = FediColors.Ink,
+                        IconButton(
                             onClick = onShare,
-                        )
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Share ${active.track}",
+                                tint = FediColors.Muted,
+                            )
+                        }
                         Box {
                             IconButton(
                                 onClick = { moreOpen = true },
@@ -888,13 +922,29 @@ private fun TurntableActionButton(
     label: String,
     tint: Color,
     enabled: Boolean = true,
+    badgeText: String? = null,
+    badgeMuted: Boolean = false,
+    highlighted: Boolean = false,
+    contentDescription: String? = null,
     onClick: () -> Unit,
 ) {
     TextButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.heightIn(min = 48.dp),
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+        shape = FediColors.ControlShape,
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = if (highlighted && enabled) FediColors.Accent.copy(alpha = 0.12f) else Color.Transparent,
+        ),
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .then(
+                if (contentDescription != null) {
+                    Modifier.semantics { this.contentDescription = contentDescription }
+                } else {
+                    Modifier
+                }
+            ),
+        contentPadding = PaddingValues(horizontal = if (badgeText != null) 10.dp else 8.dp, vertical = 6.dp),
     ) {
         Icon(
             imageVector = icon,
@@ -906,27 +956,57 @@ private fun TurntableActionButton(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             color = if (enabled) tint else FediColors.Muted.copy(alpha = 0.45f),
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(start = 5.dp),
         )
+        if (!badgeText.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (badgeMuted) FediColors.SurfaceRaised else FediColors.Accent.copy(alpha = 0.18f),
+                modifier = Modifier.padding(start = 6.dp),
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (badgeMuted) FediColors.Muted else FediColors.Accent,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun QueueSummaryBanner(
     pendingCount: Int,
+    pendingLoveCount: Int,
     failedCount: Int,
     onClick: () -> Unit,
 ) {
     val isWarning = failedCount > 0
-    val title = if (isWarning) {
-        "$pendingCount spin${if (pendingCount == 1) "" else "s"} queued · $failedCount failed"
+    val spinsLabel = if (pendingCount > 0) {
+        "$pendingCount spin${if (pendingCount == 1) "" else "s"}"
     } else {
-        "$pendingCount spin${if (pendingCount == 1) "" else "s"} queued offline"
+        null
     }
-    val subtitle = if (isWarning) {
-        "Tap to inspect errors, edit tags, or retry."
+    val lovesLabel = if (pendingLoveCount > 0) {
+        "$pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"}"
     } else {
-        "Tap to view queue · auto-syncs without duplicates."
+        null
+    }
+    val countsLabel = listOfNotNull(spinsLabel, lovesLabel).joinToString(" · ")
+    val title = if (isWarning) {
+        "$countsLabel queued · $failedCount failed"
+    } else {
+        "$countsLabel queued offline"
+    }
+    val subtitle = when {
+        isWarning -> "Tap to inspect errors, edit tags, or retry."
+        pendingCount > 0 -> "Tap to view queue · auto-syncs on reconnect"
+        else -> "Auto-syncs on reconnect"
     }
 
     Surface(
@@ -955,6 +1035,21 @@ private fun QueueSummaryBanner(
                     contentDescription = null,
                     tint = FediColors.Warm,
                 )
+            } else {
+                Surface(
+                    shape = FediColors.ControlShape,
+                    color = FediColors.Accent.copy(alpha = 0.12f),
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudOff,
+                            contentDescription = null,
+                            tint = FediColors.Accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -1026,6 +1121,7 @@ private fun StatusBannerCard(
 @Composable
 private fun SpinRowCard(
     spin: CachedSpinEntity,
+    lovePending: Boolean = false,
     onInfo: () -> Unit,
     onToggleLove: () -> Unit,
     onEdit: () -> Unit,
@@ -1097,12 +1193,40 @@ private fun SpinRowCard(
                 }
             }
 
-            IconButton(onClick = onToggleLove) {
+            val loveActionDescription = buildString {
+                append(if (spin.loved) "Unlove ${spin.track}" else "Love ${spin.track}")
+                if (lovePending) {
+                    append(", queued offline")
+                }
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .widthIn(min = 48.dp)
+                    .heightIn(min = 48.dp)
+                    .clip(FediColors.ControlShape)
+                    .clickable(role = Role.Button, onClick = onToggleLove)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = loveActionDescription
+                    }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            ) {
                 Icon(
                     imageVector = if (spin.loved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (spin.loved) "Unlove ${spin.track}" else "Love ${spin.track}",
+                    contentDescription = null,
                     tint = if (spin.loved) FediColors.Accent else FediColors.Muted,
+                    modifier = Modifier.size(20.dp),
                 )
+                if (lovePending) {
+                    Text(
+                        text = "Queued",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FediColors.Muted,
+                        maxLines = 1,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
             }
 
             Box {

@@ -17,6 +17,7 @@ import app.fediscrobble.android.data.backup.LocalLogExporter
 import app.fediscrobble.android.data.local.BlocklistEntryEntity
 import app.fediscrobble.android.data.local.CachedSpinEntity
 import app.fediscrobble.android.data.local.LocalScrobbleLogEntity
+import app.fediscrobble.android.data.local.PendingLoveEntity
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
 import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
@@ -32,10 +33,12 @@ import app.fediscrobble.android.scrobble.BlocklistEngine
 import app.fediscrobble.android.scrobble.DigestSchedulePlanner
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.ListenerStateBus
+import app.fediscrobble.android.scrobble.LoveSyncResult
 import app.fediscrobble.android.scrobble.PlayerCatalog
 import app.fediscrobble.android.scrobble.RegexValidationResult
 import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.scrobble.TagRulesCodec
+import app.fediscrobble.android.scrobble.TrackLoveKey
 import app.fediscrobble.android.ui.collage.CollageGenerator
 import app.fediscrobble.android.ui.collage.CollageSpec
 import app.fediscrobble.android.ui.collage.CollageTileData
@@ -61,6 +64,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -111,6 +115,7 @@ data class ReauthAccountMismatch(
     val newHandle: String,
     val newOrigin: String,
     val pendingCount: Int,
+    val pendingLoveCount: Int = 0,
 )
 
 private class PendingAccountSwitch(
@@ -159,9 +164,26 @@ class MainViewModel(
         .observeCount()
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
-    val failedCount: StateFlow<Int> = container.database.pendingScrobbleDao()
-        .observeFailedCount()
+    val pendingLoves: StateFlow<List<PendingLoveEntity>> = container.database.pendingLoveDao()
+        .observeAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val pendingLoveCount: StateFlow<Int> = container.database.pendingLoveDao()
+        .observeCount()
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    val pendingLoveKeys: StateFlow<Set<TrackLoveKey>> = pendingLoves
+        .map { rows ->
+            rows.map { TrackLoveKey(it.normalizedArtist, it.normalizedTrack) }.toSet()
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    val failedCount: StateFlow<Int> = combine(
+        container.database.pendingScrobbleDao().observeFailedCount(),
+        container.database.pendingLoveDao().observeFailedCount(),
+    ) { failedScrobbles, failedLoves ->
+        failedScrobbles + failedLoves
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     val pendingScrobbles: StateFlow<List<PendingScrobbleEntity>> = container.database.pendingScrobbleDao()
         .observeAll()
@@ -553,7 +575,8 @@ class MainViewModel(
             )
         if (isDifferentAccount) {
             val queuedCount = container.database.pendingScrobbleDao().observeCount().first()
-            if (queuedCount > 0) {
+            val queuedLoveCount = container.database.pendingLoveDao().observeCount().first()
+            if (queuedCount > 0 || queuedLoveCount > 0) {
                 pendingAccountSwitch = PendingAccountSwitch(
                     newOrigin = origin,
                     newUsername = username,
@@ -575,12 +598,14 @@ class MainViewModel(
                     newHandle = handle,
                     newOrigin = origin,
                     pendingCount = queuedCount,
+                    pendingLoveCount = queuedLoveCount,
                 )
                 return
             }
-            // No queued plays at risk — clear stale account state before switching.
+            // No queued plays or loves at risk — clear stale account state before switching.
             sessionGeneration++
             container.cancelSync()
+            container.database.pendingLoveDao().clearAll()
             container.database.cachedSpinDao().clearAll()
             resetInMemoryAccountState()
         }
@@ -666,6 +691,7 @@ class MainViewModel(
             _uiState.value = _uiState.value.copy(authBusy = true)
             try {
                 container.database.pendingScrobbleDao().clearAll()
+                container.database.pendingLoveDao().clearAll()
                 container.database.cachedSpinDao().clearAll()
                 resetInMemoryAccountState()
                 applyAuthenticatedAccount(
@@ -762,13 +788,21 @@ class MainViewModel(
                     requireFollowApproval = home.account.requireFollowApproval,
                     totalScrobbles = home.account.totalScrobbles,
                 )
-                val npLoved = home.nowPlaying?.loved ?: false
+                val pendingLovesByKey = container.database.pendingLoveDao()
+                    .listAll()
+                    .associateBy { TrackLoveKey(it.normalizedArtist, it.normalizedTrack) }
+                val activeNow = activeTrack.value
+                val pendingActiveLove = activeNow?.let {
+                    pendingLovesByKey[TrackLoveKey.of(it.artist, it.track)]
+                }
+                val npLoved = pendingActiveLove?.loved ?: (home.nowPlaying?.loved ?: false)
                 container.setNowPlayingLoved(npLoved)
                 _uiState.value = _uiState.value.copy(
                     nowPlayingCoverUrl = home.nowPlaying?.coverUrl,
                     nowPlayingLoved = npLoved,
                 )
                 cacheRecentSpins(home.recentSpins.mapIndexed { idx, spin ->
+                    val pendingLove = pendingLovesByKey[TrackLoveKey.of(spin.artist, spin.track)]
                     CachedSpinEntity(
                         id = spin.id,
                         track = spin.track,
@@ -778,7 +812,7 @@ class MainViewModel(
                         durationMs = spin.durationMs,
                         visibility = spin.visibility,
                         listenedAtIso = spin.listenedAt,
-                        loved = spin.loved,
+                        loved = pendingLove?.loved ?: spin.loved,
                         source = spin.source,
                         orderIndex = idx,
                         albumArtist = spin.albumArtist,
@@ -805,28 +839,58 @@ class MainViewModel(
         container.setNowPlayingLoved(nextLoved)
         _uiState.value = _uiState.value.copy(nowPlayingLoved = nextLoved)
         viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            try {
-                container.api.setFeedback(
-                    origin = cur.serverOrigin,
-                    token = token,
-                    recordingMsid = active.committedScrobbleId,
-                    loved = nextLoved,
+            when (
+                val result = container.loveSyncRepository.submitLove(
                     artist = active.artist,
                     track = active.track,
                     album = active.album,
+                    recordingMsid = active.committedScrobbleId,
+                    loved = nextLoved,
                 )
-                emitFeedback(
-                    if (nextLoved) "Loved \"${active.track}\"" else "Removed love for \"${active.track}\""
-                )
-            } catch (err: Exception) {
-                container.setNowPlayingLoved(!nextLoved)
-                _uiState.value = _uiState.value.copy(nowPlayingLoved = !nextLoved)
-                emitFeedback(
-                    message = err.message ?: "Failed to update love state",
-                    severity = FeedbackSeverity.ERROR,
-                )
+            ) {
+                is LoveSyncResult.Synced -> {
+                    emitFeedback(
+                        if (nextLoved) "Loved \"${active.track}\"" else "Removed love for \"${active.track}\""
+                    )
+                }
+                is LoveSyncResult.Queued -> {
+                    emitFeedback(
+                        if (nextLoved) {
+                            "Queued love for \"${active.track}\" offline"
+                        } else {
+                            "Queued unlove for \"${active.track}\" offline"
+                        }
+                    )
+                }
+                is LoveSyncResult.AuthExpired -> {
+                    val currentActive = activeTrack.value
+                    if (currentActive == null || (currentActive.artist == active.artist && currentActive.track == active.track)) {
+                        container.setNowPlayingLoved(!nextLoved)
+                        _uiState.value = _uiState.value.copy(nowPlayingLoved = !nextLoved)
+                    }
+                    emitFeedback(
+                        message = "Session expired — please sign in again",
+                        severity = FeedbackSeverity.ERROR,
+                    )
+                }
+                is LoveSyncResult.PermanentError -> {
+                    val currentActive = activeTrack.value
+                    if (currentActive == null || (currentActive.artist == active.artist && currentActive.track == active.track)) {
+                        container.setNowPlayingLoved(!nextLoved)
+                        _uiState.value = _uiState.value.copy(nowPlayingLoved = !nextLoved)
+                    }
+                    emitFeedback(
+                        message = result.message,
+                        severity = FeedbackSeverity.ERROR,
+                    )
+                }
+                is LoveSyncResult.NotConnected -> {
+                    val currentActive = activeTrack.value
+                    if (currentActive == null || (currentActive.artist == active.artist && currentActive.track == active.track)) {
+                        container.setNowPlayingLoved(!nextLoved)
+                        _uiState.value = _uiState.value.copy(nowPlayingLoved = !nextLoved)
+                    }
+                }
             }
         }
     }
@@ -1675,28 +1739,63 @@ class MainViewModel(
         val target = _entityInfoState.value.target ?: return
         val info = _entityInfoState.value.info ?: return
         if (target.entityType != "track") return
-        val nextLoved = !(info.stats.viewerLoved ?: false)
+        val previousLoved = info.stats.viewerLoved ?: false
+        val previousLoveCount = info.stats.loveCount
+        val nextLoved = !previousLoved
+        _entityInfoState.value = _entityInfoState.value.copy(
+            info = info.copy(
+                stats = info.stats.copy(
+                    viewerLoved = nextLoved,
+                    loveCount = ((previousLoveCount ?: 0) + if (nextLoved) 1 else -1).coerceAtLeast(0),
+                )
+            )
+        )
         viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            runCatching {
-                container.api.setFeedback(
-                    origin = cur.serverOrigin,
-                    token = token,
-                    recordingMsid = null,
-                    loved = nextLoved,
+            when (
+                val result = container.loveSyncRepository.submitLove(
                     artist = target.artist,
                     track = target.track.orEmpty(),
                     album = target.album,
+                    recordingMsid = null,
+                    loved = nextLoved,
                 )
-                _entityInfoState.value = _entityInfoState.value.copy(
-                    info = info.copy(
-                        stats = info.stats.copy(
-                            viewerLoved = nextLoved,
-                            loveCount = ((info.stats.loveCount ?: 0) + if (nextLoved) 1 else -1).coerceAtLeast(0),
-                        )
+            ) {
+                is LoveSyncResult.Synced -> Unit
+                is LoveSyncResult.Queued -> {
+                    emitFeedback(
+                        if (nextLoved) {
+                            "Queued love for \"${target.track}\" offline"
+                        } else {
+                            "Queued unlove for \"${target.track}\" offline"
+                        }
                     )
-                )
+                }
+                is LoveSyncResult.AuthExpired, is LoveSyncResult.PermanentError, is LoveSyncResult.NotConnected -> {
+                    val latestInfo = _entityInfoState.value.info
+                    if (latestInfo != null && _entityInfoState.value.target == target) {
+                        _entityInfoState.value = _entityInfoState.value.copy(
+                            info = latestInfo.copy(
+                                stats = latestInfo.stats.copy(
+                                    viewerLoved = previousLoved,
+                                    loveCount = previousLoveCount,
+                                )
+                            )
+                        )
+                    }
+                    when (result) {
+                        is LoveSyncResult.AuthExpired -> emitFeedback(
+                            message = "Session expired — please sign in again",
+                            severity = FeedbackSeverity.ERROR,
+                        )
+                        is LoveSyncResult.PermanentError -> emitFeedback(
+                            message = result.message,
+                            severity = FeedbackSeverity.ERROR,
+                            actionLabel = "Retry",
+                            onAction = { toggleTrackLoveFromInfo() },
+                        )
+                        else -> Unit
+                    }
+                }
             }
         }
     }
@@ -1872,20 +1971,43 @@ class MainViewModel(
             items = _historyState.value.items.map { if (it.id == item.id) it.copy(loved = nextLoved) else it }
         )
         viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            runCatching {
-                container.api.setFeedback(cur.serverOrigin, token, item.id, nextLoved, item.artist, item.track, item.album)
-            }.onFailure { err ->
-                _historyState.value = _historyState.value.copy(
-                    items = _historyState.value.items.map { if (it.id == item.id) it.copy(loved = !nextLoved) else it }
+            when (
+                val result = container.loveSyncRepository.submitLove(
+                    artist = item.artist,
+                    track = item.track,
+                    album = item.album,
+                    recordingMsid = item.id,
+                    loved = nextLoved,
                 )
-                emitFeedback(
-                    message = err.message ?: "Could not update love",
-                    severity = FeedbackSeverity.ERROR,
-                    actionLabel = "Retry",
-                    onAction = { toggleHistorySpinLove(item) },
-                )
+            ) {
+                is LoveSyncResult.Synced -> Unit
+                is LoveSyncResult.Queued -> {
+                    emitFeedback(
+                        if (nextLoved) {
+                            "Queued love for \"${item.track}\" offline"
+                        } else {
+                            "Queued unlove for \"${item.track}\" offline"
+                        }
+                    )
+                }
+                is LoveSyncResult.AuthExpired, is LoveSyncResult.PermanentError, is LoveSyncResult.NotConnected -> {
+                    _historyState.value = _historyState.value.copy(
+                        items = _historyState.value.items.map { if (it.id == item.id) it.copy(loved = !nextLoved) else it }
+                    )
+                    when (result) {
+                        is LoveSyncResult.AuthExpired -> emitFeedback(
+                            message = "Session expired — please sign in again",
+                            severity = FeedbackSeverity.ERROR,
+                        )
+                        is LoveSyncResult.PermanentError -> emitFeedback(
+                            message = result.message,
+                            severity = FeedbackSeverity.ERROR,
+                            actionLabel = "Retry",
+                            onAction = { toggleHistorySpinLove(item) },
+                        )
+                        else -> Unit
+                    }
+                }
             }
         }
     }
@@ -2547,24 +2669,42 @@ class MainViewModel(
         val nextLoved = !spin.loved
         viewModelScope.launch {
             container.database.cachedSpinDao().setLoved(spin.id, nextLoved)
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            try {
-                container.api.setFeedback(
-                    origin = cur.serverOrigin,
-                    token = token,
-                    recordingMsid = spin.id,
-                    loved = nextLoved,
+            when (
+                val result = container.loveSyncRepository.submitLove(
                     artist = spin.artist,
                     track = spin.track,
                     album = spin.album,
+                    recordingMsid = spin.id,
+                    loved = nextLoved,
                 )
-            } catch (err: Exception) {
-                container.database.cachedSpinDao().setLoved(spin.id, !nextLoved)
-                emitFeedback(
-                    message = err.message ?: "Could not update love",
-                    severity = FeedbackSeverity.ERROR,
-                )
+            ) {
+                is LoveSyncResult.Synced -> Unit
+                is LoveSyncResult.Queued -> {
+                    emitFeedback(
+                        if (nextLoved) {
+                            "Queued love for \"${spin.track}\" offline"
+                        } else {
+                            "Queued unlove for \"${spin.track}\" offline"
+                        }
+                    )
+                }
+                is LoveSyncResult.AuthExpired -> {
+                    container.database.cachedSpinDao().setLoved(spin.id, !nextLoved)
+                    emitFeedback(
+                        message = "Session expired — please sign in again",
+                        severity = FeedbackSeverity.ERROR,
+                    )
+                }
+                is LoveSyncResult.PermanentError -> {
+                    container.database.cachedSpinDao().setLoved(spin.id, !nextLoved)
+                    emitFeedback(
+                        message = result.message,
+                        severity = FeedbackSeverity.ERROR,
+                    )
+                }
+                is LoveSyncResult.NotConnected -> {
+                    container.database.cachedSpinDao().setLoved(spin.id, !nextLoved)
+                }
             }
         }
     }
@@ -2681,8 +2821,9 @@ class MainViewModel(
     fun retryAllFailed() {
         viewModelScope.launch {
             container.database.pendingScrobbleDao().resetAllFailed()
+            container.database.pendingLoveDao().resetAllFailed()
             container.enqueueSync()
-            emitFeedback("Retrying failed spins")
+            emitFeedback("Retrying failed queue items")
         }
     }
 
@@ -2712,6 +2853,7 @@ class MainViewModel(
     fun clearFailedQueue() {
         viewModelScope.launch {
             container.database.pendingScrobbleDao().clearFailed()
+            container.database.pendingLoveDao().deleteFailed()
         }
     }
 
@@ -2750,6 +2892,7 @@ class MainViewModel(
             container.tokenStore.clearToken()
             container.database.cachedSpinDao().clearAll()
             container.database.pendingScrobbleDao().clearAll()
+            container.database.pendingLoveDao().clearAll()
             container.settingsRepository.clearAccountSession()
             if (!token.isNullOrBlank() && cur.isConnected) {
                 runCatching { container.api.logoutMobileToken(cur.serverOrigin, token) }

@@ -163,10 +163,11 @@ class FeedbackViewModelTest {
     }
 
     @Test
-    fun `toggleHistorySpinLove emits error feedback with Retry on API failure`() = runBlocking {
+    fun `toggleHistorySpinLove emits error feedback with Retry on permanent 400 and queues offline on 500`() = runBlocking {
+        var responseCode = 400
         setPathDispatcher { path ->
             if (path.contains("recording-feedback")) {
-                MockResponse().setResponseCode(500).setBody("""{"error":"Server unavailable"}""")
+                MockResponse().setResponseCode(responseCode).setBody("""{"error":"Server error"}""")
             } else {
                 MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
             }
@@ -180,6 +181,15 @@ class FeedbackViewModelTest {
         assertTrue(event.isError)
         assertEquals("Retry", event.actionLabel)
         assertNotNull(event.onAction)
+
+        responseCode = 500
+        vm.clearFeedback()
+        vm.toggleHistorySpinLove(sampleListen(loved = false))
+        val queuedEvent = withTimeout(5_000) { vm.activeFeedback.filterNotNull().first() }
+        assertEquals(FeedbackSeverity.INFO, queuedEvent.severity)
+        assertFalse(queuedEvent.isError)
+        assertTrue(queuedEvent.message.contains("Queued love", ignoreCase = true))
+        assertEquals(1, database.pendingLoveDao().listAll().size)
     }
 
     @Test

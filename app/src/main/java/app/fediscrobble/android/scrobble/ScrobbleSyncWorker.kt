@@ -5,11 +5,13 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import app.fediscrobble.android.FediScrobbleApplication
 import app.fediscrobble.android.data.local.CachedSpinEntity
+import app.fediscrobble.android.data.local.PendingLoveDao
 import app.fediscrobble.android.data.local.PendingScrobbleDao
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
 import app.fediscrobble.android.data.remote.ApiException
 import app.fediscrobble.android.data.remote.FediScrobbleApi
 import app.fediscrobble.android.data.remote.ScrobbleSubmission
+import kotlinx.coroutines.CancellationException
 
 class ScrobbleSyncWorker(
     appContext: Context,
@@ -28,7 +30,7 @@ class ScrobbleSyncWorker(
             return Result.success()
         }
 
-        return syncPendingQueue(
+        val scrobbleResult = syncPendingQueue(
             dao = container.database.pendingScrobbleDao(),
             api = container.api,
             origin = settings.serverOrigin,
@@ -43,6 +45,20 @@ class ScrobbleSyncWorker(
                     sourcePackage = item.sourcePackage,
                     scrobbleId = scrobbleId,
                 )
+            },
+        )
+        if (scrobbleResult != Result.success()) {
+            return scrobbleResult
+        }
+
+        return syncPendingLoves(
+            dao = container.database.pendingLoveDao(),
+            api = container.api,
+            origin = settings.serverOrigin,
+            token = token,
+            onAuthExpired = { container.settingsRepository.setAuthExpired(true) },
+            onRefreshHome = {
+                refreshCachedHome(container, settings.serverOrigin, token, settings.username)
             },
         )
     }
@@ -67,7 +83,11 @@ class ScrobbleSyncWorker(
                 requireFollowApproval = home.account.requireFollowApproval,
                 totalScrobbles = home.account.totalScrobbles,
             )
+            val pendingLovesByKey = container.database.pendingLoveDao()
+                .listAll()
+                .associateBy { TrackLoveKey(it.normalizedArtist, it.normalizedTrack) }
             val entities = home.recentSpins.mapIndexed { idx, spin ->
+                val pendingLove = pendingLovesByKey[TrackLoveKey.of(spin.artist, spin.track)]
                 CachedSpinEntity(
                     id = spin.id,
                     track = spin.track,
@@ -77,7 +97,7 @@ class ScrobbleSyncWorker(
                     durationMs = spin.durationMs,
                     visibility = spin.visibility,
                     listenedAtIso = spin.listenedAt,
-                    loved = spin.loved,
+                    loved = pendingLove?.loved ?: spin.loved,
                     source = spin.source,
                     orderIndex = idx,
                     albumArtist = spin.albumArtist,
@@ -238,6 +258,91 @@ class ScrobbleSyncWorker(
                 ListenerStateBus.update {
                     it.copy(
                         lastSyncSummary = "Synced $syncedCount spin${if (syncedCount == 1) "" else "s"}",
+                        lastSyncError = null,
+                    )
+                }
+                onRefreshHome()
+            }
+
+            return Result.success()
+        }
+
+        internal suspend fun syncPendingLoves(
+            dao: PendingLoveDao,
+            api: FediScrobbleApi,
+            origin: String,
+            token: String,
+            onAuthExpired: suspend () -> Unit,
+            onRefreshHome: suspend () -> Unit,
+        ): Result {
+            var syncedCount = 0
+            val processedIds = mutableSetOf<Long>()
+
+            suspend fun finishRetry(errorMessage: String): Result {
+                if (syncedCount > 0) {
+                    onRefreshHome()
+                }
+                ListenerStateBus.update {
+                    it.copy(
+                        lastSyncSummary = if (syncedCount > 0) {
+                            "Synced $syncedCount love${if (syncedCount == 1) "" else "s"}"
+                        } else {
+                            it.lastSyncSummary
+                        },
+                        lastSyncError = errorMessage,
+                    )
+                }
+                return Result.retry()
+            }
+
+            while (true) {
+                val eligible = dao.listEligibleOldest(
+                    maxAttempts = MAX_ATTEMPTS,
+                    limit = 50,
+                ).filter { it.id !in processedIds }
+
+                if (eligible.isEmpty()) {
+                    break
+                }
+
+                for (item in eligible) {
+                    processedIds.add(item.id)
+                    try {
+                        api.setFeedback(
+                            origin = origin,
+                            token = token,
+                            recordingMsid = item.recordingMsid,
+                            loved = item.loved,
+                            artist = item.artist,
+                            track = item.track,
+                            album = item.album,
+                        )
+                        dao.deleteById(item.id)
+                        syncedCount += 1
+                    } catch (err: CancellationException) {
+                        throw err
+                    } catch (err: ApiException) {
+                        if (err.isAuthError) {
+                            handleAuthExpired(onAuthExpired)
+                            return Result.failure()
+                        }
+                        if (err.isTransient()) {
+                            dao.recordTransientError(item.id, err.message)
+                            return finishRetry(err.message)
+                        }
+                        dao.recordFailure(item.id, err.message)
+                    } catch (err: Exception) {
+                        val msg = err.message ?: "Sync failed"
+                        dao.recordTransientError(item.id, msg)
+                        return finishRetry(msg)
+                    }
+                }
+            }
+
+            if (syncedCount > 0) {
+                ListenerStateBus.update {
+                    it.copy(
+                        lastSyncSummary = "Synced $syncedCount love${if (syncedCount == 1) "" else "s"}",
                         lastSyncError = null,
                     )
                 }

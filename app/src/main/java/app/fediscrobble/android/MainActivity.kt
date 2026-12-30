@@ -278,6 +278,9 @@ internal fun FediScrobbleRoot(
     val activeTrack by viewModel.activeTrack.collectAsState()
     val recentSpins by viewModel.recentSpins.collectAsState()
     val pendingCount by viewModel.pendingCount.collectAsState()
+    val pendingLoveCount by viewModel.pendingLoveCount.collectAsState()
+    val pendingLoves by viewModel.pendingLoves.collectAsState()
+    val pendingLoveKeys by viewModel.pendingLoveKeys.collectAsState()
     val failedCount by viewModel.failedCount.collectAsState()
     val pendingScrobbles by viewModel.pendingScrobbles.collectAsState()
     val simpleTagRules by viewModel.simpleTagRules.collectAsState()
@@ -680,6 +683,7 @@ internal fun FediScrobbleRoot(
                 onRetryFailed = viewModel::retryAllFailed,
                 onClearFailed = viewModel::clearFailedQueue,
                 onRequestRebind = viewModel::requestListenerRebind,
+                pendingLoveCount = pendingLoveCount,
             )
         }
 
@@ -857,6 +861,7 @@ internal fun FediScrobbleRoot(
                 batteryUnrestricted = batteryUnrestricted,
                 onRequestRebind = viewModel::requestListenerRebind,
                 onOpenReauth = { showReauthSheet = true },
+                pendingLoveCount = pendingLoveCount,
             )
         }
 
@@ -974,6 +979,8 @@ internal fun FediScrobbleRoot(
                                 recentSpins = recentSpins,
                                 pendingCount = pendingCount,
                                 failedCount = failedCount,
+                                pendingLoveCount = pendingLoveCount,
+                                pendingLoveKeys = pendingLoveKeys,
                                 listenerGranted = listenerGranted,
                                 onRefresh = viewModel::refreshHome,
                                 onTogglePaused = viewModel::togglePaused,
@@ -1094,6 +1101,7 @@ internal fun FediScrobbleRoot(
             onDeleteItem = viewModel::deletePendingItem,
             feedback = activeFeedback,
             onDismissFeedback = viewModel::clearFeedback,
+            pendingLoves = pendingLoves,
         )
     }
 
@@ -1110,6 +1118,7 @@ internal fun FediScrobbleRoot(
             onConnectToken = viewModel::connectWithManualToken,
             feedback = activeFeedback,
             onDismissFeedback = viewModel::clearFeedback,
+            pendingLoveCount = pendingLoveCount,
         )
     }
 
@@ -1127,8 +1136,20 @@ internal fun FediScrobbleRoot(
                         text = "You signed in as ${mismatch.newHandle} (${mismatch.newOrigin}), but this device was connected to ${mismatch.currentHandle} (${mismatch.currentServerOrigin}).",
                         color = FediColors.Ink,
                     )
+                    val mismatchSummary = buildString {
+                        if (mismatch.pendingCount > 0) {
+                            append("${mismatch.pendingCount} offline scrobble${if (mismatch.pendingCount == 1) "" else "s"}")
+                        }
+                        if (mismatch.pendingLoveCount > 0) {
+                            if (mismatch.pendingCount > 0) append(" and ")
+                            append("${mismatch.pendingLoveCount} queued love${if (mismatch.pendingLoveCount == 1) "" else "s"}")
+                        }
+                        val singular = mismatch.pendingCount + mismatch.pendingLoveCount == 1
+                        append(if (singular) " is still queued." else " are still queued.")
+                        append(" Choose whether to discard them or sync them to the new account.")
+                    }
                     Text(
-                        text = "${mismatch.pendingCount} offline scrobble${if (mismatch.pendingCount == 1) "" else "s"} ${if (mismatch.pendingCount == 1) "is" else "are"} still queued. Choose whether to discard them or sync them to the new account.",
+                        text = mismatchSummary,
                         color = FediColors.Muted,
                     )
                     OutlinedButton(

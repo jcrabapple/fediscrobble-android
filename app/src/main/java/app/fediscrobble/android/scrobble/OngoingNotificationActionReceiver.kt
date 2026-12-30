@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class OngoingNotificationActionReceiver : BroadcastReceiver() {
     internal var containerOverride: AppContainer? = null
@@ -23,7 +24,7 @@ class OngoingNotificationActionReceiver : BroadcastReceiver() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
             try {
-                handleIntent(container, intent, action)
+                handleIntent(container, intent, action, timeoutMs = BROADCAST_TIMEOUT_MS)
             } finally {
                 pendingResult.finish()
             }
@@ -34,6 +35,7 @@ class OngoingNotificationActionReceiver : BroadcastReceiver() {
         container: AppContainer,
         intent: Intent,
         action: String,
+        timeoutMs: Long? = null,
     ) {
         val targetArtist = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_ARTIST).orEmpty()
         val targetTrack = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_TRACK).orEmpty()
@@ -66,30 +68,47 @@ class OngoingNotificationActionReceiver : BroadcastReceiver() {
             ACTION_LOVE -> {
                 if (targetArtist.isBlank() || targetTrack.isBlank()) return
                 val nextLoved = intent.getBooleanExtra(OngoingNotificationManager.EXTRA_LOVED, true)
-                val token = container.tokenStore.getToken() ?: return
-                if (settings.serverOrigin.isBlank()) return
-                try {
-                    container.api.setFeedback(
-                        origin = settings.serverOrigin,
-                        token = token,
-                        recordingMsid = committedId,
-                        loved = nextLoved,
+                val result = if (timeoutMs != null) {
+                    withTimeoutOrNull(timeoutMs) {
+                        container.loveSyncRepository.submitLove(
+                            artist = targetArtist,
+                            track = targetTrack,
+                            album = targetAlbum.takeIf { it.isNotBlank() },
+                            recordingMsid = committedId,
+                            loved = nextLoved,
+                        )
+                    } ?: run {
+                        container.loveSyncRepository.queuePendingLove(
+                            artist = targetArtist,
+                            track = targetTrack,
+                            album = targetAlbum.takeIf { it.isNotBlank() },
+                            recordingMsid = committedId,
+                            loved = nextLoved,
+                            lastError = "Timed out",
+                        )
+                        LoveSyncResult.Queued
+                    }
+                } else {
+                    container.loveSyncRepository.submitLove(
                         artist = targetArtist,
                         track = targetTrack,
                         album = targetAlbum.takeIf { it.isNotBlank() },
+                        recordingMsid = committedId,
+                        loved = nextLoved,
                     )
-                    if (active != null && active.artist == targetArtist && active.track == targetTrack) {
+                }
+                if (result is LoveSyncResult.Synced || result is LoveSyncResult.Queued) {
+                    val currentActive = container.tracker.activeState.value
+                    if (currentActive != null && currentActive.artist == targetArtist && currentActive.track == targetTrack) {
                         container.setNowPlayingLoved(nextLoved)
                         container.ongoingNotificationManager.updateOnBackground(
-                            active = active,
+                            active = currentActive,
                             enabled = settings.showOngoingNotification,
                             paused = settings.scrobblingPaused,
                             loved = nextLoved,
                             showBlockAction = settings.notificationShowBlockAction,
                         )
                     }
-                } catch (_: Exception) {
-                    // Best-effort; notification retains prior state
                 }
             }
         }
@@ -98,5 +117,6 @@ class OngoingNotificationActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_LOVE = "app.fediscrobble.android.internal.NOTIF_LOVE"
         const val ACTION_CANCEL = "app.fediscrobble.android.internal.NOTIF_CANCEL"
+        private const val BROADCAST_TIMEOUT_MS = 7_000L
     }
 }
