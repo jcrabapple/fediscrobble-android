@@ -350,6 +350,7 @@ object TagRuleEngine {
         regexRules: List<RegexTagRuleEntity>,
         simpleRules: List<SimpleTagRuleEntity>,
         albumArtist: String = "",
+        cleanSpotifySmartShuffle: Boolean = false,
     ): CleanedMetadata {
         val (cleaned, _) = applyPipelineWithTrace(
             artist = artist,
@@ -358,6 +359,7 @@ object TagRuleEngine {
             albumArtist = albumArtist,
             packageName = packageName,
             cleanYouTubeTags = cleanYouTubeTags,
+            cleanSpotifySmartShuffle = cleanSpotifySmartShuffle,
             regexRules = regexRules,
             simpleRules = simpleRules,
         )
@@ -371,6 +373,7 @@ object TagRuleEngine {
         albumArtist: String = "",
         packageName: String? = null,
         cleanYouTubeTags: Boolean = false,
+        cleanSpotifySmartShuffle: Boolean = false,
         regexRules: List<RegexTagRuleEntity>,
         simpleRules: List<SimpleTagRuleEntity> = emptyList(),
         includeDisabled: Boolean = false,
@@ -381,6 +384,7 @@ object TagRuleEngine {
             album = album,
             cleanYouTubeTags = cleanYouTubeTags,
             albumArtist = albumArtist,
+            cleanSpotifySmartShuffle = cleanSpotifySmartShuffle,
         )
 
         var workingArtist = base.artist

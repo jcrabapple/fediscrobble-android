@@ -394,4 +394,68 @@ class ScrobbleTrackerTest {
         assertFalse(tracker.activeState.value!!.scrobbled)
         assertEquals(5, findMatchCalls)
     }
+
+    @Test
+    fun `custom minDurationSeconds allows short punk tracks and blocks tracks below raised minimum`() {
+        val clock = FakeClock()
+        val tracker = ScrobbleTracker { clock.nowMs }
+
+        // Lower minDurationSeconds to 15s -> 20s track is eligible and scrobbles at 15s floor
+        val shortConfig = TrackerConfig(thresholdPercent = 50, minDurationSeconds = 15, maxDelaySeconds = 240)
+        tracker.updatePlayback(track(track = "Short Punk Track", durationMs = 20_000L), isPlaying = true, positionMs = 0L, config = shortConfig)
+        assertFalse(tracker.activeState.value!!.tooShort)
+        assertEquals(15_000L, tracker.activeState.value!!.targetScrobbleMs)
+
+        clock.advance(14_000L)
+        assertTrue(tracker.tick(shortConfig).none { it is TrackerEffect.CommitScrobble })
+
+        clock.advance(2_000L)
+        val commits = tracker.tick(shortConfig).filterIsInstance<TrackerEffect.CommitScrobble>()
+        assertEquals(1, commits.size)
+        assertEquals("Short Punk Track", commits.first().track)
+
+        // Raise minDurationSeconds to 60s -> 45s track is marked tooShort and never scrobbles
+        val strictConfig = TrackerConfig(thresholdPercent = 50, minDurationSeconds = 60, maxDelaySeconds = 240)
+        tracker.updatePlayback(track(track = "Interlude", durationMs = 45_000L), isPlaying = true, positionMs = 0L, config = strictConfig)
+        assertTrue(tracker.activeState.value!!.tooShort)
+        assertEquals(0L, tracker.activeState.value!!.targetScrobbleMs)
+
+        clock.advance(50_000L)
+        val effects = tracker.tick(strictConfig)
+        assertTrue(effects.none { it is TrackerEffect.SendNowPlaying })
+        assertTrue(effects.none { it is TrackerEffect.CommitScrobble })
+    }
+
+    @Test
+    fun `custom maxDelaySeconds governs long tracks and unknown-duration streams`() {
+        val clock = FakeClock()
+        val tracker = ScrobbleTracker { clock.nowMs }
+
+        // 20-minute DJ mix with 6-minute (360s) max delay
+        val longMixConfig = TrackerConfig(thresholdPercent = 50, minDurationSeconds = 30, maxDelaySeconds = 360)
+        tracker.updatePlayback(track(track = "DJ Mix", durationMs = 1_200_000L), isPlaying = true, positionMs = 0L, config = longMixConfig)
+        assertEquals(360_000L, tracker.activeState.value!!.targetScrobbleMs)
+
+        clock.advance(359_000L)
+        assertTrue(tracker.tick(longMixConfig).none { it is TrackerEffect.CommitScrobble })
+
+        clock.advance(2_000L)
+        assertEquals(1, tracker.tick(longMixConfig).filterIsInstance<TrackerEffect.CommitScrobble>().size)
+
+        // Unknown-duration stream with 60s max delay caps target at 60s instead of hardcoded 120s
+        val quickStreamConfig = TrackerConfig(thresholdPercent = 50, minDurationSeconds = 30, maxDelaySeconds = 60)
+        tracker.updatePlayback(track(track = "Live Radio", durationMs = 0L), isPlaying = true, positionMs = 0L, config = quickStreamConfig)
+        assertEquals(60_000L, tracker.activeState.value!!.targetScrobbleMs)
+
+        clock.advance(59_000L)
+        assertTrue(tracker.tick(quickStreamConfig).none { it is TrackerEffect.CommitScrobble })
+
+        clock.advance(2_000L)
+        assertEquals(1, tracker.tick(quickStreamConfig).filterIsInstance<TrackerEffect.CommitScrobble>().size)
+
+        // Normal track with minDurationSeconds > maxDelaySeconds still honors maxDelaySeconds cap
+        val cappedConfig = TrackerConfig(thresholdPercent = 50, minDurationSeconds = 120, maxDelaySeconds = 45)
+        tracker.updatePlayback(track(track = "Normal Song", durationMs = 200_000L), isPlaying = true, positionMs = 0L, config = cappedConfig)
+        assertEquals(45_000L, tracker.activeState.value!!.targetScrobbleMs)
+    }
 }

@@ -2341,9 +2341,39 @@ class MainViewModel(
         }
     }
 
+    fun setMinDurationSeconds(seconds: Int) {
+        viewModelScope.launch {
+            container.settingsRepository.setMinDurationSeconds(seconds)
+        }
+    }
+
+    fun setMaxDelaySeconds(seconds: Int) {
+        viewModelScope.launch {
+            container.settingsRepository.setMaxDelaySeconds(seconds)
+        }
+    }
+
     fun setCleanYouTubeTags(clean: Boolean) {
         viewModelScope.launch {
             container.settingsRepository.setCleanYouTubeTags(clean)
+        }
+    }
+
+    fun setCleanSpotifySmartShuffle(clean: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setCleanSpotifySmartShuffle(clean)
+        }
+    }
+
+    fun setScrobbleSpotifyNonMusic(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setScrobbleSpotifyNonMusic(enabled)
+        }
+    }
+
+    fun setScrobbleRemotePlayback(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setScrobbleRemotePlayback(enabled)
         }
     }
 

@@ -105,6 +105,11 @@ fun SettingsScreen(
     onRetryFailed: () -> Unit,
     onClearFailed: () -> Unit,
     onSignOut: () -> Unit,
+    onMinDurationChanged: (Int) -> Unit = {},
+    onMaxDelayChanged: (Int) -> Unit = {},
+    onCleanSpotifySmartShuffleChanged: (Boolean) -> Unit = {},
+    onScrobbleSpotifyNonMusicChanged: (Boolean) -> Unit = {},
+    onScrobbleRemotePlaybackChanged: (Boolean) -> Unit = {},
     blocklistCount: Int = 0,
     localLogCount: Int = 0,
     postNotificationsGranted: Boolean = true,
@@ -149,6 +154,12 @@ fun SettingsScreen(
     var showAutomationHelpDialog by remember { mutableStateOf(false) }
     var sliderVal by remember(settings.thresholdPercent) {
         mutableFloatStateOf(settings.thresholdPercent.toFloat())
+    }
+    var minDurationVal by remember(settings.minDurationSeconds) {
+        mutableFloatStateOf(settings.minDurationSeconds.toFloat())
+    }
+    var maxDelayVal by remember(settings.maxDelaySeconds) {
+        mutableFloatStateOf(settings.maxDelaySeconds.toFloat())
     }
     var recognitionCooldownVal by remember(settings.recognitionCooldownMinutes) {
         mutableFloatStateOf(settings.recognitionCooldownMinutes.toFloat())
@@ -366,6 +377,7 @@ fun SettingsScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = "Scrobble threshold",
@@ -373,8 +385,9 @@ fun SettingsScreen(
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Text(
-                                    text = "${sliderVal.roundToInt()}% (max 4m)",
+                                    text = "${sliderVal.roundToInt()}%",
                                     style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
                                     color = FediColors.Accent,
                                 )
                             }
@@ -394,13 +407,123 @@ fun SettingsScreen(
                             )
                         }
 
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Minimum track duration",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "Skip tracks shorter than this",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FediColors.Muted,
+                                    )
+                                }
+                                Text(
+                                    text = formatTimingDuration(minDurationVal.roundToInt()),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = FediColors.Accent,
+                                )
+                            }
+                            Slider(
+                                value = minDurationVal,
+                                onValueChange = { minDurationVal = it },
+                                onValueChangeFinished = {
+                                    onMinDurationChanged(minDurationVal.roundToInt())
+                                },
+                                valueRange = AppSettings.MIN_DURATION_MIN_SECONDS.toFloat()..AppSettings.MIN_DURATION_MAX_SECONDS.toFloat(),
+                                steps = 21,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = FediColors.Accent,
+                                    activeTrackColor = FediColors.Accent,
+                                    inactiveTrackColor = FediColors.SurfaceRaised,
+                                ),
+                            )
+                        }
+
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Maximum scrobble delay",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "Scrobble long tracks after this delay",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FediColors.Muted,
+                                    )
+                                }
+                                Text(
+                                    text = formatTimingDuration(maxDelayVal.roundToInt()),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = FediColors.Accent,
+                                )
+                            }
+                            Slider(
+                                value = maxDelayVal,
+                                onValueChange = { maxDelayVal = it },
+                                onValueChangeFinished = {
+                                    onMaxDelayChanged(maxDelayVal.roundToInt())
+                                },
+                                valueRange = AppSettings.MAX_DELAY_MIN_SECONDS.toFloat()..AppSettings.MAX_DELAY_MAX_SECONDS.toFloat(),
+                                steps = 14,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = FediColors.Accent,
+                                    activeTrackColor = FediColors.Accent,
+                                    inactiveTrackColor = FediColors.SurfaceRaised,
+                                ),
+                            )
+                        }
+
                         HorizontalDivider(color = FediColors.Line)
 
                         SettingsSwitchRow(
                             title = "Clean YouTube Music tags",
-                            subtitle = "Strip \" - Topic\" and \"(Official Audio / Video)\" clutter",
+                            subtitle = "Strip Topic and Official Video clutter",
                             checked = settings.cleanYouTubeTags,
                             onCheckedChange = { onCleanYouTubeChanged(!settings.cleanYouTubeTags) },
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Clean Spotify Smart Shuffle tags",
+                            subtitle = "Remove recommended artist suffixes",
+                            checked = settings.cleanSpotifySmartShuffle,
+                            onCheckedChange = { onCleanSpotifySmartShuffleChanged(!settings.cleanSpotifySmartShuffle) },
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Scrobble Spotify podcasts & audiobooks",
+                            subtitle = "Off by default to keep music history clean",
+                            checked = settings.scrobbleSpotifyNonMusic,
+                            onCheckedChange = { onScrobbleSpotifyNonMusicChanged(!settings.scrobbleSpotifyNonMusic) },
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Scrobble remote & Cast playback",
+                            subtitle = "Allow Spotify Connect and Chromecast sessions",
+                            checked = settings.scrobbleRemotePlayback,
+                            onCheckedChange = { onScrobbleRemotePlaybackChanged(!settings.scrobbleRemotePlayback) },
+                        )
+
+                        Text(
+                            text = "Audio ads are always filtered automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FediColors.Muted,
+                            modifier = Modifier.padding(top = 2.dp),
                         )
 
                         HorizontalDivider(color = FediColors.Line)
@@ -1254,6 +1377,15 @@ private fun SettingsSwitchRow(
                 uncheckedTrackColor = FediColors.SurfaceRaised,
             ),
         )
+    }
+}
+
+internal fun formatTimingDuration(seconds: Int): String {
+    val clamped = seconds.coerceAtLeast(0)
+    return if (clamped < 60) {
+        "${clamped}s"
+    } else {
+        "${clamped / 60}m ${clamped % 60}s"
     }
 }
 

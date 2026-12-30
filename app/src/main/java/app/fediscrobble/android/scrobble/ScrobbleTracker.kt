@@ -27,7 +27,10 @@ data class TrackerConfig(
     val paused: Boolean = false,
     val privateSession: Boolean = false,
     val thresholdPercent: Int = 50,
+    val minDurationSeconds: Int = ScrobbleTracker.DEFAULT_MIN_DURATION_SECONDS,
+    val maxDelaySeconds: Int = ScrobbleTracker.DEFAULT_MAX_DELAY_SECONDS,
     val cleanYouTubeTags: Boolean = true,
+    val cleanSpotifySmartShuffle: Boolean = true,
     val simpleRules: List<SimpleTagRuleEntity> = emptyList(),
     val regexRules: List<RegexTagRuleEntity> = emptyList(),
     val blocklistEntries: List<BlocklistEntryEntity> = emptyList(),
@@ -156,6 +159,8 @@ class ScrobbleTracker internal constructor(
 
     private var current: InternalTrack? = null
     private var lastThresholdPercent: Int = 50
+    private var lastMinDurationSeconds: Int = DEFAULT_MIN_DURATION_SECONDS
+    private var lastMaxDelaySeconds: Int = DEFAULT_MAX_DELAY_SECONDS
     private var lastBlocklistEntries: List<BlocklistEntryEntity> = emptyList()
 
     @Synchronized
@@ -166,6 +171,8 @@ class ScrobbleTracker internal constructor(
         config: TrackerConfig,
     ): List<TrackerEffect> {
         lastThresholdPercent = config.thresholdPercent.coerceIn(30, 90)
+        lastMinDurationSeconds = config.minDurationSeconds.coerceIn(MIN_DURATION_MIN_SECONDS, MIN_DURATION_MAX_SECONDS)
+        lastMaxDelaySeconds = config.maxDelaySeconds.coerceIn(MAX_DELAY_MIN_SECONDS, MAX_DELAY_MAX_SECONDS)
         lastBlocklistEntries = config.blocklistEntries
         val now = clockMs()
         val effects = mutableListOf<TrackerEffect>()
@@ -186,6 +193,7 @@ class ScrobbleTracker internal constructor(
             album = snapshot.album,
             cleanYouTubeTags = config.cleanYouTubeTags,
             albumArtist = snapshot.albumArtist,
+            cleanSpotifySmartShuffle = config.cleanSpotifySmartShuffle,
         )
         if (baseCleaned.artist.isBlank() || baseCleaned.track.isBlank()) {
             current?.let { prev ->
@@ -220,6 +228,7 @@ class ScrobbleTracker internal constructor(
                     regexRules = config.regexRules,
                     simpleRules = config.simpleRules,
                     albumArtist = snapshot.albumArtist,
+                    cleanSpotifySmartShuffle = config.cleanSpotifySmartShuffle,
                 )
                 existing.artist = reapplied.artist
                 existing.track = reapplied.track
@@ -270,6 +279,7 @@ class ScrobbleTracker internal constructor(
             regexRules = config.regexRules,
             simpleRules = config.simpleRules,
             albumArtist = snapshot.albumArtist,
+            cleanSpotifySmartShuffle = config.cleanSpotifySmartShuffle,
         )
 
         val next = InternalTrack(
@@ -315,6 +325,8 @@ class ScrobbleTracker internal constructor(
     @Synchronized
     fun tick(config: TrackerConfig): List<TrackerEffect> {
         lastThresholdPercent = config.thresholdPercent.coerceIn(30, 90)
+        lastMinDurationSeconds = config.minDurationSeconds.coerceIn(MIN_DURATION_MIN_SECONDS, MIN_DURATION_MAX_SECONDS)
+        lastMaxDelaySeconds = config.maxDelaySeconds.coerceIn(MAX_DELAY_MIN_SECONDS, MAX_DELAY_MAX_SECONDS)
         lastBlocklistEntries = config.blocklistEntries
         val track = current ?: return emptyList()
         val now = clockMs()
@@ -339,7 +351,7 @@ class ScrobbleTracker internal constructor(
         track.skipped = true
         track.blockedByRule = false
         track.blockAction = null
-        publish(track, TrackerConfig(thresholdPercent = lastThresholdPercent))
+        publish(track, lastTimingConfig())
     }
 
     @Synchronized
@@ -351,6 +363,7 @@ class ScrobbleTracker internal constructor(
             album = album,
             cleanYouTubeTags = false,
             albumArtist = albumArtist,
+            cleanSpotifySmartShuffle = false,
         )
         if (cleaned.artist.isBlank() || cleaned.track.isBlank()) return
         track.artist = cleaned.artist
@@ -361,7 +374,7 @@ class ScrobbleTracker internal constructor(
         }
         track.metadataVersion++
         applyBlocklistEvaluation(track, lastBlocklistEntries)
-        publish(track, TrackerConfig(thresholdPercent = lastThresholdPercent))
+        publish(track, lastTimingConfig())
     }
 
     @Synchronized
@@ -374,9 +387,15 @@ class ScrobbleTracker internal constructor(
         if (!track.scrobbled) return
         if (track.startedAtEpochSec == listenedAtEpochSec && track.packageName == sourcePackage) {
             track.committedScrobbleId = scrobbleId
-            publish(track, TrackerConfig(thresholdPercent = lastThresholdPercent))
+            publish(track, lastTimingConfig())
         }
     }
+
+    private fun lastTimingConfig(): TrackerConfig = TrackerConfig(
+        thresholdPercent = lastThresholdPercent,
+        minDurationSeconds = lastMinDurationSeconds,
+        maxDelaySeconds = lastMaxDelaySeconds,
+    )
 
     @Synchronized
     fun reset() {
@@ -431,13 +450,25 @@ class ScrobbleTracker internal constructor(
         track.lastClockMs = nowMs
     }
 
-    private fun computeTargetMs(durationMs: Long, thresholdPercent: Int): Long {
-        if (durationMs in 1L until MIN_SCROBBLE_DURATION_MS) return Long.MAX_VALUE
-        val pct = thresholdPercent.coerceIn(30, 90)
-        return if (durationMs >= MIN_SCROBBLE_DURATION_MS) {
-            minOf((durationMs * pct) / 100L, MAX_THRESHOLD_MS).coerceAtLeast(MIN_THRESHOLD_MS)
+    private fun minDurationMs(config: TrackerConfig): Long =
+        config.minDurationSeconds.coerceIn(MIN_DURATION_MIN_SECONDS, MIN_DURATION_MAX_SECONDS) * 1_000L
+
+    private fun maxDelayMs(config: TrackerConfig): Long =
+        config.maxDelaySeconds.coerceIn(MAX_DELAY_MIN_SECONDS, MAX_DELAY_MAX_SECONDS) * 1_000L
+
+    private fun isTooShort(durationMs: Long, config: TrackerConfig): Boolean =
+        durationMs in 1L until minDurationMs(config)
+
+    private fun computeTargetMs(durationMs: Long, config: TrackerConfig): Long {
+        val minDurMs = minDurationMs(config)
+        val maxDelMs = maxDelayMs(config)
+        val floorMs = minOf(minDurMs, maxDelMs)
+        if (durationMs in 1L until minDurMs) return Long.MAX_VALUE
+        val pct = config.thresholdPercent.coerceIn(30, 90)
+        return if (durationMs >= minDurMs) {
+            minOf((durationMs * pct) / 100L, maxDelMs).coerceAtLeast(floorMs)
         } else {
-            UNKNOWN_DURATION_THRESHOLD_MS
+            UNKNOWN_DURATION_THRESHOLD_MS.coerceIn(floorMs, maxDelMs)
         }
     }
 
@@ -447,8 +478,7 @@ class ScrobbleTracker internal constructor(
         out: MutableList<TrackerEffect>,
     ) {
         if (config.paused || track.skipped || track.nowPlayingSent) return
-        val tooShort = track.durationMs in 1L until MIN_SCROBBLE_DURATION_MS
-        if (tooShort || !track.isPlaying) return
+        if (isTooShort(track.durationMs, config) || !track.isPlaying) return
         if (track.activePlayMs < NOW_PLAYING_DEBOUNCE_MS) return
 
         track.nowPlayingSent = true
@@ -476,8 +506,8 @@ class ScrobbleTracker internal constructor(
         out: MutableList<TrackerEffect>,
     ) {
         if (config.paused || track.skipped || track.scrobbled) return
-        if (track.durationMs in 1L until MIN_SCROBBLE_DURATION_MS) return
-        val targetMs = computeTargetMs(track.durationMs, config.thresholdPercent)
+        if (isTooShort(track.durationMs, config)) return
+        val targetMs = computeTargetMs(track.durationMs, config)
         if (track.activePlayMs >= targetMs) {
             track.scrobbled = true
             val visOverride = if (track.privateOverride || config.privateSession) "followers" else null
@@ -502,8 +532,8 @@ class ScrobbleTracker internal constructor(
     }
 
     private fun publish(track: InternalTrack, config: TrackerConfig) {
-        val tooShort = track.durationMs in 1L until MIN_SCROBBLE_DURATION_MS
-        val target = if (tooShort) 0L else computeTargetMs(track.durationMs, config.thresholdPercent)
+        val tooShort = isTooShort(track.durationMs, config)
+        val target = if (tooShort) 0L else computeTargetMs(track.durationMs, config)
         _activeState.value = ActiveTrackUiState(
             packageName = track.packageName,
             appName = track.appName,
@@ -531,6 +561,12 @@ class ScrobbleTracker internal constructor(
     }
 
     companion object {
+        const val DEFAULT_MIN_DURATION_SECONDS = 30
+        const val MIN_DURATION_MIN_SECONDS = 10
+        const val MIN_DURATION_MAX_SECONDS = 120
+        const val DEFAULT_MAX_DELAY_SECONDS = 240
+        const val MAX_DELAY_MIN_SECONDS = 30
+        const val MAX_DELAY_MAX_SECONDS = 480
         const val MIN_SCROBBLE_DURATION_MS = 30_000L
         const val MIN_THRESHOLD_MS = 30_000L
         const val MAX_THRESHOLD_MS = 240_000L
