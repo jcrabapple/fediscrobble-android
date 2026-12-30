@@ -5,10 +5,12 @@ import android.content.Context
 import android.content.Intent
 import app.fediscrobble.android.AppContainer
 import app.fediscrobble.android.FediScrobbleApplication
+import app.fediscrobble.android.scrobble.LoveSyncResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class FediScrobbleWidgetActionReceiver : BroadcastReceiver() {
     internal var containerOverride: AppContainer? = null
@@ -28,7 +30,7 @@ class FediScrobbleWidgetActionReceiver : BroadcastReceiver() {
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
                         runCatching {
-                            handleLove(container)
+                            handleLove(container, timeoutMs = BROADCAST_TIMEOUT_MS)
                         }
                         runCatching {
                             enqueueRefreshOverride?.invoke(context) ?: WidgetRefreshWorker.enqueueImmediate(context)
@@ -41,24 +43,49 @@ class FediScrobbleWidgetActionReceiver : BroadcastReceiver() {
         }
     }
 
-    internal suspend fun handleLove(container: AppContainer) {
-        val settings = container.settingsRepository.current()
-        val token = container.tokenStore.getToken()
-        val active = container.tracker.activeState.value
-        if (settings.isConnected && !token.isNullOrBlank() && active != null) {
-            val nextLoved = !container.nowPlayingLoved.value
-            container.setNowPlayingLoved(nextLoved)
-            runCatching {
-                container.api.setFeedback(
-                    origin = settings.serverOrigin,
-                    token = token,
-                    recordingMsid = active.committedScrobbleId,
-                    loved = nextLoved,
+    internal suspend fun handleLove(container: AppContainer, timeoutMs: Long? = null) {
+        val active = container.tracker.activeState.value ?: return
+        val previousLoved = container.nowPlayingLoved.value
+        val nextLoved = !previousLoved
+        container.setNowPlayingLoved(nextLoved)
+        val result = if (timeoutMs != null) {
+            withTimeoutOrNull(timeoutMs) {
+                container.loveSyncRepository.submitLove(
                     artist = active.artist,
                     track = active.track,
                     album = active.album.takeIf { it.isNotBlank() },
+                    recordingMsid = active.committedScrobbleId,
+                    loved = nextLoved,
                 )
+            } ?: run {
+                container.loveSyncRepository.queuePendingLove(
+                    artist = active.artist,
+                    track = active.track,
+                    album = active.album.takeIf { it.isNotBlank() },
+                    recordingMsid = active.committedScrobbleId,
+                    loved = nextLoved,
+                    lastError = "Timed out",
+                )
+                LoveSyncResult.Queued
+            }
+        } else {
+            container.loveSyncRepository.submitLove(
+                artist = active.artist,
+                track = active.track,
+                album = active.album.takeIf { it.isNotBlank() },
+                recordingMsid = active.committedScrobbleId,
+                loved = nextLoved,
+            )
+        }
+        if (result !is LoveSyncResult.Synced && result !is LoveSyncResult.Queued) {
+            val currentActive = container.tracker.activeState.value
+            if (currentActive == null || (currentActive.artist == active.artist && currentActive.track == active.track)) {
+                container.setNowPlayingLoved(previousLoved)
             }
         }
+    }
+
+    companion object {
+        private const val BROADCAST_TIMEOUT_MS = 7_000L
     }
 }

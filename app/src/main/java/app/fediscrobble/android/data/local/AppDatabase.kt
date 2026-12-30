@@ -17,12 +17,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BlocklistEntryEntity::class,
         LocalScrobbleLogEntity::class,
         WidgetConfigEntity::class,
+        PendingLoveEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun pendingScrobbleDao(): PendingScrobbleDao
+    abstract fun pendingLoveDao(): PendingLoveDao
     abstract fun cachedSpinDao(): CachedSpinDao
     abstract fun playerRuleDao(): PlayerRuleDao
     abstract fun simpleTagRuleDao(): SimpleTagRuleDao
@@ -215,12 +217,53 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pending_loves` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `normalizedArtist` TEXT NOT NULL,
+                        `normalizedTrack` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `track` TEXT NOT NULL,
+                        `album` TEXT,
+                        `recordingMsid` TEXT,
+                        `loved` INTEGER NOT NULL,
+                        `attempts` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `updatedAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS `${PendingLoveEntity.INDEX_UNIQUE_TRACK}`
+                    ON `pending_loves` (`normalizedArtist`, `normalizedTrack`)
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `${PendingLoveEntity.INDEX_ATTEMPTS_UPDATED_AT_ID}`
+                    ON `pending_loves` (`attempts`, `updatedAtMs`, `id`)
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
             "fediscrobble.db"
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(
+                MIGRATION_1_2,
+                MIGRATION_2_3,
+                MIGRATION_3_4,
+                MIGRATION_4_5,
+                MIGRATION_5_6,
+                MIGRATION_6_7,
+            )
             .build()
     }
 }

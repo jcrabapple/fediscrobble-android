@@ -68,6 +68,7 @@ fun ReauthSheet(
     onConnectToken: (serverOrigin: String, token: String) -> Unit,
     feedback: FeedbackEvent? = null,
     onDismissFeedback: () -> Unit = {},
+    pendingLoveCount: Int = 0,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -91,6 +92,7 @@ fun ReauthSheet(
             onConnectToken = onConnectToken,
             feedback = feedback,
             onDismissFeedback = onDismissFeedback,
+            pendingLoveCount = pendingLoveCount,
         )
     }
 }
@@ -106,6 +108,7 @@ internal fun ReauthSheetContent(
     feedback: FeedbackEvent? = null,
     onDismissFeedback: () -> Unit = {},
     modifier: Modifier = Modifier,
+    pendingLoveCount: Int = 0,
 ) {
     var serverOrigin by rememberSaveable(settings.serverOrigin) {
         mutableStateOf(settings.serverOrigin.ifBlank { AppSettings.DEFAULT_ORIGIN })
@@ -169,11 +172,17 @@ internal fun ReauthSheetContent(
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = if (pendingCount > 0) {
-                        "$pendingCount offline scrobble${if (pendingCount == 1) "" else "s"} " +
-                            "${if (pendingCount == 1) "is" else "are"} safely queued and will sync automatically once you sign in."
-                    } else {
-                        "Your local settings and listening history stay intact. Sign in to resume syncing your plays."
+                    text = when {
+                        pendingCount > 0 && pendingLoveCount > 0 ->
+                            "$pendingCount offline scrobble${if (pendingCount == 1) "" else "s"} and $pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"} are safely queued and will sync automatically once you sign in."
+                        pendingCount > 0 ->
+                            "$pendingCount offline scrobble${if (pendingCount == 1) "" else "s"} " +
+                                "${if (pendingCount == 1) "is" else "are"} safely queued and will sync automatically once you sign in."
+                        pendingLoveCount > 0 ->
+                            "$pendingLoveCount offline love${if (pendingLoveCount == 1) "" else "s"} " +
+                                "${if (pendingLoveCount == 1) "is" else "are"} safely queued and will sync automatically once you sign in."
+                        else ->
+                            "Your local settings and listening history stay intact. Sign in to resume syncing your plays."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = FediColors.Ink,

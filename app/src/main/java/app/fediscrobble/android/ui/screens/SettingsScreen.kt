@@ -129,6 +129,7 @@ fun SettingsScreen(
     batteryUnrestricted: Boolean = false,
     onRequestRebind: () -> Unit = {},
     onOpenReauth: () -> Unit = {},
+    pendingLoveCount: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -830,9 +831,15 @@ fun SettingsScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (pendingCount > 0) {
+                    if (pendingCount > 0 || pendingLoveCount > 0) {
                         val queueWarning = buildString {
-                            append("$pendingCount unsynced play${if (pendingCount == 1) "" else "s"}")
+                            if (pendingCount > 0) {
+                                append("$pendingCount unsynced play${if (pendingCount == 1) "" else "s"}")
+                            }
+                            if (pendingLoveCount > 0) {
+                                if (pendingCount > 0) append(" and ")
+                                append("$pendingLoveCount queued love${if (pendingLoveCount == 1) "" else "s"}")
+                            }
                             if (failedCount > 0) {
                                 append(" ($failedCount failed)")
                             }
@@ -868,7 +875,7 @@ fun SettingsScreen(
                         text = "Revokes this device's scrobble token and clears local cached history. Your web session and ListenBrainz token stay intact.",
                         color = FediColors.Muted,
                     )
-                    if (pendingCount > 0 || settings.authExpired) {
+                    if (pendingCount > 0 || pendingLoveCount > 0 || settings.authExpired) {
                         Button(
                             onClick = {
                                 showSignOutDialog = false

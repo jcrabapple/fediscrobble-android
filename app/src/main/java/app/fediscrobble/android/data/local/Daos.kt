@@ -324,3 +324,109 @@ interface WidgetConfigDao {
     @Query("DELETE FROM widget_configs WHERE appWidgetId IN (:appWidgetIds)")
     suspend fun deleteByIds(appWidgetIds: List<Int>)
 }
+
+@Dao
+interface PendingLoveDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: PendingLoveEntity): Long
+
+    @Transaction
+    suspend fun upsertPreservingMetadata(
+        normalizedArtist: String,
+        normalizedTrack: String,
+        artist: String,
+        track: String,
+        album: String?,
+        recordingMsid: String?,
+        loved: Boolean,
+        lastError: String?,
+        updatedAtMs: Long,
+    ): Long {
+        val existing = getByNormalizedKey(normalizedArtist, normalizedTrack)
+        return upsert(
+            PendingLoveEntity(
+                normalizedArtist = normalizedArtist,
+                normalizedTrack = normalizedTrack,
+                artist = artist,
+                track = track,
+                album = album ?: existing?.album,
+                recordingMsid = recordingMsid ?: existing?.recordingMsid,
+                loved = loved,
+                attempts = 0,
+                lastError = lastError,
+                updatedAtMs = updatedAtMs,
+            )
+        )
+    }
+
+    @Query("SELECT COUNT(*) FROM pending_loves")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM pending_loves WHERE attempts >= :maxAttempts")
+    fun observeFailedCount(maxAttempts: Int = 5): Flow<Int>
+
+    @Query("SELECT * FROM pending_loves ORDER BY updatedAtMs DESC, id DESC")
+    fun observeAll(): Flow<List<PendingLoveEntity>>
+
+    @Query("SELECT * FROM pending_loves ORDER BY updatedAtMs ASC, id ASC")
+    suspend fun listAll(): List<PendingLoveEntity>
+
+    @Query(
+        "SELECT * FROM pending_loves " +
+            "WHERE normalizedArtist = :normalizedArtist AND normalizedTrack = :normalizedTrack " +
+            "LIMIT 1"
+    )
+    suspend fun getByNormalizedKey(
+        normalizedArtist: String,
+        normalizedTrack: String,
+    ): PendingLoveEntity?
+
+    @Query(
+        "SELECT * FROM pending_loves " +
+            "WHERE attempts < :maxAttempts " +
+            "ORDER BY updatedAtMs ASC, id ASC LIMIT :limit"
+    )
+    suspend fun listEligibleOldest(
+        maxAttempts: Int = 5,
+        limit: Int = 100,
+    ): List<PendingLoveEntity>
+
+    @Query("UPDATE pending_loves SET attempts = attempts + 1, lastError = :error WHERE id = :id")
+    suspend fun recordFailure(id: Long, error: String)
+
+    @Query("UPDATE pending_loves SET lastError = :error WHERE id = :id")
+    suspend fun recordTransientError(id: Long, error: String)
+
+    @Query("UPDATE pending_loves SET attempts = 0, lastError = NULL WHERE attempts > 0 OR lastError IS NOT NULL")
+    suspend fun resetAllFailed()
+
+    @Query("DELETE FROM pending_loves WHERE attempts >= :maxAttempts")
+    suspend fun deleteFailed(maxAttempts: Int = 5)
+
+    @Query("DELETE FROM pending_loves WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query(
+        "DELETE FROM pending_loves " +
+            "WHERE normalizedArtist = :normalizedArtist AND normalizedTrack = :normalizedTrack"
+    )
+    suspend fun deleteByNormalizedKey(
+        normalizedArtist: String,
+        normalizedTrack: String,
+    )
+
+    @Query(
+        "DELETE FROM pending_loves " +
+            "WHERE normalizedArtist = :normalizedArtist " +
+            "AND normalizedTrack = :normalizedTrack " +
+            "AND updatedAtMs <= :maxUpdatedAtMs"
+    )
+    suspend fun deleteByNormalizedKeyIfNotNewer(
+        normalizedArtist: String,
+        normalizedTrack: String,
+        maxUpdatedAtMs: Long,
+    )
+
+    @Query("DELETE FROM pending_loves")
+    suspend fun clearAll()
+}

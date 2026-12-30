@@ -58,6 +58,7 @@ fun OfflineQueueSystemScreen(
     onRetryFailed: () -> Unit,
     onClearFailed: () -> Unit,
     onRequestRebind: () -> Unit,
+    pendingLoveCount: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -114,8 +115,13 @@ fun OfflineQueueSystemScreen(
                             listenerBound -> "active"
                             else -> "disconnected"
                         }
+                        val queuedSummary = if (pendingLoveCount > 0) {
+                            "$pendingCount queued · $pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"} · $failedCount needing attention · Listener $listenerStatusLabel"
+                        } else {
+                            "$pendingCount queued · $failedCount needing attention · Listener $listenerStatusLabel"
+                        }
                         Text(
-                            text = "$pendingCount queued · $failedCount needing attention · Listener $listenerStatusLabel",
+                            text = queuedSummary,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (failedCount > 0 || (listenerGranted && !listenerBound)) FediColors.Warm else FediColors.Muted,
                         )
@@ -155,7 +161,7 @@ fun OfflineQueueSystemScreen(
                             }
                             OutlinedButton(
                                 onClick = onSyncNow,
-                                enabled = pendingCount > 0,
+                                enabled = pendingCount > 0 || pendingLoveCount > 0,
                                 shape = FediColors.ControlShape,
                                 border = BorderStroke(1.dp, FediColors.ControlBorder),
                                 modifier = Modifier

@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
@@ -172,19 +173,32 @@ class AutomationIntentReceiver : BroadcastReceiver() {
 
                         override suspend fun setLoveCurrent(loved: Boolean) {
                             val active = container.tracker.activeState.value ?: return
+                            val previousLoved = container.nowPlayingLoved.value
                             container.setNowPlayingLoved(loved)
-                            val token = container.tokenStore.getToken() ?: return
-                            if (settings.serverOrigin.isBlank()) return
-                            runCatching {
-                                container.api.setFeedback(
-                                    origin = settings.serverOrigin,
-                                    token = token,
-                                    recordingMsid = active.committedScrobbleId,
-                                    loved = loved,
+                            val result = withTimeoutOrNull(7_000L) {
+                                container.loveSyncRepository.submitLove(
                                     artist = active.artist,
                                     track = active.track,
                                     album = active.album.takeIf { it.isNotBlank() },
+                                    recordingMsid = active.committedScrobbleId,
+                                    loved = loved,
                                 )
+                            } ?: run {
+                                container.loveSyncRepository.queuePendingLove(
+                                    artist = active.artist,
+                                    track = active.track,
+                                    album = active.album.takeIf { it.isNotBlank() },
+                                    recordingMsid = active.committedScrobbleId,
+                                    loved = loved,
+                                    lastError = "Timed out",
+                                )
+                                LoveSyncResult.Queued
+                            }
+                            if (result !is LoveSyncResult.Synced && result !is LoveSyncResult.Queued) {
+                                val currentActive = container.tracker.activeState.value
+                                if (currentActive == null || (currentActive.artist == active.artist && currentActive.track == active.track)) {
+                                    container.setNowPlayingLoved(previousLoved)
+                                }
                             }
                         }
 

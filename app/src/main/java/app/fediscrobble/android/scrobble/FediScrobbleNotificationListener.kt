@@ -113,7 +113,10 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
 
     private var lastSkippedIdentity: String? = null
     private var lastTrackedIdentityForLove: String? = null
-    private var lastSyncedRating: Pair<String, Boolean>? = null
+    @Volatile
+    internal var lastSyncedRating: Pair<String, Boolean>? = null
+    @Volatile
+    private var inFlightSyncedRating: Pair<String, Boolean>? = null
 
     private data class RegisteredController(
         val controller: MediaController,
@@ -536,12 +539,17 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         }
 
         // Sync player userRating -> FediScrobble love/unlove
-        if (latestSettings.syncPlayerRatingToLove && active != null && trackIdentity != null) {
+        if (latestSettings.syncPlayerRatingToLove &&
+            latestSettings.isConnected &&
+            !latestSettings.authExpired &&
+            active != null &&
+            trackIdentity != null
+        ) {
             val ratingLoved = extras.userRatingLoved
-            if (ratingLoved != null && (trackIdentity to ratingLoved) != lastSyncedRating) {
+            val candidate = trackIdentity to ratingLoved
+            if (ratingLoved != null && candidate != lastSyncedRating && candidate != inFlightSyncedRating) {
                 if (ratingLoved || latestSettings.syncPlayerUnlove) {
-                    lastSyncedRating = trackIdentity to ratingLoved
-                    syncPlayerRating(active.artist, active.track, active.album, ratingLoved)
+                    syncPlayerRating(trackIdentity, active.artist, active.track, active.album, ratingLoved)
                 }
             }
         }
@@ -550,28 +558,44 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         syncTickerState(active)
     }
 
-    private fun syncPlayerRating(artist: String, track: String, album: String, loved: Boolean) {
+    internal fun syncPlayerRating(
+        trackIdentity: String,
+        artist: String,
+        track: String,
+        album: String,
+        loved: Boolean,
+    ) {
+        val previousLoved = container.nowPlayingLoved.value
+        val committedScrobbleId = container.tracker.activeState.value
+            ?.takeIf { it.artist == artist && it.track == track }
+            ?.committedScrobbleId
+        val candidate = trackIdentity to loved
+        inFlightSyncedRating = candidate
         container.setNowPlayingLoved(loved)
-        scope.launch(Dispatchers.IO) {
-            val token = container.tokenStore.getToken() ?: return@launch
-            val origin = latestSettings.serverOrigin
-            if (origin.isBlank()) return@launch
+        scope.launch(workerDispatcherOverride ?: Dispatchers.IO) {
             try {
-                container.api.setFeedback(
-                    origin = origin,
-                    token = token,
-                    recordingMsid = container.tracker.activeState.value?.committedScrobbleId,
-                    loved = loved,
+                val result = container.loveSyncRepository.submitLove(
                     artist = artist,
                     track = track,
                     album = album.takeIf { it.isNotBlank() },
+                    recordingMsid = committedScrobbleId,
+                    loved = loved,
                 )
-            } catch (err: ApiException) {
-                if (err.isAuthError) {
-                    container.settingsRepository.setAuthExpired(true)
+                if (result is LoveSyncResult.Synced || result is LoveSyncResult.Queued) {
+                    lastSyncedRating = candidate
+                } else {
+                    if (result is LoveSyncResult.PermanentError) {
+                        lastSyncedRating = candidate
+                    }
+                    val currentActive = container.tracker.activeState.value
+                    if (currentActive == null || (currentActive.artist == artist && currentActive.track == track)) {
+                        container.setNowPlayingLoved(previousLoved)
+                    }
                 }
-            } catch (_: Exception) {
-                // Non-fatal
+            } finally {
+                if (inFlightSyncedRating == candidate) {
+                    inFlightSyncedRating = null
+                }
             }
         }
     }

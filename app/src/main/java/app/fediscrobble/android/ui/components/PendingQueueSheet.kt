@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.fediscrobble.android.data.local.PendingLoveEntity
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
 import app.fediscrobble.android.scrobble.ScrobbleSyncWorker
 import app.fediscrobble.android.ui.FeedbackEvent
@@ -62,6 +63,7 @@ fun PendingQueueSheet(
     onDeleteItem: (Long) -> Unit,
     feedback: FeedbackEvent? = null,
     onDismissFeedback: () -> Unit = {},
+    pendingLoves: List<PendingLoveEntity> = emptyList(),
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -85,6 +87,7 @@ fun PendingQueueSheet(
             onDeleteItem = onDeleteItem,
             feedback = feedback,
             onDismissFeedback = onDismissFeedback,
+            pendingLoves = pendingLoves,
         )
     }
 }
@@ -100,12 +103,17 @@ internal fun PendingQueueSheetContent(
     modifier: Modifier = Modifier,
     feedback: FeedbackEvent? = null,
     onDismissFeedback: () -> Unit = {},
+    pendingLoves: List<PendingLoveEntity> = emptyList(),
 ) {
     var editingItem by remember { mutableStateOf<PendingScrobbleEntity?>(null) }
 
-    val failedCount = items.count { it.attempts >= ScrobbleSyncWorker.MAX_ATTEMPTS }
-    val queuedCount = (items.size - failedCount).coerceAtLeast(0)
-    val hasRetryableErrors = items.any { it.attempts > 0 || !it.lastError.isNullOrBlank() }
+    val failedScrobbles = items.count { it.attempts >= ScrobbleSyncWorker.MAX_ATTEMPTS }
+    val failedLoves = pendingLoves.count { it.attempts >= ScrobbleSyncWorker.MAX_ATTEMPTS }
+    val failedCount = failedScrobbles + failedLoves
+    val queuedCount = (items.size + pendingLoves.size - failedCount).coerceAtLeast(0)
+    val hasRetryableErrors = items.any { it.attempts > 0 || !it.lastError.isNullOrBlank() } ||
+        pendingLoves.any { it.attempts > 0 || !it.lastError.isNullOrBlank() }
+    val hasAnyQueued = items.isNotEmpty() || pendingLoves.isNotEmpty()
 
     Column(
         modifier = modifier
@@ -140,7 +148,7 @@ internal fun PendingQueueSheetContent(
 
             OutlinedButton(
                 onClick = onSyncNow,
-                enabled = items.isNotEmpty(),
+                enabled = hasAnyQueued,
                 shape = RoundedCornerShape(999.dp),
                 border = BorderStroke(1.dp, FediColors.ControlBorder),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
@@ -180,7 +188,7 @@ internal fun PendingQueueSheetContent(
             )
         }
 
-        if (items.isEmpty()) {
+        if (!hasAnyQueued) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -193,7 +201,7 @@ internal fun PendingQueueSheetContent(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    text = "All offline scrobbles have been synced.",
+                    text = "All offline scrobbles and loves have been synced.",
                     style = MaterialTheme.typography.bodySmall,
                     color = FediColors.Muted,
                 )
@@ -213,6 +221,55 @@ internal fun PendingQueueSheetContent(
                         onEdit = { editingItem = item },
                         onDelete = { onDeleteItem(item.id) },
                     )
+                }
+                if (pendingLoves.isNotEmpty()) {
+                    item(key = "queued_loves_header") {
+                        Text(
+                            text = "QUEUED LOVES (${pendingLoves.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FediColors.Muted,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    items(pendingLoves, key = { "love_${it.id}" }) { love ->
+                        val failed = love.attempts >= ScrobbleSyncWorker.MAX_ATTEMPTS
+                        Surface(
+                            shape = FediColors.PanelShape,
+                            color = FediColors.SurfaceRaised,
+                            border = BorderStroke(
+                                1.dp,
+                                if (failed) FediColors.Danger.copy(alpha = 0.55f) else FediColors.Line,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "${if (love.loved) "Love" else "Unlove"}: ${love.track}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = FediColors.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = love.artist,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!love.lastError.isNullOrBlank()) {
+                                    Text(
+                                        text = if (failed) "Failed: ${love.lastError}" else love.lastError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (failed) FediColors.Danger else FediColors.Muted,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
