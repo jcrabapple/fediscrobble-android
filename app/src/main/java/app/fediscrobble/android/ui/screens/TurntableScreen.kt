@@ -119,7 +119,8 @@ fun TurntableScreen(
     onShareRecent: (spinId: String, comment: String, postToMastodon: Boolean) -> Unit,
     onToggleSpinLove: (CachedSpinEntity) -> Unit,
     onDeleteSpin: (CachedSpinEntity) -> Unit,
-    onOpenSettingsForReauth: () -> Unit,
+    onOpenSettingsForReauth: () -> Unit = {},
+    onOpenReauth: () -> Unit = onOpenSettingsForReauth,
     onBlockTarget: (kind: String, artist: String, track: String, album: String, packageName: String, action: String) -> Unit = { _, _, _, _, _, _ -> },
     pendingNotificationEdit: NotificationEditRequest? = null,
     onConsumeNotificationEdit: () -> Unit = {},
@@ -216,12 +217,17 @@ fun TurntableScreen(
 
                 if (settings.authExpired) {
                     item("auth_banner") {
+                        val subtitle = if (pendingCount > 0) {
+                            "Sign back in to keep syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"}."
+                        } else {
+                            "Sign back in to keep syncing your plays."
+                        }
                         StatusBannerCard(
                             title = "Session token expired",
-                            subtitle = "Open Settings to sign back in and keep syncing your plays.",
-                            actionLabel = "Settings",
+                            subtitle = subtitle,
+                            actionLabel = "Sign in",
                             isWarning = true,
-                            onAction = onOpenSettingsForReauth,
+                            onAction = onOpenReauth,
                         )
                     }
                 }

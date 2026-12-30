@@ -42,7 +42,7 @@ open class SecureTokenStore(private val context: Context) {
 
     open suspend fun getToken(): String? = tokenFlow.first()
 
-    suspend fun saveToken(token: String) {
+    open suspend fun saveToken(token: String) {
         val clean = token.trim()
         require(clean.isNotEmpty()) { "Token cannot be blank" }
         mutex.withLock {
@@ -53,7 +53,7 @@ open class SecureTokenStore(private val context: Context) {
         }
     }
 
-    suspend fun clearToken() {
+    open suspend fun clearToken() {
         mutex.withLock {
             context.tokenDataStore.edit { prefs ->
                 prefs.remove(encryptedTokenKey)

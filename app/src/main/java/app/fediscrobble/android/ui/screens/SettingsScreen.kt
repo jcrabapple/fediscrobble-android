@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -124,6 +125,9 @@ fun SettingsScreen(
     onToggleDigestYearly: (Boolean) -> Unit = {},
     automationSecretPreview: String? = null,
     listenerBound: Boolean = false,
+    batteryUnrestricted: Boolean = false,
+    onRequestRebind: () -> Unit = {},
+    onOpenReauth: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -228,6 +232,67 @@ fun SettingsScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                        }
+
+                        if (settings.authExpired) {
+                            Surface(
+                                shape = FediColors.ControlShape,
+                                color = FediColors.Warm.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, FediColors.Warm.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.WarningAmber,
+                                            contentDescription = null,
+                                            tint = FediColors.Warm,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = "Session expired",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = FediColors.Ink,
+                                            )
+                                            Text(
+                                                text = if (pendingCount > 0) {
+                                                    "Sign in again to resume syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"} without losing them."
+                                                } else {
+                                                    "Sign in again to resume syncing your plays."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = FediColors.Muted,
+                                            )
+                                        }
+                                    }
+                                    Button(
+                                        onClick = onOpenReauth,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = FediColors.Accent,
+                                            contentColor = FediColors.AccentInk,
+                                        ),
+                                        shape = FediColors.ControlShape,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp),
+                                    ) {
+                                        Text(
+                                            text = "Sign in again",
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -753,10 +818,70 @@ fun SettingsScreen(
             containerColor = FediColors.Surface,
             title = { Text("Sign out?") },
             text = {
-                Text(
-                    text = "Revokes this device's scrobble token and clears local cached history. Your web session and ListenBrainz token stay intact.",
-                    color = FediColors.Muted,
-                )
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (pendingCount > 0) {
+                        val queueWarning = buildString {
+                            append("$pendingCount unsynced play${if (pendingCount == 1) "" else "s"}")
+                            if (failedCount > 0) {
+                                append(" ($failedCount failed)")
+                            }
+                            append(" in your offline queue will be permanently deleted.")
+                        }
+                        Surface(
+                            shape = FediColors.ControlShape,
+                            color = FediColors.Danger.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, FediColors.Danger.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = FediColors.Danger,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = queueWarning,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Danger,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Revokes this device's scrobble token and clears local cached history. Your web session and ListenBrainz token stay intact.",
+                        color = FediColors.Muted,
+                    )
+                    if (pendingCount > 0 || settings.authExpired) {
+                        Button(
+                            onClick = {
+                                showSignOutDialog = false
+                                onOpenReauth()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = FediColors.Accent,
+                                contentColor = FediColors.AccentInk,
+                            ),
+                            shape = FediColors.ControlShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = "Reconnect instead",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(

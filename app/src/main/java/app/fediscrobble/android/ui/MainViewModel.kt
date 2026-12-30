@@ -51,6 +51,7 @@ import app.fediscrobble.android.ui.widget.WidgetRefreshWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -59,6 +60,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -100,6 +103,33 @@ data class NotificationBlockRequest(
     val album: String,
     val packageName: String,
 )
+
+data class ReauthAccountMismatch(
+    val currentHandle: String,
+    val currentServerOrigin: String,
+    val newHandle: String,
+    val newOrigin: String,
+    val pendingCount: Int,
+)
+
+private class PendingAccountSwitch(
+    val newOrigin: String,
+    val newUsername: String,
+    val newHandle: String,
+    val newDisplayName: String,
+    val newAvatarUrl: String?,
+    val newProfileUrl: String,
+    val newInstanceDomain: String,
+    val newDefaultVisibility: String,
+    val newRequireFollowApproval: Boolean,
+    val newTotalScrobbles: Int?,
+    val newToken: String,
+    val isPkceToken: Boolean,
+    val recentSpins: List<CachedSpinEntity>?,
+) {
+    override fun toString(): String =
+        "PendingAccountSwitch(origin=$newOrigin, handle=$newHandle, token=[REDACTED])"
+}
 
 class MainViewModel(
     private val container: AppContainer,
@@ -178,6 +208,18 @@ class MainViewModel(
     private val nextFeedbackId = AtomicLong(0L)
     private val _activeFeedback = MutableStateFlow<FeedbackEvent?>(null)
     val activeFeedback: StateFlow<FeedbackEvent?> = _activeFeedback.asStateFlow()
+
+    private val _reauthCompletedEvents = Channel<Unit>(Channel.BUFFERED)
+    val reauthCompletedEvents = _reauthCompletedEvents.receiveAsFlow()
+
+    private val _reauthAccountMismatch = MutableStateFlow<ReauthAccountMismatch?>(null)
+    val reauthAccountMismatch: StateFlow<ReauthAccountMismatch?> = _reauthAccountMismatch.asStateFlow()
+
+    @Volatile
+    private var pendingAccountSwitch: PendingAccountSwitch? = null
+
+    @Volatile
+    private var sessionGeneration: Long = 0L
 
     private val _notificationEditRequest = MutableStateFlow<NotificationEditRequest?>(null)
     val notificationEditRequest: StateFlow<NotificationEditRequest?> = _notificationEditRequest.asStateFlow()
@@ -328,6 +370,7 @@ class MainViewModel(
     }
 
     fun startOneTapSignIn(serverInput: String, handleInput: String) {
+        if (_uiState.value.authBusy) return
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(authBusy = true)
             clearFeedback()
@@ -387,10 +430,12 @@ class MainViewModel(
                             codeVerifier = verifier,
                             deviceName = deviceName,
                         )
-                        container.tokenStore.saveToken(res.token)
                         container.settingsRepository.clearPendingPkce()
-                        container.settingsRepository.saveConnectedAccount(
+                        completeAuthenticatedAccount(
+                            previous = cur,
                             origin = origin,
+                            token = res.token,
+                            isPkceToken = true,
                             username = res.actor.username,
                             handle = res.actor.handle,
                             displayName = res.actor.displayName,
@@ -399,12 +444,9 @@ class MainViewModel(
                             instanceDomain = res.actor.instanceDomain,
                             defaultVisibility = res.actor.defaultVisibility,
                             requireFollowApproval = res.actor.requireFollowApproval,
+                            totalScrobbles = null,
+                            recentSpins = null,
                         )
-                        recheckPermissions()
-                        if (_listenerGranted.value) {
-                            container.settingsRepository.setOnboardingCompleted(true)
-                        }
-                        refreshHome()
                     }
                 }
             } catch (err: Exception) {
@@ -419,6 +461,7 @@ class MainViewModel(
     }
 
     fun connectWithManualToken(serverInput: String, rawToken: String) {
+        if (_uiState.value.authBusy) return
         val cleanToken = rawToken.trim()
         if (cleanToken.isEmpty()) {
             emitFeedback(
@@ -441,21 +484,9 @@ class MainViewModel(
                     )
                     return@launch
                 }
-                container.tokenStore.saveToken(cleanToken)
+                val cur = container.settingsRepository.current()
                 val home = container.api.fetchHome(origin, cleanToken, check.userName)
-                container.settingsRepository.saveConnectedAccount(
-                    origin = origin,
-                    username = home.account.username,
-                    handle = home.account.handle,
-                    displayName = home.account.displayName,
-                    avatarUrl = home.account.avatarUrl,
-                    profileUrl = home.account.profileUrl,
-                    instanceDomain = home.account.instanceDomain,
-                    defaultVisibility = home.account.defaultVisibility,
-                    requireFollowApproval = home.account.requireFollowApproval,
-                    totalScrobbles = home.account.totalScrobbles,
-                )
-                cacheRecentSpins(home.recentSpins.mapIndexed { idx, s ->
+                val cachedSpins = home.recentSpins.mapIndexed { idx, s ->
                     CachedSpinEntity(
                         id = s.id,
                         track = s.track,
@@ -471,11 +502,23 @@ class MainViewModel(
                         albumArtist = s.albumArtist,
                         mediaPlayer = s.mediaPlayer,
                     )
-                })
-                recheckPermissions()
-                if (_listenerGranted.value) {
-                    container.settingsRepository.setOnboardingCompleted(true)
                 }
+                completeAuthenticatedAccount(
+                    previous = cur,
+                    origin = origin,
+                    token = cleanToken,
+                    isPkceToken = false,
+                    username = home.account.username,
+                    handle = home.account.handle,
+                    displayName = home.account.displayName,
+                    avatarUrl = home.account.avatarUrl,
+                    profileUrl = home.account.profileUrl,
+                    instanceDomain = home.account.instanceDomain,
+                    defaultVisibility = home.account.defaultVisibility,
+                    requireFollowApproval = home.account.requireFollowApproval,
+                    totalScrobbles = home.account.totalScrobbles,
+                    recentSpins = cachedSpins,
+                )
             } catch (err: Exception) {
                 emitFeedback(
                     message = err.message ?: "Connection failed.",
@@ -483,6 +526,207 @@ class MainViewModel(
                 )
             } finally {
                 _uiState.value = _uiState.value.copy(authBusy = false)
+            }
+        }
+    }
+
+    private suspend fun completeAuthenticatedAccount(
+        previous: AppSettings,
+        origin: String,
+        token: String,
+        isPkceToken: Boolean,
+        username: String,
+        handle: String,
+        displayName: String,
+        avatarUrl: String?,
+        profileUrl: String,
+        instanceDomain: String,
+        defaultVisibility: String,
+        requireFollowApproval: Boolean,
+        totalScrobbles: Int?,
+        recentSpins: List<CachedSpinEntity>?,
+    ) {
+        val isDifferentAccount = previous.isConnected && (
+            !previous.serverOrigin.trimEnd('/').equals(origin.trimEnd('/'), ignoreCase = true) ||
+                !previous.username.equals(username, ignoreCase = true)
+            )
+        if (isDifferentAccount) {
+            val queuedCount = container.database.pendingScrobbleDao().observeCount().first()
+            if (queuedCount > 0) {
+                pendingAccountSwitch = PendingAccountSwitch(
+                    newOrigin = origin,
+                    newUsername = username,
+                    newHandle = handle,
+                    newDisplayName = displayName,
+                    newAvatarUrl = avatarUrl,
+                    newProfileUrl = profileUrl,
+                    newInstanceDomain = instanceDomain,
+                    newDefaultVisibility = defaultVisibility,
+                    newRequireFollowApproval = requireFollowApproval,
+                    newTotalScrobbles = totalScrobbles,
+                    newToken = token,
+                    isPkceToken = isPkceToken,
+                    recentSpins = recentSpins,
+                )
+                _reauthAccountMismatch.value = ReauthAccountMismatch(
+                    currentHandle = previous.handle.ifBlank { previous.username },
+                    currentServerOrigin = previous.serverOrigin,
+                    newHandle = handle,
+                    newOrigin = origin,
+                    pendingCount = queuedCount,
+                )
+                return
+            }
+            // No queued plays at risk — clear stale account state before switching.
+            sessionGeneration++
+            container.cancelSync()
+            container.database.cachedSpinDao().clearAll()
+            resetInMemoryAccountState()
+        }
+
+        applyAuthenticatedAccount(
+            origin = origin,
+            token = token,
+            username = username,
+            handle = handle,
+            displayName = displayName,
+            avatarUrl = avatarUrl,
+            profileUrl = profileUrl,
+            instanceDomain = instanceDomain,
+            defaultVisibility = defaultVisibility,
+            requireFollowApproval = requireFollowApproval,
+            totalScrobbles = totalScrobbles,
+            recentSpins = recentSpins,
+            enqueueSync = true,
+        )
+    }
+
+    private suspend fun applyAuthenticatedAccount(
+        origin: String,
+        token: String,
+        username: String,
+        handle: String,
+        displayName: String,
+        avatarUrl: String?,
+        profileUrl: String,
+        instanceDomain: String,
+        defaultVisibility: String,
+        requireFollowApproval: Boolean,
+        totalScrobbles: Int?,
+        recentSpins: List<CachedSpinEntity>?,
+        enqueueSync: Boolean,
+    ) {
+        val gen = ++sessionGeneration
+        val saved = runCatching { container.tokenStore.saveToken(token) }
+        if (saved.isFailure) {
+            emitFeedback(
+                message = saved.exceptionOrNull()?.message ?: "Could not securely save session token.",
+                severity = FeedbackSeverity.ERROR,
+            )
+            return
+        }
+        if (gen != sessionGeneration) return
+        ListenerStateBus.update { it.copy(lastSyncError = null) }
+        container.settingsRepository.saveConnectedAccount(
+            origin = origin,
+            username = username,
+            handle = handle,
+            displayName = displayName,
+            avatarUrl = avatarUrl,
+            profileUrl = profileUrl,
+            instanceDomain = instanceDomain,
+            defaultVisibility = defaultVisibility,
+            requireFollowApproval = requireFollowApproval,
+            totalScrobbles = totalScrobbles,
+        )
+        if (recentSpins != null) {
+            cacheRecentSpins(recentSpins)
+        }
+        recheckPermissions()
+        if (_listenerGranted.value) {
+            container.settingsRepository.setOnboardingCompleted(true)
+        }
+        if (enqueueSync) {
+            container.enqueueSync()
+        }
+        if (recentSpins == null) {
+            refreshHome()
+        }
+        _reauthCompletedEvents.trySend(Unit)
+    }
+
+    fun confirmAccountSwitchDiscardQueue() {
+        val pending = pendingAccountSwitch ?: return
+        pendingAccountSwitch = null
+        _reauthAccountMismatch.value = null
+        sessionGeneration++
+        container.cancelSync()
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(authBusy = true)
+            try {
+                container.database.pendingScrobbleDao().clearAll()
+                container.database.cachedSpinDao().clearAll()
+                resetInMemoryAccountState()
+                applyAuthenticatedAccount(
+                    origin = pending.newOrigin,
+                    token = pending.newToken,
+                    username = pending.newUsername,
+                    handle = pending.newHandle,
+                    displayName = pending.newDisplayName,
+                    avatarUrl = pending.newAvatarUrl,
+                    profileUrl = pending.newProfileUrl,
+                    instanceDomain = pending.newInstanceDomain,
+                    defaultVisibility = pending.newDefaultVisibility,
+                    requireFollowApproval = pending.newRequireFollowApproval,
+                    totalScrobbles = pending.newTotalScrobbles,
+                    recentSpins = pending.recentSpins,
+                    enqueueSync = false,
+                )
+            } finally {
+                _uiState.value = _uiState.value.copy(authBusy = false)
+            }
+        }
+    }
+
+    fun confirmAccountSwitchKeepQueue() {
+        val pending = pendingAccountSwitch ?: return
+        pendingAccountSwitch = null
+        _reauthAccountMismatch.value = null
+        sessionGeneration++
+        container.cancelSync()
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(authBusy = true)
+            try {
+                container.database.cachedSpinDao().clearAll()
+                resetInMemoryAccountState()
+                applyAuthenticatedAccount(
+                    origin = pending.newOrigin,
+                    token = pending.newToken,
+                    username = pending.newUsername,
+                    handle = pending.newHandle,
+                    displayName = pending.newDisplayName,
+                    avatarUrl = pending.newAvatarUrl,
+                    profileUrl = pending.newProfileUrl,
+                    instanceDomain = pending.newInstanceDomain,
+                    defaultVisibility = pending.newDefaultVisibility,
+                    requireFollowApproval = pending.newRequireFollowApproval,
+                    totalScrobbles = pending.newTotalScrobbles,
+                    recentSpins = pending.recentSpins,
+                    enqueueSync = true,
+                )
+            } finally {
+                _uiState.value = _uiState.value.copy(authBusy = false)
+            }
+        }
+    }
+
+    fun cancelAccountSwitch() {
+        val pending = pendingAccountSwitch
+        pendingAccountSwitch = null
+        _reauthAccountMismatch.value = null
+        if (pending != null && pending.isPkceToken) {
+            viewModelScope.launch {
+                runCatching { container.api.logoutMobileToken(pending.newOrigin, pending.newToken) }
             }
         }
     }
@@ -495,14 +739,16 @@ class MainViewModel(
     }
 
     fun refreshHome() {
+        val gen = sessionGeneration
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken() ?: return@launch
-            if (!cur.isConnected) return@launch
+            if (!cur.isConnected || gen != sessionGeneration) return@launch
             container.enqueueSync()
             _uiState.value = _uiState.value.copy(refreshing = true)
             try {
                 val home = container.api.fetchHome(cur.serverOrigin, token, cur.username)
+                if (gen != sessionGeneration) return@launch
                 container.settingsRepository.saveConnectedAccount(
                     origin = cur.serverOrigin,
                     username = home.account.username,
@@ -539,13 +785,15 @@ class MainViewModel(
                     )
                 })
             } catch (err: ApiException) {
-                if (err.isAuthError) {
+                if (gen == sessionGeneration && err.isAuthError) {
                     container.settingsRepository.setAuthExpired(true)
                 }
             } catch (_: Exception) {
                 // Keep cached spins when offline
             } finally {
-                _uiState.value = _uiState.value.copy(refreshing = false)
+                if (gen == sessionGeneration) {
+                    _uiState.value = _uiState.value.copy(refreshing = false)
+                }
             }
         }
     }
@@ -2475,24 +2723,42 @@ class MainViewModel(
     }
 
     fun signOut() {
+        sessionGeneration++
+        pendingAccountSwitch = null
+        _reauthAccountMismatch.value = null
+        container.cancelSync()
+        container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
+        container.tracker.reset()
+        ListenerStateBus.update { it.copy(lastSyncError = null) }
+        resetInMemoryAccountState()
+        clearFeedback()
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken()
+            container.ongoingNotificationManager.cancelOnBackground()
+            container.tokenStore.clearToken()
+            container.database.cachedSpinDao().clearAll()
+            container.database.pendingScrobbleDao().clearAll()
+            container.settingsRepository.clearAccountSession()
             if (!token.isNullOrBlank() && cur.isConnected) {
                 runCatching { container.api.logoutMobileToken(cur.serverOrigin, token) }
             }
-            container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
-            container.ongoingNotificationManager.cancelOnBackground()
-            container.tokenStore.clearToken()
-            container.settingsRepository.clearAccountSession()
-            container.database.cachedSpinDao().clearAll()
-            container.database.pendingScrobbleDao().clearAll()
-            container.tracker.reset()
-            collageJob?.cancel()
-            collageJob = null
-            clearCollageCache()
-            _collageState.value = CollageUiState()
         }
+    }
+
+    private fun resetInMemoryAccountState() {
+        collageJob?.cancel()
+        collageJob = null
+        clearCollageCache()
+        container.setNowPlayingLoved(false)
+        clearFeedback()
+        _uiState.value = TurntableUiState()
+        _historyState.value = HistoryUiState()
+        _chartsState.value = ChartsUiState()
+        _friendsState.value = FriendsUiState()
+        _searchState.value = SearchUiState()
+        _entityInfoState.value = EntityInfoUiState()
+        _collageState.value = CollageUiState()
     }
 
     private fun observePlayers() {
@@ -2579,6 +2845,7 @@ class MainViewModel(
     private fun skipBlank(s: String): String = s.trim().ifEmpty { AppSettings.DEFAULT_ORIGIN }
 
     override fun onCleared() {
+        pendingAccountSwitch = null
         collageJob?.cancel()
         collageJob = null
         clearCollageCache()

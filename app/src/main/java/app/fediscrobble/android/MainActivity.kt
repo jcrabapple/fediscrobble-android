@@ -23,10 +23,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.BarChart
@@ -88,6 +91,7 @@ import app.fediscrobble.android.ui.components.FEEDBACK_AUTO_DISMISS_MS
 import app.fediscrobble.android.ui.components.FloatingFeedbackOverlay
 import app.fediscrobble.android.ui.components.PendingQueueSheet
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
+import app.fediscrobble.android.ui.components.ReauthSheet
 import app.fediscrobble.android.ui.screens.AutomationSettingsScreen
 import app.fediscrobble.android.ui.screens.BlocklistScreen
 import app.fediscrobble.android.ui.screens.ChartsScreen
@@ -298,6 +302,7 @@ internal fun FediScrobbleRoot(
     val proxyUsernamePreview by viewModel.proxyUsernamePreview.collectAsState()
     val proxyHasPassword by viewModel.proxyHasPassword.collectAsState()
     val proxyTestStatus by viewModel.proxyTestStatus.collectAsState()
+    val reauthAccountMismatch by viewModel.reauthAccountMismatch.collectAsState()
 
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -308,6 +313,7 @@ internal fun FediScrobbleRoot(
     var showHistory by rememberSaveable { mutableStateOf(false) }
     var showCollage by rememberSaveable { mutableStateOf(false) }
     var showPendingQueueSheet by rememberSaveable { mutableStateOf(false) }
+    var showReauthSheet by rememberSaveable { mutableStateOf(false) }
     var showTagRules by rememberSaveable { mutableStateOf(false) }
     var showBlocklist by rememberSaveable { mutableStateOf(false) }
     var showLocalLogBackup by rememberSaveable { mutableStateOf(false) }
@@ -337,10 +343,17 @@ internal fun FediScrobbleRoot(
         showNetworkProxy = false
     }
 
+    LaunchedEffect(viewModel) {
+        viewModel.reauthCompletedEvents.collect {
+            showReauthSheet = false
+        }
+    }
+
     LaunchedEffect(requestedTabFromIntent) {
         if (requestedTabFromIntent != null) {
             currentTab = requestedTabFromIntent
             showSettings = false
+            showReauthSheet = false
             showSearch = false
             showHistory = false
             showCollage = false
@@ -503,6 +516,7 @@ internal fun FediScrobbleRoot(
     LaunchedEffect(pendingNotifEdit, pendingNotifBlock) {
         if (pendingNotifEdit != null || pendingNotifBlock != null) {
             showSettings = false
+            showReauthSheet = false
             showSearch = false
             showHistory = false
             showCollage = false
@@ -778,6 +792,7 @@ internal fun FediScrobbleRoot(
                 onSignOut = {
                     showSettings = false
                     showPendingQueueSheet = false
+                    showReauthSheet = false
                     closeAllSettingsSubScreens()
                     showHistory = false
                     showSearch = false
@@ -821,6 +836,9 @@ internal fun FediScrobbleRoot(
                 },
                 automationSecretPreview = automationSecretPreview,
                 listenerBound = diagnostics.listenerBound,
+                batteryUnrestricted = batteryUnrestricted,
+                onRequestRebind = viewModel::requestListenerRebind,
+                onOpenReauth = { showReauthSheet = true },
             )
         }
 
@@ -951,7 +969,7 @@ internal fun FediScrobbleRoot(
                                 onShareRecent = viewModel::shareRecentSpin,
                                 onToggleSpinLove = viewModel::toggleSpinLove,
                                 onDeleteSpin = viewModel::deleteSpin,
-                                onOpenSettingsForReauth = { showSettings = true },
+                                onOpenReauth = { showReauthSheet = true },
                                 onBlockTarget = { kind, artist, track, album, pkg, action ->
                                     viewModel.addBlocklistEntry(kind, artist, track, album, pkg, action)
                                 },
@@ -1019,7 +1037,7 @@ internal fun FediScrobbleRoot(
             else -> 16.dp
         }
 
-        if (!showPendingQueueSheet) {
+        if (!showPendingQueueSheet && !showReauthSheet) {
             FloatingFeedbackOverlay(
                 event = activeFeedback,
                 onDismiss = viewModel::clearFeedback,
@@ -1058,6 +1076,81 @@ internal fun FediScrobbleRoot(
             onDeleteItem = viewModel::deletePendingItem,
             feedback = activeFeedback,
             onDismissFeedback = viewModel::clearFeedback,
+        )
+    }
+
+    if (showReauthSheet) {
+        ReauthSheet(
+            settings = settings,
+            uiState = uiState,
+            pendingCount = pendingCount,
+            onDismiss = {
+                showReauthSheet = false
+                viewModel.clearFeedback()
+            },
+            onSignInWithFediverse = viewModel::startOneTapSignIn,
+            onConnectToken = viewModel::connectWithManualToken,
+            feedback = activeFeedback,
+            onDismissFeedback = viewModel::clearFeedback,
+        )
+    }
+
+    reauthAccountMismatch?.let { mismatch ->
+        AlertDialog(
+            onDismissRequest = viewModel::cancelAccountSwitch,
+            containerColor = FediColors.Surface,
+            title = { Text("Switch account?") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "You signed in as ${mismatch.newHandle} (${mismatch.newOrigin}), but this device was connected to ${mismatch.currentHandle} (${mismatch.currentServerOrigin}).",
+                        color = FediColors.Ink,
+                    )
+                    Text(
+                        text = "${mismatch.pendingCount} offline scrobble${if (mismatch.pendingCount == 1) "" else "s"} ${if (mismatch.pendingCount == 1) "is" else "are"} still queued. Choose whether to discard them or sync them to the new account.",
+                        color = FediColors.Muted,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            showReauthSheet = false
+                            viewModel.confirmAccountSwitchKeepQueue()
+                        },
+                        shape = FediColors.ControlShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text("Sync queue to new account")
+                    }
+                    Button(
+                        onClick = {
+                            showReauthSheet = false
+                            viewModel.confirmAccountSwitchDiscardQueue()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = FediColors.Danger,
+                            contentColor = FediColors.OnDanger,
+                        ),
+                        shape = FediColors.ControlShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text("Discard queue & switch")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::cancelAccountSwitch,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 
