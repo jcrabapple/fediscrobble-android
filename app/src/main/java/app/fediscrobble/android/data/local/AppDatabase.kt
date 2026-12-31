@@ -18,8 +18,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LocalScrobbleLogEntity::class,
         WidgetConfigEntity::class,
         PendingLoveEntity::class,
+        FirstArtistExceptionEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -32,6 +33,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun blocklistDao(): BlocklistDao
     abstract fun localScrobbleLogDao(): LocalScrobbleLogDao
     abstract fun widgetConfigDao(): WidgetConfigDao
+    abstract fun firstArtistExceptionDao(): FirstArtistExceptionDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -251,6 +253,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `first_artist_exceptions` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `normalizedArtist` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS `${FirstArtistExceptionEntity.INDEX_UNIQUE_NORMALIZED_ARTIST}`
+                    ON `first_artist_exceptions` (`normalizedArtist`)
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
@@ -263,6 +286,7 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_4_5,
                 MIGRATION_5_6,
                 MIGRATION_6_7,
+                MIGRATION_7_8,
             )
             .build()
     }

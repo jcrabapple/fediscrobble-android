@@ -3,11 +3,13 @@ package app.fediscrobble.android
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.backup.AppBackupCodec
 import app.fediscrobble.android.data.backup.LocalLogExporter
+import app.fediscrobble.android.data.local.FirstArtistExceptionEntity
 import app.fediscrobble.android.data.local.LocalScrobbleLogEntity
 import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.scrobble.BlocklistEngine
+import app.fediscrobble.android.scrobble.FirstArtistExtractor
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -103,6 +105,7 @@ class LocalLogAndBackupTest {
             maxDelaySeconds = 300,
             cleanYouTubeTags = false,
             cleanSpotifySmartShuffle = false,
+            extractFirstArtistPackages = setOf("com.spotify.music", "com.google.android.apps.youtube.music"),
             scrobbleSpotifyNonMusic = true,
             scrobbleRemotePlayback = true,
             promptNewMediaApps = false,
@@ -161,12 +164,20 @@ class LocalLogAndBackupTest {
             )
         )
 
+        val firstArtistExceptions = listOf(
+            FirstArtistExceptionEntity(
+                artist = "Nova & The Asteroids",
+                normalizedArtist = FirstArtistExtractor.normalizeForAllowlist("Nova & The Asteroids"),
+            )
+        )
+
         val exported = AppBackupCodec.exportToJson(
             settings = settings,
             playerRules = players,
             simpleRules = simple,
             regexRules = regex,
             blocklistEntries = blocklist,
+            firstArtistExceptions = firstArtistExceptions,
             nowMs = 1_700_000_000_000L,
         )
 
@@ -196,6 +207,10 @@ class LocalLogAndBackupTest {
         assertEquals(45, imported.settings.minDurationSeconds)
         assertEquals(300, imported.settings.maxDelaySeconds)
         assertFalse(imported.settings.cleanSpotifySmartShuffle)
+        assertEquals(
+            setOf("com.spotify.music", "com.google.android.apps.youtube.music"),
+            imported.settings.extractFirstArtistPackages,
+        )
         assertTrue(imported.settings.scrobbleSpotifyNonMusic)
         assertTrue(imported.settings.scrobbleRemotePlayback)
         assertFalse(imported.settings.promptNewMediaApps)
@@ -213,6 +228,8 @@ class LocalLogAndBackupTest {
         assertEquals(1, imported.regexRules.size)
         assertTrue(imported.regexRules.first().extractMode)
         assertEquals(1, imported.blocklistEntries.size)
+        assertEquals(1, imported.firstArtistExceptions.size)
+        assertEquals("Nova & The Asteroids", imported.firstArtistExceptions.first().artist)
 
         // Malicious ReDoS regex inside backup JSON is rejected during import
         val poisonedJson = exported.replace(
