@@ -251,6 +251,7 @@ class ReauthAndSignOutViewModelTest {
         viewModel.handleAuthCallbackUri("fediscrobble://auth/callback?code=code-1&state=state-abc")
 
         withTimeout(5_000) {
+            viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { !it.authExpired }
         }
         assertEquals("refreshed-pkce-token", tokenStore.currentToken)
@@ -275,6 +276,7 @@ class ReauthAndSignOutViewModelTest {
         viewModel.connectWithManualToken(origin, "refreshed-manual-token")
 
         withTimeout(5_000) {
+            viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { !it.authExpired }
         }
         assertEquals("refreshed-manual-token", tokenStore.currentToken)
@@ -317,6 +319,7 @@ class ReauthAndSignOutViewModelTest {
         viewModel.confirmAccountSwitchDiscardQueue()
 
         withTimeout(5_000) {
+            viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { it.username == "bob" && !it.authExpired }
         }
         assertEquals("bob-token", tokenStore.currentToken)
@@ -372,6 +375,7 @@ class ReauthAndSignOutViewModelTest {
         viewModel.confirmAccountSwitchKeepQueue()
 
         withTimeout(5_000) {
+            viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { it.username == "bob" && !it.authExpired }
         }
         assertEquals("bob-token", tokenStore.currentToken)
