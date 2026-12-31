@@ -1806,7 +1806,15 @@ class MainViewModel(
         _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = true)
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
+            val token = container.tokenStore.getToken()
+            if (token.isNullOrBlank()) {
+                _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = "Sign in to pin an obsession.",
+                    severity = FeedbackSeverity.ERROR,
+                )
+                return@launch
+            }
             runCatching {
                 val active = container.api.setObsession(
                     origin = cur.serverOrigin,
@@ -1819,8 +1827,17 @@ class MainViewModel(
                     visibility = cur.defaultVisibility,
                 )
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false, activeObsession = active)
-            }.onFailure {
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = err.message?.takeIf { it.isNotBlank() } ?: "Could not pin obsession. Check your connection.",
+                    severity = FeedbackSeverity.ERROR,
+                    actionLabel = "Retry",
+                    onAction = { setObsessionFromInfo(reason) },
+                )
             }
         }
     }
@@ -1829,12 +1846,29 @@ class MainViewModel(
         _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = true)
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
+            val token = container.tokenStore.getToken()
+            if (token.isNullOrBlank()) {
+                _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = "Sign in to clear your obsession.",
+                    severity = FeedbackSeverity.ERROR,
+                )
+                return@launch
+            }
             runCatching {
                 container.api.clearObsession(cur.serverOrigin, token)
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false, activeObsession = null)
-            }.onFailure {
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = err.message?.takeIf { it.isNotBlank() } ?: "Could not clear obsession. Check your connection.",
+                    severity = FeedbackSeverity.ERROR,
+                    actionLabel = "Retry",
+                    onAction = { clearObsessionFromInfo() },
+                )
             }
         }
     }
