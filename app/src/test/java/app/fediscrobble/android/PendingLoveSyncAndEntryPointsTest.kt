@@ -446,6 +446,23 @@ class PendingLoveSyncAndEntryPointsTest {
         try {
             val container = buildContainer()
             val dao = database.pendingLoveDao()
+            // Enqueue response for initial refreshHome launched in MainViewModel init
+            server.enqueue(MockResponse().setResponseCode(200).setBody(sampleHomeJson()))
+            val vm = MainViewModel(
+                container = container,
+                isNotificationAccessGranted = { true },
+                isBatteryUnrestrictedProvider = { true },
+            )
+            advanceUntilIdle()
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (enqueueSyncCount < 2 || vm.uiState.value.refreshing) {
+                        delay(10)
+                        advanceUntilIdle()
+                    }
+                }
+            }
+
             val firstId = dao.upsert(
                 PendingLoveEntity(
                     normalizedArtist = "m83",
@@ -471,12 +488,18 @@ class PendingLoveSyncAndEntryPointsTest {
                 ),
             )
 
-            val vm = MainViewModel(container)
-            advanceUntilIdle()
             val syncCountBeforeRetry = enqueueSyncCount
 
             vm.retryPendingLove(firstId)
             advanceUntilIdle()
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (vm.activeFeedback.value?.message != "Retrying queued love") {
+                        delay(10)
+                        advanceUntilIdle()
+                    }
+                }
+            }
 
             val afterRetry = dao.listAll().associateBy { it.id }
             assertEquals(0, afterRetry.getValue(firstId).attempts)
@@ -488,6 +511,14 @@ class PendingLoveSyncAndEntryPointsTest {
 
             vm.deletePendingLove(secondId)
             advanceUntilIdle()
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (vm.activeFeedback.value?.message != "Removed queued love") {
+                        delay(10)
+                        advanceUntilIdle()
+                    }
+                }
+            }
 
             val afterDelete = dao.listAll()
             assertEquals(1, afterDelete.size)
