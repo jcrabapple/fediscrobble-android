@@ -65,7 +65,7 @@ class AppDatabaseMigrationTest {
 
         try {
             // Verify all v1 rows survived intact
-            val pending = migratedDb.pendingScrobbleDao().listOldest(10)
+            val pending = migratedDb.pendingScrobbleDao().listEligibleOldest(limit = 10)
             assertEquals(1, pending.size)
             assertEquals("Cloudbusting", pending.first().track)
 

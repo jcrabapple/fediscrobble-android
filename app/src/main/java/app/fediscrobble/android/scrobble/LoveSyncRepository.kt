@@ -3,7 +3,6 @@ package app.fediscrobble.android.scrobble
 import app.fediscrobble.android.data.SecureTokenStore
 import app.fediscrobble.android.data.SettingsRepository
 import app.fediscrobble.android.data.local.PendingLoveDao
-import app.fediscrobble.android.data.local.PendingLoveEntity
 import app.fediscrobble.android.data.remote.ApiException
 import app.fediscrobble.android.data.remote.FediScrobbleApi
 import kotlinx.coroutines.CancellationException
