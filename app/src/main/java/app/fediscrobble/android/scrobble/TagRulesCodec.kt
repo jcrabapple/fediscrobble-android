@@ -41,6 +41,7 @@ data class RegexTagRuleBackup(
     val enabled: Boolean = true,
     @SerialName("order_index") val orderIndex: Int = 0,
     @SerialName("remote_rule_id") val remoteRuleId: String? = null,
+    @SerialName("fetch_album") val fetchAlbum: Boolean = false,
 )
 
 data class TagRulesImportResult(
@@ -94,6 +95,7 @@ object TagRulesCodec {
         enabled = enabled,
         orderIndex = indexOverride,
         remoteRuleId = remoteRuleId,
+        fetchAlbum = fetchAlbum,
     )
 
     fun importFromJson(rawJson: String, nowMs: Long = System.currentTimeMillis()): TagRulesImportResult {
@@ -180,6 +182,7 @@ object TagRulesCodec {
                 orderIndex = regex.size,
                 updatedAtMs = nowMs,
                 remoteRuleId = item.remoteRuleId?.takeIf { it.isNotBlank() },
+                fetchAlbum = item.fetchAlbum,
             )
         }
 

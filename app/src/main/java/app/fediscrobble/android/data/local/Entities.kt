@@ -34,6 +34,8 @@ data class PendingScrobbleEntity(
     val artistMbidsJson: String? = null,
     val isrc: String? = null,
     val originUrl: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val fetchAlbum: Boolean = false,
 ) {
     companion object {
         const val INDEX_ATTEMPTS_LISTENED_AT_ID =
@@ -121,6 +123,8 @@ data class RegexTagRuleEntity(
     @ColumnInfo(defaultValue = "'track'")
     val extractSourceField: String = "track",
     val remoteRuleId: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val fetchAlbum: Boolean = false,
 )
 
 @Entity(
@@ -234,5 +238,31 @@ data class PendingLoveEntity(
             "index_pending_loves_normalizedArtist_normalizedTrack"
         const val INDEX_ATTEMPTS_UPDATED_AT_ID =
             "index_pending_loves_attempts_updatedAtMs_id"
+    }
+}
+
+@Entity(
+    tableName = "album_cache",
+    primaryKeys = ["normalizedArtist", "normalizedTrack"],
+)
+data class AlbumCacheEntity(
+    val normalizedArtist: String,
+    val normalizedTrack: String,
+    val album: String,
+    val albumArtist: String = "",
+    val releaseMbid: String? = null,
+    val hit: Boolean,
+    val source: String,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val expiresAtMs: Long,
+) {
+    companion object {
+        const val SOURCE_LOCAL_SESSION = "local_session"
+        const val SOURCE_SYNCED_SPIN = "synced_spin"
+        const val SOURCE_LOCAL_LOG = "local_log"
+        const val SOURCE_MUSICBRAINZ = "musicbrainz"
+        const val SOURCE_ITUNES = "itunes"
+        const val SOURCE_MISS_MUSICBRAINZ = "miss_musicbrainz"
+        const val SOURCE_MISS_ALL = "miss_all"
     }
 }

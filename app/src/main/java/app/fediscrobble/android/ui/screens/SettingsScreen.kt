@@ -11,6 +11,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -81,7 +83,7 @@ import app.fediscrobble.android.ui.theme.FediColors
 import coil.compose.AsyncImage
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
@@ -103,6 +105,10 @@ fun SettingsScreen(
     onCleanSpotifySmartShuffleChanged: (Boolean) -> Unit = {},
     onScrobbleSpotifyNonMusicChanged: (Boolean) -> Unit = {},
     onScrobbleRemotePlaybackChanged: (Boolean) -> Unit = {},
+    albumCacheCount: Int = 0,
+    onToggleAutoFetchMissingAlbum: (Boolean) -> Unit = {},
+    onSelectAlbumLookupSource: (String) -> Unit = {},
+    onClearAlbumCache: () -> Unit = {},
     blocklistCount: Int = 0,
     localLogCount: Int = 0,
     postNotificationsGranted: Boolean = true,
@@ -570,6 +576,81 @@ fun SettingsScreen(
                             color = FediColors.Muted,
                             modifier = Modifier.padding(top = 2.dp),
                         )
+
+                        HorizontalDivider(color = FediColors.Line)
+
+                        SettingsSwitchRow(
+                            title = "Auto-fetch missing album",
+                            subtitle = "Look up blank album tags from local cache or metadata services",
+                            checked = settings.autoFetchMissingAlbum,
+                            onCheckedChange = { onToggleAutoFetchMissingAlbum(!settings.autoFetchMissingAlbum) },
+                        )
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Lookup source",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = FediColors.Muted,
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(
+                                    AppSettings.ALBUM_SOURCE_LOCAL_ONLY to "Local cache only",
+                                    AppSettings.ALBUM_SOURCE_MUSICBRAINZ to "Local cache & MusicBrainz",
+                                    AppSettings.ALBUM_SOURCE_MUSICBRAINZ_ITUNES to "Local cache, MusicBrainz & iTunes",
+                                ).forEach { (sourceKey, label) ->
+                                    val selected = settings.albumLookupSource == sourceKey
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onSelectAlbumLookupSource(sourceKey) },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "Album cache",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = FediColors.Ink,
+                                )
+                                Text(
+                                    text = "$albumCacheCount cached ${if (albumCacheCount == 1) "entry" else "entries"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Muted,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onClearAlbumCache,
+                                enabled = albumCacheCount > 0,
+                                shape = FediColors.ControlShape,
+                                border = BorderStroke(1.dp, FediColors.ControlBorder),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Clear")
+                            }
+                        }
 
                         HorizontalDivider(color = FediColors.Line)
 

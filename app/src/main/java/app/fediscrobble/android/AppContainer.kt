@@ -13,6 +13,7 @@ import app.fediscrobble.android.data.local.AppDatabase
 import app.fediscrobble.android.data.remote.FediScrobbleApi
 import app.fediscrobble.android.data.remote.ProxyClientFactory
 import app.fediscrobble.android.data.remote.ProxyConfig
+import app.fediscrobble.android.scrobble.AlbumLookupService
 import app.fediscrobble.android.scrobble.LoveSyncRepository
 import app.fediscrobble.android.scrobble.NewAppPromptNotificationManager
 import app.fediscrobble.android.scrobble.OngoingNotificationManager
@@ -72,6 +73,13 @@ class AppContainer(
     @Volatile
     var imageLoader: ImageLoader = ProxyClientFactory.buildImageLoader(appContext, okHttpClient)
         private set
+
+    val albumLookupService: AlbumLookupService = AlbumLookupService(
+        albumCacheDao = database.albumCacheDao(),
+        localScrobbleLogDao = database.localScrobbleLogDao(),
+        cachedSpinDao = database.cachedSpinDao(),
+        clientProvider = { okHttpClient },
+    )
 
     private val _nowPlayingLoved = MutableStateFlow(false)
     val nowPlayingLoved: StateFlow<Boolean> = _nowPlayingLoved.asStateFlow()

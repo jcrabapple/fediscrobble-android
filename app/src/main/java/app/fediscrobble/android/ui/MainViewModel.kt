@@ -14,6 +14,7 @@ import app.fediscrobble.android.auth.PkceHelper
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.backup.AppBackupCodec
 import app.fediscrobble.android.data.backup.LocalLogExporter
+import app.fediscrobble.android.data.local.AlbumCacheEntity
 import app.fediscrobble.android.data.local.BlocklistEntryEntity
 import app.fediscrobble.android.data.local.CachedSpinEntity
 import app.fediscrobble.android.data.local.LocalScrobbleLogEntity
@@ -206,6 +207,10 @@ class MainViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val localLogCount: StateFlow<Int> = container.database.localScrobbleLogDao()
+        .observeCount()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    val albumCacheCount: StateFlow<Int> = container.database.albumCacheDao()
         .observeCount()
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
@@ -925,6 +930,16 @@ class MainViewModel(
 
             if (!active.scrobbled) {
                 container.tracker.editCurrent(cleanArtist, cleanTrack, cleanAlbum)
+                if (cleanAlbum.isNotBlank()) {
+                    runCatching {
+                        container.albumLookupService.seedFromAlbum(
+                            artist = cleanArtist,
+                            track = cleanTrack,
+                            album = cleanAlbum,
+                            source = AlbumCacheEntity.SOURCE_LOCAL_SESSION,
+                        )
+                    }
+                }
                 emitFeedback(
                     if (rememberRule) {
                         "Updated track tags and saved rule for future plays"
@@ -967,6 +982,16 @@ class MainViewModel(
                     album = updated.album,
                     coverUrl = updated.coverUrl,
                 )
+                updated.album?.takeIf { it.isNotBlank() }?.let { updatedAlbum ->
+                    runCatching {
+                        container.albumLookupService.seedFromAlbum(
+                            artist = updated.artist,
+                            track = updated.track,
+                            album = updatedAlbum,
+                            source = AlbumCacheEntity.SOURCE_LOCAL_SESSION,
+                        )
+                    }
+                }
                 emitFeedback(
                     if (rememberRule) {
                         "Updated scrobble and saved rule for future plays"
@@ -1038,6 +1063,16 @@ class MainViewModel(
                     album = updated.album,
                     coverUrl = nextCover,
                 )
+                updated.album?.takeIf { it.isNotBlank() }?.let { updatedAlbum ->
+                    runCatching {
+                        container.albumLookupService.seedFromAlbum(
+                            artist = updated.artist,
+                            track = updated.track,
+                            album = updatedAlbum,
+                            source = AlbumCacheEntity.SOURCE_LOCAL_SESSION,
+                        )
+                    }
+                }
                 emitFeedback(
                     if (rememberRule) {
                         "Updated spin and saved rule for future plays"
@@ -1134,6 +1169,7 @@ class MainViewModel(
         applyToAlbumArtist: Boolean = false,
         extractMode: Boolean = false,
         extractSourceField: String = TagRuleEngine.SOURCE_TRACK,
+        fetchAlbum: Boolean = false,
     ) {
         val validation = TagRuleEngine.validateRegexRule(
             pattern = pattern,
@@ -1175,6 +1211,7 @@ class MainViewModel(
                 extractMode = extractMode,
                 extractSourceField = extractSourceField,
                 remoteRuleId = existing?.remoteRuleId,
+                fetchAlbum = fetchAlbum,
             )
             val savedId = container.database.regexTagRuleDao().upsert(entity)
             val curSettings = container.settingsRepository.current()
@@ -2788,6 +2825,25 @@ class MainViewModel(
         }
     }
 
+    fun setAutoFetchMissingAlbum(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setAutoFetchMissingAlbum(enabled)
+        }
+    }
+
+    fun setAlbumLookupSource(source: String) {
+        viewModelScope.launch {
+            container.settingsRepository.setAlbumLookupSource(source)
+        }
+    }
+
+    fun clearAlbumCache() {
+        viewModelScope.launch {
+            container.database.albumCacheDao().clearAll()
+            emitFeedback("Cleared album cache")
+        }
+    }
+
     fun updateDefaultVisibility(visibility: String) {
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
@@ -2996,6 +3052,7 @@ class MainViewModel(
 
     private suspend fun cacheRecentSpins(items: List<CachedSpinEntity>) {
         container.database.cachedSpinDao().replaceAll(items)
+        runCatching { container.albumLookupService.seedFromSpins(items) }
     }
 
     private fun skipBlank(s: String): String = s.trim().ifEmpty { AppSettings.DEFAULT_ORIGIN }

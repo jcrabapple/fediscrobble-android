@@ -151,6 +151,7 @@ class LocalLogAndBackupTest {
                 extractMode = true,
                 extractSourceField = "track",
                 orderIndex = 0,
+                fetchAlbum = true,
             )
         )
         val blocklist = listOf(
@@ -212,6 +213,7 @@ class LocalLogAndBackupTest {
         assertEquals(1, imported.simpleRules.size)
         assertEquals(1, imported.regexRules.size)
         assertTrue(imported.regexRules.first().extractMode)
+        assertTrue(imported.regexRules.first().fetchAlbum)
         assertEquals(1, imported.blocklistEntries.size)
 
         // Malicious ReDoS regex inside backup JSON is rejected during import
@@ -222,5 +224,27 @@ class LocalLogAndBackupTest {
         val poisonedImport = AppBackupCodec.importFromJson(poisonedJson)
         assertEquals(1, poisonedImport.skippedInvalidCount)
         assertTrue(poisonedImport.regexRules.isEmpty())
+    }
+
+    @Test
+    fun `AppBackupCodec round-trips autoFetchMissingAlbum and albumLookupSource settings`() {
+        val settings = AppSettings(
+            autoFetchMissingAlbum = true,
+            albumLookupSource = AppSettings.ALBUM_SOURCE_MUSICBRAINZ_ITUNES,
+        )
+        val exported = AppBackupCodec.exportToJson(
+            settings = settings,
+            playerRules = emptyList(),
+            simpleRules = emptyList(),
+            regexRules = emptyList(),
+            blocklistEntries = emptyList(),
+            nowMs = 1_700_000_000_000L,
+        )
+        assertTrue(exported.contains("auto_fetch_missing_album"))
+        assertTrue(exported.contains("album_lookup_source"))
+
+        val imported = AppBackupCodec.importFromJson(exported)
+        assertTrue(imported.settings.autoFetchMissingAlbum)
+        assertEquals(AppSettings.ALBUM_SOURCE_MUSICBRAINZ_ITUNES, imported.settings.albumLookupSource)
     }
 }

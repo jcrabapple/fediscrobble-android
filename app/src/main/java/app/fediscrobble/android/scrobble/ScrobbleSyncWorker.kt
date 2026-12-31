@@ -46,6 +46,14 @@ class ScrobbleSyncWorker(
                     scrobbleId = scrobbleId,
                 )
             },
+            enrichPendingItem = { item ->
+                enrichPendingScrobbleAlbum(
+                    item = item,
+                    autoFetchMissingAlbum = settings.autoFetchMissingAlbum,
+                    lookupSource = settings.albumLookupSource,
+                    albumLookupService = container.albumLookupService,
+                )
+            },
         )
         if (scrobbleResult != Result.success()) {
             return scrobbleResult
@@ -105,6 +113,7 @@ class ScrobbleSyncWorker(
                 )
             }
             container.database.cachedSpinDao().replaceAll(entities)
+            runCatching { container.albumLookupService.seedFromSpins(entities) }
         } catch (_: Exception) {
             // Best-effort cache refresh
         }
@@ -115,6 +124,36 @@ class ScrobbleSyncWorker(
         const val MAX_ATTEMPTS = 5
         const val IMPORT_BATCH_SIZE = FediScrobbleApi.MAX_IMPORT_BATCH_SIZE
 
+        internal suspend fun enrichPendingScrobbleAlbum(
+            item: PendingScrobbleEntity,
+            autoFetchMissingAlbum: Boolean,
+            lookupSource: String,
+            albumLookupService: AlbumLookupService,
+        ): PendingScrobbleEntity {
+            if (item.album.isNotBlank()) return item
+            if (!autoFetchMissingAlbum && !item.fetchAlbum) return item
+            return try {
+                when (
+                    val result = albumLookupService.resolveMissingAlbum(
+                        artist = item.artist,
+                        track = item.track,
+                        sourceMode = lookupSource,
+                    )
+                ) {
+                    is AlbumLookupResult.Found -> item.copy(
+                        album = result.album,
+                        albumArtist = item.albumArtist?.takeIf { it.isNotBlank() } ?: result.albumArtist,
+                        releaseMbid = item.releaseMbid ?: result.releaseMbid,
+                    )
+                    is AlbumLookupResult.NotFound -> item
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (_: Exception) {
+                item
+            }
+        }
+
         internal suspend fun syncPendingQueue(
             dao: PendingScrobbleDao,
             api: FediScrobbleApi,
@@ -123,6 +162,7 @@ class ScrobbleSyncWorker(
             onAuthExpired: suspend () -> Unit,
             onRefreshHome: suspend () -> Unit,
             onCommittedScrobbleId: (PendingScrobbleEntity, String) -> Unit = { _, _ -> },
+            enrichPendingItem: suspend (PendingScrobbleEntity) -> PendingScrobbleEntity = { it },
         ): Result {
             var syncedCount = 0
             var cursorListenedAt: Long? = null
@@ -165,10 +205,19 @@ class ScrobbleSyncWorker(
                 }
 
                 val lastItem = batch.last()
+                val enrichedBatch = batch.map { item ->
+                    try {
+                        enrichPendingItem(item)
+                    } catch (err: CancellationException) {
+                        throw err
+                    } catch (_: Exception) {
+                        item
+                    }
+                }
                 var hadNonTransientFailure = false
 
-                if (batch.size == 1) {
-                    val item = batch.first()
+                if (enrichedBatch.size == 1) {
+                    val item = enrichedBatch.first()
                     when (
                         val outcome = submitSingleItem(
                             dao = dao,
@@ -199,10 +248,10 @@ class ScrobbleSyncWorker(
                         api.submitImportBatch(
                             origin = origin,
                             token = token,
-                            items = batch.map { it.toSubmission() },
+                            items = enrichedBatch.map { it.toSubmission() },
                         )
-                        dao.deleteByIds(batch.map { it.id })
-                        syncedCount += batch.size
+                        dao.deleteByIds(enrichedBatch.map { it.id })
+                        syncedCount += enrichedBatch.size
                     } catch (err: ApiException) {
                         if (err.isAuthError) {
                             handleAuthExpired(onAuthExpired)
@@ -215,7 +264,7 @@ class ScrobbleSyncWorker(
                                     api = api,
                                     origin = origin,
                                     token = token,
-                                    batch = batch,
+                                    batch = enrichedBatch,
                                     onAuthExpired = onAuthExpired,
                                     onCommittedScrobbleId = onCommittedScrobbleId,
                                 )

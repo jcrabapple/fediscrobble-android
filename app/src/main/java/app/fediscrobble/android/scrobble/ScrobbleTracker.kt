@@ -94,6 +94,7 @@ sealed interface TrackerEffect {
         val artistMbids: List<String> = emptyList(),
         val isrc: String? = null,
         val originUrl: String? = null,
+        val fetchAlbum: Boolean = false,
     ) : TrackerEffect
 }
 
@@ -149,6 +150,7 @@ class ScrobbleTracker internal constructor(
         var blockedByRule: Boolean,
         var blockAction: String?,
         var privateOverride: Boolean,
+        var fetchAlbum: Boolean = false,
         var metadataVersion: Int = 0,
         var lastEvaluatedBlocklist: List<BlocklistEntryEntity>? = null,
         var lastEvaluatedMetadataVersion: Int = -1,
@@ -221,21 +223,23 @@ class ScrobbleTracker internal constructor(
                 existing.maxObservedPositionMs >= REPEAT_MIN_PRIOR_POS_MS
 
             if (restarted) {
-                val reapplied = TagRuleEngine.applyPipeline(
+                val reappliedResult = TagRuleEngine.applyPipelineDetailed(
                     artist = snapshot.artist,
                     track = snapshot.track,
                     album = snapshot.album,
+                    albumArtist = snapshot.albumArtist,
                     packageName = snapshot.packageName,
                     cleanYouTubeTags = config.cleanYouTubeTags,
+                    cleanSpotifySmartShuffle = shouldCleanSmartShuffle,
                     regexRules = config.regexRules,
                     simpleRules = config.simpleRules,
-                    albumArtist = snapshot.albumArtist,
-                    cleanSpotifySmartShuffle = shouldCleanSmartShuffle,
                 )
+                val reapplied = reappliedResult.cleaned
                 existing.artist = reapplied.artist
                 existing.track = reapplied.track
                 existing.album = reapplied.album
                 existing.albumArtist = reapplied.albumArtist
+                existing.fetchAlbum = reappliedResult.fetchAlbumRequested
                 existing.activePlayMs = 0L
                 existing.startedAtEpochSec = now / 1000L
                 existing.maxObservedPositionMs = positionMs
@@ -272,17 +276,18 @@ class ScrobbleTracker internal constructor(
             maybeCommit(existing, config, effects)
         }
 
-        val transformed = TagRuleEngine.applyPipeline(
+        val transformedResult = TagRuleEngine.applyPipelineDetailed(
             artist = snapshot.artist,
             track = snapshot.track,
             album = snapshot.album,
+            albumArtist = snapshot.albumArtist,
             packageName = snapshot.packageName,
             cleanYouTubeTags = config.cleanYouTubeTags,
+            cleanSpotifySmartShuffle = shouldCleanSmartShuffle,
             regexRules = config.regexRules,
             simpleRules = config.simpleRules,
-            albumArtist = snapshot.albumArtist,
-            cleanSpotifySmartShuffle = shouldCleanSmartShuffle,
         )
+        val transformed = transformedResult.cleaned
 
         val next = InternalTrack(
             identityKey = identityKey,
@@ -316,6 +321,7 @@ class ScrobbleTracker internal constructor(
             blockedByRule = false,
             blockAction = null,
             privateOverride = config.privateSession,
+            fetchAlbum = transformedResult.fetchAlbumRequested,
         )
         applyBlocklistEvaluation(next, config.blocklistEntries)
         current = next
@@ -529,6 +535,7 @@ class ScrobbleTracker internal constructor(
                 artistMbids = track.artistMbids,
                 isrc = track.isrc,
                 originUrl = track.originUrl,
+                fetchAlbum = track.fetchAlbum,
             )
         }
     }

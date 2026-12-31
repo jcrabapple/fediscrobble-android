@@ -415,6 +415,134 @@ class ScrobbleSyncWorkerTest {
         assertTrue(freshId !in remainingIds)
     }
 
+    @Test
+    fun `single scrobble enriches blank album when autoFetchMissingAlbum is enabled and preserves non-blank album`() = runTest {
+        val dao = database.pendingScrobbleDao()
+        val service = app.fediscrobble.android.scrobble.AlbumLookupService(
+            albumCacheDao = database.albumCacheDao(),
+            localScrobbleLogDao = database.localScrobbleLogDao(),
+            cachedSpinDao = database.cachedSpinDao(),
+            clientProvider = { okhttp3.OkHttpClient() },
+        )
+        service.seedFromAlbum(
+            artist = "Radiohead",
+            track = "Let Down",
+            album = "OK Computer",
+            albumArtist = "Radiohead",
+            releaseMbid = "rel-okc",
+        )
+        dao.insert(
+            makeEntity(
+                artist = "Radiohead",
+                track = "Let Down",
+                album = "",
+                listenedAtEpochSec = 1_700_000_600L,
+            )
+        )
+
+        server.enqueue(MockResponse().setBody("""{"status":"ok","accepted":1,"skipped":0}"""))
+
+        val result = ScrobbleSyncWorker.syncPendingQueue(
+            dao = dao,
+            api = api,
+            origin = serverOrigin(),
+            token = "tok-test",
+            onAuthExpired = { error("Unexpected auth expiry") },
+            onRefreshHome = {},
+            enrichPendingItem = { item ->
+                ScrobbleSyncWorker.enrichPendingScrobbleAlbum(
+                    item = item,
+                    autoFetchMissingAlbum = true,
+                    lookupSource = app.fediscrobble.android.data.AppSettings.ALBUM_SOURCE_LOCAL_ONLY,
+                    albumLookupService = service,
+                )
+            },
+        )
+
+        assertEquals(ListenableWorker.Result.success(), result)
+        val req = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val meta = req["payload"]!!.jsonArray[0].jsonObject["track_metadata"]!!.jsonObject
+        assertEquals("OK Computer", meta["release_name"]!!.jsonPrimitive.content)
+        val additional = meta["additional_info"]!!.jsonObject
+        assertEquals("rel-okc", additional["release_mbid"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `batch scrobble enriches only rule-triggered blank album when global autoFetch is off and never drops on lookup error`() = runTest {
+        val dao = database.pendingScrobbleDao()
+        val service = app.fediscrobble.android.scrobble.AlbumLookupService(
+            albumCacheDao = database.albumCacheDao(),
+            localScrobbleLogDao = database.localScrobbleLogDao(),
+            cachedSpinDao = database.cachedSpinDao(),
+            clientProvider = { okhttp3.OkHttpClient() },
+        )
+        service.seedFromAlbum(
+            artist = "Boards of Canada",
+            track = "Roygbiv",
+            album = "Music Has the Right to Children",
+        )
+        // Item 1: blank album with per-rule fetchAlbum=true -> should be enriched
+        dao.insert(
+            makeEntity(
+                artist = "Boards of Canada",
+                track = "Roygbiv",
+                album = "",
+                listenedAtEpochSec = 1_700_000_700L,
+            ).copy(fetchAlbum = true)
+        )
+        // Item 2: blank album with fetchAlbum=false -> should stay blank when global toggle is off
+        dao.insert(
+            makeEntity(
+                artist = "Boards of Canada",
+                track = "Roygbiv",
+                album = "",
+                listenedAtEpochSec = 1_700_000_701L,
+            ).copy(fetchAlbum = false)
+        )
+        // Item 3: non-blank album -> must never be overwritten
+        dao.insert(
+            makeEntity(
+                artist = "Boards of Canada",
+                track = "Roygbiv",
+                album = "Custom Bootleg",
+                listenedAtEpochSec = 1_700_000_702L,
+            ).copy(fetchAlbum = true)
+        )
+
+        server.enqueue(MockResponse().setBody("""{"status":"ok","accepted":3,"skipped":0}"""))
+
+        val result = ScrobbleSyncWorker.syncPendingQueue(
+            dao = dao,
+            api = api,
+            origin = serverOrigin(),
+            token = "tok-test",
+            onAuthExpired = { error("Unexpected auth expiry") },
+            onRefreshHome = {},
+            enrichPendingItem = { item ->
+                if (item.listenedAtEpochSec == 1_700_000_701L) {
+                    throw RuntimeException("Simulated lookup outage")
+                }
+                ScrobbleSyncWorker.enrichPendingScrobbleAlbum(
+                    item = item,
+                    autoFetchMissingAlbum = false,
+                    lookupSource = app.fediscrobble.android.data.AppSettings.ALBUM_SOURCE_LOCAL_ONLY,
+                    albumLookupService = service,
+                )
+            },
+        )
+
+        assertEquals(ListenableWorker.Result.success(), result)
+        val req = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val items = req["payload"]!!.jsonArray
+        assertEquals(3, items.size)
+        val meta0 = items[0].jsonObject["track_metadata"]!!.jsonObject
+        val meta1 = items[1].jsonObject["track_metadata"]!!.jsonObject
+        val meta2 = items[2].jsonObject["track_metadata"]!!.jsonObject
+        assertEquals("Music Has the Right to Children", meta0["release_name"]!!.jsonPrimitive.content)
+        assertFalse(meta1.containsKey("release_name"))
+        assertEquals("Custom Bootleg", meta2["release_name"]!!.jsonPrimitive.content)
+    }
+
     private fun serverOrigin(): String = server.url("/").toString().trimEnd('/')
 
     private fun makeEntity(

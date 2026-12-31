@@ -34,6 +34,13 @@ data class SamplePreviewResult(
     val album: String,
     val albumArtist: String,
     val matchedRuleNames: List<String>,
+    val fetchAlbumRequested: Boolean = false,
+)
+
+data class TagRulePipelineResult(
+    val cleaned: CleanedMetadata,
+    val matchedRuleNames: List<String>,
+    val fetchAlbumRequested: Boolean = false,
 )
 
 object TagRuleEngine {
@@ -378,6 +385,33 @@ object TagRuleEngine {
         simpleRules: List<SimpleTagRuleEntity> = emptyList(),
         includeDisabled: Boolean = false,
     ): Pair<CleanedMetadata, List<String>> {
+        val detailed = applyPipelineDetailed(
+            artist = artist,
+            track = track,
+            album = album,
+            albumArtist = albumArtist,
+            packageName = packageName,
+            cleanYouTubeTags = cleanYouTubeTags,
+            cleanSpotifySmartShuffle = cleanSpotifySmartShuffle,
+            regexRules = regexRules,
+            simpleRules = simpleRules,
+            includeDisabled = includeDisabled,
+        )
+        return detailed.cleaned to detailed.matchedRuleNames
+    }
+
+    fun applyPipelineDetailed(
+        artist: String,
+        track: String,
+        album: String,
+        albumArtist: String = "",
+        packageName: String? = null,
+        cleanYouTubeTags: Boolean = false,
+        cleanSpotifySmartShuffle: Boolean = false,
+        regexRules: List<RegexTagRuleEntity>,
+        simpleRules: List<SimpleTagRuleEntity> = emptyList(),
+        includeDisabled: Boolean = false,
+    ): TagRulePipelineResult {
         val base = MediaMetadataCleaner.clean(
             artist = artist,
             track = track,
@@ -392,6 +426,7 @@ object TagRuleEngine {
         var workingAlbum = base.album
         var workingAlbumArtist = base.albumArtist
         val matchedRuleNames = mutableListOf<String>()
+        var fetchAlbumRequested = false
 
         val orderedRegex = regexRules
             .asSequence()
@@ -430,8 +465,13 @@ object TagRuleEngine {
                         workingAlbumArtist = it
                         changed = true
                     }
-                    if (changed && rule.name.isNotBlank()) {
-                        matchedRuleNames += rule.name
+                    if (changed) {
+                        if (rule.name.isNotBlank()) {
+                            matchedRuleNames += rule.name
+                        }
+                        if (rule.fetchAlbum) {
+                            fetchAlbumRequested = true
+                        }
                     }
                 }
             } else {
@@ -464,8 +504,13 @@ object TagRuleEngine {
                         ruleMatched = true
                     }
                 }
-                if (ruleMatched && rule.name.isNotBlank()) {
-                    matchedRuleNames += rule.name
+                if (ruleMatched) {
+                    if (rule.name.isNotBlank()) {
+                        matchedRuleNames += rule.name
+                    }
+                    if (rule.fetchAlbum) {
+                        fetchAlbumRequested = true
+                    }
                 }
             }
         }
@@ -493,12 +538,16 @@ object TagRuleEngine {
             matchedRuleNames += "Simple rule"
         }
 
-        return CleanedMetadata(
-            artist = clampField(workingArtist),
-            track = clampField(workingTrack),
-            album = clampField(workingAlbum),
-            albumArtist = clampField(workingAlbumArtist),
-        ) to matchedRuleNames
+        return TagRulePipelineResult(
+            cleaned = CleanedMetadata(
+                artist = clampField(workingArtist),
+                track = clampField(workingTrack),
+                album = clampField(workingAlbum),
+                albumArtist = clampField(workingAlbumArtist),
+            ),
+            matchedRuleNames = matchedRuleNames,
+            fetchAlbumRequested = fetchAlbumRequested,
+        )
     }
 
     fun previewRegexOnSample(
@@ -537,7 +586,7 @@ object TagRuleEngine {
         packageName: String? = null,
         includeDisabled: Boolean = false,
     ): SamplePreviewResult {
-        val (cleaned, matched) = applyPipelineWithTrace(
+        val detailed = applyPipelineDetailed(
             artist = sampleArtist,
             track = sampleTrack,
             album = sampleAlbum,
@@ -549,11 +598,12 @@ object TagRuleEngine {
             includeDisabled = includeDisabled,
         )
         return SamplePreviewResult(
-            artist = cleaned.artist,
-            track = cleaned.track,
-            album = cleaned.album,
-            albumArtist = cleaned.albumArtist,
-            matchedRuleNames = matched,
+            artist = detailed.cleaned.artist,
+            track = detailed.cleaned.track,
+            album = detailed.cleaned.album,
+            albumArtist = detailed.cleaned.albumArtist,
+            matchedRuleNames = detailed.matchedRuleNames,
+            fetchAlbumRequested = detailed.fetchAlbumRequested,
         )
     }
 

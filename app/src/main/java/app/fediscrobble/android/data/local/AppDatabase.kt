@@ -18,8 +18,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LocalScrobbleLogEntity::class,
         WidgetConfigEntity::class,
         PendingLoveEntity::class,
+        AlbumCacheEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -32,6 +33,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun blocklistDao(): BlocklistDao
     abstract fun localScrobbleLogDao(): LocalScrobbleLogDao
     abstract fun widgetConfigDao(): WidgetConfigDao
+    abstract fun albumCacheDao(): AlbumCacheDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -251,6 +253,29 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `regex_tag_rules` ADD COLUMN `fetchAlbum` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `pending_scrobbles` ADD COLUMN `fetchAlbum` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `album_cache` (
+                        `normalizedArtist` TEXT NOT NULL,
+                        `normalizedTrack` TEXT NOT NULL,
+                        `album` TEXT NOT NULL,
+                        `albumArtist` TEXT NOT NULL,
+                        `releaseMbid` TEXT,
+                        `hit` INTEGER NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        `expiresAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`normalizedArtist`, `normalizedTrack`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
@@ -263,6 +288,7 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_4_5,
                 MIGRATION_5_6,
                 MIGRATION_6_7,
+                MIGRATION_7_8,
             )
             .build()
     }

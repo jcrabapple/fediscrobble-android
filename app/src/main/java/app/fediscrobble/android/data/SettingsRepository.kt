@@ -37,6 +37,8 @@ data class AppSettings(
     val cleanSpotifySmartShuffle: Boolean = true,
     val scrobbleSpotifyNonMusic: Boolean = false,
     val scrobbleRemotePlayback: Boolean = false,
+    val autoFetchMissingAlbum: Boolean = false,
+    val albumLookupSource: String = ALBUM_SOURCE_MUSICBRAINZ,
     val onboardingCompleted: Boolean = false,
     val authExpired: Boolean = false,
     val pendingPkceVerifier: String? = null,
@@ -88,6 +90,9 @@ data class AppSettings(
         const val PROXY_NONE = "none"
         const val PROXY_HTTP = "http"
         const val PROXY_SOCKS = "socks"
+        const val ALBUM_SOURCE_LOCAL_ONLY = "local_only"
+        const val ALBUM_SOURCE_MUSICBRAINZ = "local_musicbrainz"
+        const val ALBUM_SOURCE_MUSICBRAINZ_ITUNES = "local_musicbrainz_itunes"
     }
 }
 
@@ -112,6 +117,8 @@ class SettingsRepository(private val context: Context) {
         val CLEAN_SPOTIFY_SMART_SHUFFLE = booleanPreferencesKey("clean_spotify_smart_shuffle")
         val SCROBBLE_SPOTIFY_NON_MUSIC = booleanPreferencesKey("scrobble_spotify_non_music")
         val SCROBBLE_REMOTE_PLAYBACK = booleanPreferencesKey("scrobble_remote_playback")
+        val AUTO_FETCH_MISSING_ALBUM = booleanPreferencesKey("auto_fetch_missing_album")
+        val ALBUM_LOOKUP_SOURCE = stringPreferencesKey("album_lookup_source")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val AUTH_EXPIRED = booleanPreferencesKey("auth_expired")
         val PENDING_PKCE_VERIFIER = stringPreferencesKey("pending_pkce_verifier")
@@ -172,6 +179,8 @@ class SettingsRepository(private val context: Context) {
             cleanSpotifySmartShuffle = prefs[Keys.CLEAN_SPOTIFY_SMART_SHUFFLE] ?: true,
             scrobbleSpotifyNonMusic = prefs[Keys.SCROBBLE_SPOTIFY_NON_MUSIC] ?: false,
             scrobbleRemotePlayback = prefs[Keys.SCROBBLE_REMOTE_PLAYBACK] ?: false,
+            autoFetchMissingAlbum = prefs[Keys.AUTO_FETCH_MISSING_ALBUM] ?: false,
+            albumLookupSource = normalizeAlbumLookupSource(prefs[Keys.ALBUM_LOOKUP_SOURCE]),
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             authExpired = prefs[Keys.AUTH_EXPIRED] ?: false,
             pendingPkceVerifier = prefs[Keys.PENDING_PKCE_VERIFIER],
@@ -333,6 +342,18 @@ class SettingsRepository(private val context: Context) {
     suspend fun setScrobbleRemotePlayback(enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.SCROBBLE_REMOTE_PLAYBACK] = enabled
+        }
+    }
+
+    suspend fun setAutoFetchMissingAlbum(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTO_FETCH_MISSING_ALBUM] = enabled
+        }
+    }
+
+    suspend fun setAlbumLookupSource(source: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.ALBUM_LOOKUP_SOURCE] = normalizeAlbumLookupSource(source)
         }
     }
 
@@ -519,6 +540,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.CLEAN_SPOTIFY_SMART_SHUFFLE] = restored.cleanSpotifySmartShuffle
             prefs[Keys.SCROBBLE_SPOTIFY_NON_MUSIC] = restored.scrobbleSpotifyNonMusic
             prefs[Keys.SCROBBLE_REMOTE_PLAYBACK] = restored.scrobbleRemotePlayback
+            prefs[Keys.AUTO_FETCH_MISSING_ALBUM] = restored.autoFetchMissingAlbum
+            prefs[Keys.ALBUM_LOOKUP_SOURCE] = normalizeAlbumLookupSource(restored.albumLookupSource)
             prefs[Keys.SHOW_ONGOING_NOTIFICATION] = restored.showOngoingNotification
             prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] = restored.notificationShowBlockAction
             prefs[Keys.PROMPT_NEW_MEDIA_APPS] = restored.promptNewMediaApps
@@ -602,6 +625,14 @@ class SettingsRepository(private val context: Context) {
             else -> AppSettings.PROXY_NONE
         }
 
+        fun normalizeAlbumLookupSource(raw: String?): String = when (raw) {
+            AppSettings.ALBUM_SOURCE_LOCAL_ONLY,
+            AppSettings.ALBUM_SOURCE_MUSICBRAINZ,
+            AppSettings.ALBUM_SOURCE_MUSICBRAINZ_ITUNES,
+            -> raw
+            else -> AppSettings.ALBUM_SOURCE_MUSICBRAINZ
+        }
+
         private fun decodeRecentSearches(raw: String?): List<String> {
             if (raw.isNullOrBlank()) return emptyList()
             return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.take(10)
@@ -621,6 +652,8 @@ data class RestorableSettings(
     val cleanSpotifySmartShuffle: Boolean = true,
     val scrobbleSpotifyNonMusic: Boolean = false,
     val scrobbleRemotePlayback: Boolean = false,
+    val autoFetchMissingAlbum: Boolean = false,
+    val albumLookupSource: String = AppSettings.ALBUM_SOURCE_MUSICBRAINZ,
     val showOngoingNotification: Boolean = false,
     val notificationShowBlockAction: Boolean = false,
     val promptNewMediaApps: Boolean = true,

@@ -71,9 +71,14 @@ object ProxyClientFactory {
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .addInterceptor { chain ->
-                val req = chain.request().newBuilder()
-                    .header("User-Agent", userAgent)
-                    .build()
+                val original = chain.request()
+                val req = if (original.header("User-Agent") != null) {
+                    original
+                } else {
+                    original.newBuilder()
+                        .header("User-Agent", userAgent)
+                        .build()
+                }
                 chain.proceed(req)
             }
 

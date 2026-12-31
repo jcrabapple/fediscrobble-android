@@ -18,6 +18,7 @@ import androidx.core.app.NotificationManagerCompat
 import app.fediscrobble.android.AppContainer
 import app.fediscrobble.android.FediScrobbleApplication
 import app.fediscrobble.android.data.AppSettings
+import app.fediscrobble.android.data.local.AlbumCacheEntity
 import app.fediscrobble.android.data.local.BlocklistEntryEntity
 import app.fediscrobble.android.data.local.LocalScrobbleLogEntity
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
@@ -243,7 +244,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         val regexSnapshot = latestRegexRules
         val blocklistSnapshot = latestBlocklist
         scope.launch(Dispatchers.IO) {
-            val cleaned = TagRuleEngine.applyPipeline(
+            val pipelineResult = TagRuleEngine.applyPipelineDetailed(
                 artist = recognized.artist,
                 track = recognized.track,
                 album = recognized.album,
@@ -253,6 +254,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                 regexRules = regexSnapshot,
                 simpleRules = simpleSnapshot,
             )
+            val cleaned = pipelineResult.cleaned
             if (cleaned.artist.isBlank() || cleaned.track.isBlank()) return@launch
 
             val blocked = BlocklistEngine.findMatch(
@@ -281,8 +283,20 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                     sourcePackage = recognized.packageName,
                     albumArtist = cleaned.albumArtist.takeIf { it.isNotBlank() },
                     mediaPlayer = recognized.appName,
+                    fetchAlbum = pipelineResult.fetchAlbumRequested,
                 )
             )
+            if (cleaned.album.isNotBlank()) {
+                runCatching {
+                    container.albumLookupService.seedFromAlbum(
+                        artist = cleaned.artist,
+                        track = cleaned.track,
+                        album = cleaned.album,
+                        albumArtist = cleaned.albumArtist,
+                        source = AlbumCacheEntity.SOURCE_LOCAL_SESSION,
+                    )
+                }
+            }
             if (settings.localLogEnabled) {
                 container.database.localScrobbleLogDao().insert(
                     LocalScrobbleLogEntity(
@@ -665,6 +679,18 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         for (effect in effects) {
             when (effect) {
                 is TrackerEffect.SendNowPlaying -> scope.launch(Dispatchers.IO) {
+                    if (effect.album.isNotBlank()) {
+                        runCatching {
+                            container.albumLookupService.seedFromAlbum(
+                                artist = effect.artist,
+                                track = effect.track,
+                                album = effect.album,
+                                albumArtist = effect.albumArtist.orEmpty(),
+                                releaseMbid = effect.releaseMbid,
+                                source = AlbumCacheEntity.SOURCE_LOCAL_SESSION,
+                            )
+                        }
+                    }
                     val token = container.tokenStore.getToken() ?: return@launch
                     val origin = latestSettings.serverOrigin
                     if (origin.isBlank()) return@launch
@@ -715,8 +741,21 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                             artistMbidsJson = artistMbidsJson,
                             isrc = effect.isrc,
                             originUrl = effect.originUrl,
+                            fetchAlbum = effect.fetchAlbum,
                         )
                     )
+                    if (effect.album.isNotBlank()) {
+                        runCatching {
+                            container.albumLookupService.seedFromAlbum(
+                                artist = effect.artist,
+                                track = effect.track,
+                                album = effect.album,
+                                albumArtist = effect.albumArtist.orEmpty(),
+                                releaseMbid = effect.releaseMbid,
+                                source = AlbumCacheEntity.SOURCE_LOCAL_SESSION,
+                            )
+                        }
+                    }
                     if (latestSettings.localLogEnabled) {
                         container.database.localScrobbleLogDao().insert(
                             LocalScrobbleLogEntity(
