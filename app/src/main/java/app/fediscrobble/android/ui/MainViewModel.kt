@@ -2850,6 +2850,21 @@ class MainViewModel(
         }
     }
 
+    fun retryPendingLove(id: Long) {
+        viewModelScope.launch {
+            container.database.pendingLoveDao().resetAttempts(id)
+            container.enqueueSync()
+            emitFeedback("Retrying queued love")
+        }
+    }
+
+    fun deletePendingLove(id: Long) {
+        viewModelScope.launch {
+            container.database.pendingLoveDao().deleteById(id)
+            emitFeedback("Removed queued love")
+        }
+    }
+
     fun clearFailedQueue() {
         viewModelScope.launch {
             container.database.pendingScrobbleDao().clearFailed()

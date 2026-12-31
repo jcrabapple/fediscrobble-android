@@ -397,6 +397,9 @@ interface PendingLoveDao {
     @Query("UPDATE pending_loves SET lastError = :error WHERE id = :id")
     suspend fun recordTransientError(id: Long, error: String)
 
+    @Query("UPDATE pending_loves SET attempts = 0, lastError = NULL WHERE id = :id")
+    suspend fun resetAttempts(id: Long)
+
     @Query("UPDATE pending_loves SET attempts = 0, lastError = NULL WHERE attempts > 0 OR lastError IS NOT NULL")
     suspend fun resetAllFailed()
 

@@ -1102,6 +1102,8 @@ internal fun FediScrobbleRoot(
             feedback = activeFeedback,
             onDismissFeedback = viewModel::clearFeedback,
             pendingLoves = pendingLoves,
+            onRetryLove = viewModel::retryPendingLove,
+            onDeleteLove = viewModel::deletePendingLove,
         )
     }
 
