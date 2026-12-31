@@ -243,7 +243,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         val regexSnapshot = latestRegexRules
         val blocklistSnapshot = latestBlocklist
         scope.launch(Dispatchers.IO) {
-            val cleaned = TagRuleEngine.applyPipeline(
+            val pipelineResult = TagRuleEngine.applyPipelineWithTrace(
                 artist = recognized.artist,
                 track = recognized.track,
                 album = recognized.album,
@@ -253,6 +253,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                 regexRules = regexSnapshot,
                 simpleRules = simpleSnapshot,
             )
+            if (pipelineResult.blockMatch != null) return@launch
+            val cleaned = pipelineResult.metadata
             if (cleaned.artist.isBlank() || cleaned.track.isBlank()) return@launch
 
             val blocked = BlocklistEngine.findMatch(

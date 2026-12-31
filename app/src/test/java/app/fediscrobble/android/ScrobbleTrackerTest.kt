@@ -486,4 +486,70 @@ class ScrobbleTrackerTest {
         )
         assertEquals("Artist A • Artist B", tracker.activeState.value!!.artist)
     }
+
+    @Test
+    fun `regex blocking rules mark track blockedByRule with action and suppress SendNowPlaying and CommitScrobble`() {
+        val clock = FakeClock()
+        val tracker = ScrobbleTracker { clock.nowMs }
+        val muteRule = app.fediscrobble.android.data.local.RegexTagRuleEntity(
+            id = 1,
+            name = "Mute sleep & karaoke",
+            pattern = """(?i)\b(karaoke|white noise|rain sounds)\b""",
+            replacement = "",
+            applyToTrack = true,
+            orderIndex = 0,
+            enabled = true,
+            blockAction = app.fediscrobble.android.scrobble.BlocklistEngine.ACTION_MUTE_PLAYBACK,
+        )
+        val skipRule = app.fediscrobble.android.data.local.RegexTagRuleEntity(
+            id = 2,
+            name = "Skip podcasts",
+            pattern = """(?i)\bepisode\s+\d+\b""",
+            replacement = "",
+            applyToTrack = true,
+            orderIndex = 1,
+            enabled = true,
+            blockAction = app.fediscrobble.android.scrobble.BlocklistEngine.ACTION_SKIP_TRACK,
+        )
+        val config = TrackerConfig(regexRules = listOf(muteRule, skipRule))
+
+        // Mute playback rule suppresses SendNowPlaying and CommitScrobble
+        val initialEffects = tracker.updatePlayback(
+            track(artist = "Nature Sounds", track = "Rain Sounds for Deep Sleep", durationMs = 120_000L),
+            isPlaying = true,
+            positionMs = 0L,
+            config = config,
+        )
+        assertTrue(initialEffects.isEmpty())
+        val muteState = tracker.activeState.value!!
+        assertTrue(muteState.blockedByRule)
+        assertTrue(muteState.skipped)
+        assertEquals(app.fediscrobble.android.scrobble.BlocklistEngine.ACTION_MUTE_PLAYBACK, muteState.blockAction)
+
+        clock.advance(5_000L)
+        assertTrue(tracker.tick(config).none { it is TrackerEffect.SendNowPlaying })
+        clock.advance(70_000L)
+        assertTrue(tracker.tick(config).none { it is TrackerEffect.CommitScrobble })
+
+        // Skip playback rule emits blockAction = "skip_track"
+        tracker.updatePlayback(
+            track(artist = "Tech Talk", track = "Episode 42: Android", durationMs = 120_000L),
+            isPlaying = true,
+            positionMs = 0L,
+            config = config,
+        )
+        val skipState = tracker.activeState.value!!
+        assertTrue(skipState.blockedByRule)
+        assertTrue(skipState.skipped)
+        assertEquals(app.fediscrobble.android.scrobble.BlocklistEngine.ACTION_SKIP_TRACK, skipState.blockAction)
+
+        // Removing the blocking regex rule on tick unblocks the track
+        val unblockedConfig = config.copy(regexRules = emptyList())
+        clock.advance(3_000L)
+        val unblockedEffects = tracker.tick(unblockedConfig)
+        assertFalse(tracker.activeState.value!!.blockedByRule)
+        assertFalse(tracker.activeState.value!!.skipped)
+        assertEquals(null, tracker.activeState.value!!.blockAction)
+        assertTrue(unblockedEffects.any { it is TrackerEffect.SendNowPlaying })
+    }
 }

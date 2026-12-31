@@ -23,9 +23,21 @@ data class RegexStarterPreset(
     val applyToAlbumArtist: Boolean = false,
     val extractMode: Boolean = false,
     val extractSourceField: String = "track",
+    val blockAction: String? = null,
     val sampleArtist: String,
     val sampleTrack: String,
     val sampleAlbum: String = "",
+)
+
+data class RegexBlockMatch(
+    val action: String,
+    val ruleName: String,
+)
+
+data class PipelineTraceResult(
+    val metadata: CleanedMetadata,
+    val matchedRuleNames: List<String>,
+    val blockMatch: RegexBlockMatch? = null,
 )
 
 data class SamplePreviewResult(
@@ -34,6 +46,8 @@ data class SamplePreviewResult(
     val album: String,
     val albumArtist: String,
     val matchedRuleNames: List<String>,
+    val blockedAction: String? = null,
+    val blockedRuleName: String? = null,
 )
 
 object TagRuleEngine {
@@ -49,7 +63,13 @@ object TagRuleEngine {
     const val SOURCE_ALBUM = "album"
     const val SOURCE_COMBINED = "combined"
 
+    const val BLOCK_ACTION_NONE = "none"
+    const val BLOCK_ACTION_SKIP_SCROBBLE = BlocklistEngine.ACTION_SKIP_SCROBBLE
+    const val BLOCK_ACTION_SKIP_TRACK = BlocklistEngine.ACTION_SKIP_TRACK
+    const val BLOCK_ACTION_MUTE_PLAYBACK = BlocklistEngine.ACTION_MUTE_PLAYBACK
+
     val VALID_EXTRACT_SOURCES = setOf(SOURCE_TRACK, SOURCE_ARTIST, SOURCE_ALBUM, SOURCE_COMBINED)
+    val VALID_BLOCK_ACTIONS = setOf(BLOCK_ACTION_SKIP_SCROBBLE, BLOCK_ACTION_SKIP_TRACK, BLOCK_ACTION_MUTE_PLAYBACK)
     private val VALID_CAPTURE_NAMES = setOf("artist", "track", "album", "albumArtist")
 
     private val WHITESPACE_RE = Regex("""\s+""")
@@ -98,7 +118,43 @@ object TagRuleEngine {
             sampleTrack = "Boards of Canada - Roygbiv",
             sampleAlbum = "",
         ),
+        RegexStarterPreset(
+            id = "block_sleep_ambient",
+            title = "Mute sleep & ambient noise",
+            description = "Mutes playback and skips scrobbling for rain sounds, white noise, and sleep tracks.",
+            pattern = """\b(rain sounds|white noise|brown noise|pink noise|sleep sounds?)\b""",
+            replacement = "",
+            applyToTrack = true,
+            applyToArtist = false,
+            applyToAlbum = true,
+            blockAction = BLOCK_ACTION_MUTE_PLAYBACK,
+            sampleArtist = "Nature Sounds",
+            sampleTrack = "Rain Sounds for Deep Sleep (10 Hours)",
+            sampleAlbum = "Deep Sleep",
+        ),
+        RegexStarterPreset(
+            id = "block_karaoke",
+            title = "Skip karaoke versions",
+            description = "Skips playback and scrobbling for karaoke and instrumental backing tracks.",
+            pattern = """\b(karaoke|instrumental\s+version)\b""",
+            replacement = "",
+            applyToTrack = true,
+            applyToArtist = false,
+            applyToAlbum = false,
+            blockAction = BLOCK_ACTION_SKIP_TRACK,
+            sampleArtist = "Karaoke Studio",
+            sampleTrack = "Bohemian Rhapsody (Karaoke Version)",
+            sampleAlbum = "",
+        ),
     )
+
+    fun normalizeBlockAction(raw: String?): String? {
+        val trimmed = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != BLOCK_ACTION_NONE }
+        return trimmed?.takeIf { it in VALID_BLOCK_ACTIONS }
+    }
+
+    fun isBlockingRule(rule: RegexTagRuleEntity): Boolean =
+        normalizeBlockAction(rule.blockAction) != null
 
     fun normalizeKeyPart(value: String): String =
         value.trim().replace(WHITESPACE_RE, " ").lowercase()
@@ -109,17 +165,24 @@ object TagRuleEngine {
         caseSensitive: Boolean = false,
         extractMode: Boolean = false,
         extractSourceField: String = SOURCE_TRACK,
+        blockAction: String? = null,
     ): RegexValidationResult {
+        val trimmedBlock = blockAction?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != BLOCK_ACTION_NONE }
+        if (trimmedBlock != null && trimmedBlock !in VALID_BLOCK_ACTIONS) {
+            return RegexValidationResult.Invalid("Select a valid block action.")
+        }
+        val isBlockMode = trimmedBlock != null
+
         if (pattern.isEmpty()) {
             return RegexValidationResult.Invalid("Search pattern cannot be empty.")
         }
         if (pattern.length > MAX_PATTERN_LENGTH) {
             return RegexValidationResult.Invalid("Search pattern must be $MAX_PATTERN_LENGTH characters or fewer.")
         }
-        if (replacement.length > MAX_REPLACEMENT_LENGTH) {
+        if (!isBlockMode && !extractMode && replacement.length > MAX_REPLACEMENT_LENGTH) {
             return RegexValidationResult.Invalid("Replacement must be $MAX_REPLACEMENT_LENGTH characters or fewer.")
         }
-        if (extractMode && extractSourceField !in VALID_EXTRACT_SOURCES) {
+        if (!isBlockMode && extractMode && extractSourceField !in VALID_EXTRACT_SOURCES) {
             return RegexValidationResult.Invalid("Select a valid extraction source field.")
         }
         val redosError = checkStaticRedosRisk(pattern)
@@ -132,6 +195,10 @@ object TagRuleEngine {
             Pattern.compile(pattern, flags)
         } catch (err: PatternSyntaxException) {
             return RegexValidationResult.Invalid(err.description ?: "Invalid regular expression syntax.")
+        }
+
+        if (isBlockMode) {
+            return RegexValidationResult.Valid
         }
 
         val groupCount = compiled.matcher("").groupCount()
@@ -377,7 +444,7 @@ object TagRuleEngine {
         regexRules: List<RegexTagRuleEntity>,
         simpleRules: List<SimpleTagRuleEntity> = emptyList(),
         includeDisabled: Boolean = false,
-    ): Pair<CleanedMetadata, List<String>> {
+    ): PipelineTraceResult {
         val base = MediaMetadataCleaner.clean(
             artist = artist,
             track = track,
@@ -400,6 +467,32 @@ object TagRuleEngine {
             .sortedBy { it.orderIndex }
 
         for (rule in orderedRegex) {
+            val blockAction = normalizeBlockAction(rule.blockAction)
+            if (blockAction != null) {
+                val matched = (rule.applyToTrack && workingTrack.isNotBlank() && matchesSingleRegexSafe(workingTrack, rule)) ||
+                    (rule.applyToArtist && workingArtist.isNotBlank() && matchesSingleRegexSafe(workingArtist, rule)) ||
+                    (rule.applyToAlbum && workingAlbum.isNotBlank() && matchesSingleRegexSafe(workingAlbum, rule)) ||
+                    (rule.applyToAlbumArtist && workingAlbumArtist.isNotBlank() && matchesSingleRegexSafe(workingAlbumArtist, rule))
+                if (matched) {
+                    if (rule.name.isNotBlank()) {
+                        matchedRuleNames += rule.name
+                    }
+                    return PipelineTraceResult(
+                        metadata = CleanedMetadata(
+                            artist = clampField(workingArtist),
+                            track = clampField(workingTrack),
+                            album = clampField(workingAlbum),
+                            albumArtist = clampField(workingAlbumArtist),
+                        ),
+                        matchedRuleNames = matchedRuleNames,
+                        blockMatch = RegexBlockMatch(
+                            action = blockAction,
+                            ruleName = rule.name,
+                        ),
+                    )
+                }
+                continue
+            }
             if (rule.extractMode) {
                 val sourceInput = when (rule.extractSourceField) {
                     SOURCE_ARTIST -> workingArtist
@@ -493,12 +586,16 @@ object TagRuleEngine {
             matchedRuleNames += "Simple rule"
         }
 
-        return CleanedMetadata(
-            artist = clampField(workingArtist),
-            track = clampField(workingTrack),
-            album = clampField(workingAlbum),
-            albumArtist = clampField(workingAlbumArtist),
-        ) to matchedRuleNames
+        return PipelineTraceResult(
+            metadata = CleanedMetadata(
+                artist = clampField(workingArtist),
+                track = clampField(workingTrack),
+                album = clampField(workingAlbum),
+                albumArtist = clampField(workingAlbumArtist),
+            ),
+            matchedRuleNames = matchedRuleNames,
+            blockMatch = null,
+        )
     }
 
     fun previewRegexOnSample(
@@ -516,6 +613,12 @@ object TagRuleEngine {
             .sortedBy { it.orderIndex }
 
         for (rule in ordered) {
+            if (isBlockingRule(rule)) {
+                if (rule.applyToTrack && result.isNotBlank() && matchesSingleRegexSafe(result, rule)) {
+                    break
+                }
+                continue
+            }
             if (rule.extractMode) {
                 val extracted = applyExtractionSafe(result, rule)
                 if (extracted?.track?.isNotBlank() == true) {
@@ -537,7 +640,7 @@ object TagRuleEngine {
         packageName: String? = null,
         includeDisabled: Boolean = false,
     ): SamplePreviewResult {
-        val (cleaned, matched) = applyPipelineWithTrace(
+        val result = applyPipelineWithTrace(
             artist = sampleArtist,
             track = sampleTrack,
             album = sampleAlbum,
@@ -549,11 +652,13 @@ object TagRuleEngine {
             includeDisabled = includeDisabled,
         )
         return SamplePreviewResult(
-            artist = cleaned.artist,
-            track = cleaned.track,
-            album = cleaned.album,
-            albumArtist = cleaned.albumArtist,
-            matchedRuleNames = matched,
+            artist = result.metadata.artist,
+            track = result.metadata.track,
+            album = result.metadata.album,
+            albumArtist = result.metadata.albumArtist,
+            matchedRuleNames = result.matchedRuleNames,
+            blockedAction = result.blockMatch?.action,
+            blockedRuleName = result.blockMatch?.ruleName,
         )
     }
 
@@ -614,6 +719,37 @@ object TagRuleEngine {
             null
         } catch (_: StackOverflowError) {
             null
+        }
+    }
+
+    fun matchesSingleRegexSafe(
+        input: String,
+        rule: RegexTagRuleEntity,
+        timeoutMs: Long = REGEX_TIMEOUT_MS,
+    ): Boolean {
+        if (input.isEmpty() || rule.pattern.isEmpty() || rule.pattern.length > MAX_PATTERN_LENGTH) {
+            return false
+        }
+        if (checkStaticRedosRisk(rule.pattern) != null) {
+            return false
+        }
+        val boundedInput = if (input.length > MAX_FIELD_LENGTH) input.substring(0, MAX_FIELD_LENGTH) else input
+        return try {
+            val flags = if (rule.caseSensitive) 0 else Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
+            val compiled = Pattern.compile(rule.pattern, flags)
+            val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+            val guardedInput = TimeoutCharSequence(boundedInput, deadlineNanos)
+            compiled.matcher(guardedInput).find()
+        } catch (_: RegexTimeoutException) {
+            false
+        } catch (_: PatternSyntaxException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: IndexOutOfBoundsException) {
+            false
+        } catch (_: StackOverflowError) {
+            false
         }
     }
 

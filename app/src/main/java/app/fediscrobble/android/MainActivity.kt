@@ -601,7 +601,7 @@ internal fun FediScrobbleRoot(
                         enabled = enabled,
                     )
                 },
-                onSaveRegexRuleExtended = { existingId, name, pattern, replacement, track, artist, album, albumArtist, extractMode, extractSourceField, cs, pkg, enabled ->
+                onSaveRegexRuleExtended = { existingId, name, pattern, replacement, track, artist, album, albumArtist, extractMode, extractSourceField, blockAction, cs, pkg, enabled ->
                     viewModel.saveRegexTagRule(
                         existingId = existingId,
                         name = name,
@@ -616,6 +616,7 @@ internal fun FediScrobbleRoot(
                         applyToAlbumArtist = albumArtist,
                         extractMode = extractMode,
                         extractSourceField = extractSourceField,
+                        blockAction = blockAction,
                     )
                 },
                 onToggleRegexRule = viewModel::toggleRegexTagRule,

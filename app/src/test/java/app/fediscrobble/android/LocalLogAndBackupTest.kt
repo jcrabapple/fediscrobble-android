@@ -151,7 +151,16 @@ class LocalLogAndBackupTest {
                 extractMode = true,
                 extractSourceField = "track",
                 orderIndex = 0,
-            )
+            ),
+            RegexTagRuleEntity(
+                name = "Mute sleep noise",
+                pattern = """(?i)\b(rain sounds|white noise)\b""",
+                replacement = "",
+                applyToTrack = true,
+                applyToAlbum = true,
+                orderIndex = 1,
+                blockAction = BlocklistEngine.ACTION_MUTE_PLAYBACK,
+            ),
         )
         val blocklist = listOf(
             BlocklistEngine.createEntry(
@@ -210,8 +219,10 @@ class LocalLogAndBackupTest {
         assertTrue(imported.settings.localLogEnabled)
         assertEquals(1, imported.playerRules.size)
         assertEquals(1, imported.simpleRules.size)
-        assertEquals(1, imported.regexRules.size)
-        assertTrue(imported.regexRules.first().extractMode)
+        assertEquals(2, imported.regexRules.size)
+        assertTrue(imported.regexRules[0].extractMode)
+        assertEquals(null, imported.regexRules[0].blockAction)
+        assertEquals(BlocklistEngine.ACTION_MUTE_PLAYBACK, imported.regexRules[1].blockAction)
         assertEquals(1, imported.blocklistEntries.size)
 
         // Malicious ReDoS regex inside backup JSON is rejected during import
@@ -221,6 +232,7 @@ class LocalLogAndBackupTest {
         )
         val poisonedImport = AppBackupCodec.importFromJson(poisonedJson)
         assertEquals(1, poisonedImport.skippedInvalidCount)
-        assertTrue(poisonedImport.regexRules.isEmpty())
+        assertEquals(1, poisonedImport.regexRules.size)
+        assertEquals(BlocklistEngine.ACTION_MUTE_PLAYBACK, poisonedImport.regexRules.first().blockAction)
     }
 }

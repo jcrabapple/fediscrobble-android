@@ -148,9 +148,11 @@ class ScrobbleTracker internal constructor(
         var skipped: Boolean,
         var blockedByRule: Boolean,
         var blockAction: String?,
+        var regexBlockAction: String? = null,
         var privateOverride: Boolean,
         var metadataVersion: Int = 0,
         var lastEvaluatedBlocklist: List<BlocklistEntryEntity>? = null,
+        var lastEvaluatedRegexRules: List<RegexTagRuleEntity>? = null,
         var lastEvaluatedMetadataVersion: Int = -1,
     )
 
@@ -162,6 +164,8 @@ class ScrobbleTracker internal constructor(
     private var lastMinDurationSeconds: Int = DEFAULT_MIN_DURATION_SECONDS
     private var lastMaxDelaySeconds: Int = DEFAULT_MAX_DELAY_SECONDS
     private var lastBlocklistEntries: List<BlocklistEntryEntity> = emptyList()
+    private var lastRegexRules: List<RegexTagRuleEntity> = emptyList()
+    private var lastSimpleRules: List<SimpleTagRuleEntity> = emptyList()
 
     @Synchronized
     fun updatePlayback(
@@ -174,6 +178,8 @@ class ScrobbleTracker internal constructor(
         lastMinDurationSeconds = config.minDurationSeconds.coerceIn(MIN_DURATION_MIN_SECONDS, MIN_DURATION_MAX_SECONDS)
         lastMaxDelaySeconds = config.maxDelaySeconds.coerceIn(MAX_DELAY_MIN_SECONDS, MAX_DELAY_MAX_SECONDS)
         lastBlocklistEntries = config.blocklistEntries
+        lastRegexRules = config.regexRules
+        lastSimpleRules = config.simpleRules
         val now = clockMs()
         val effects = mutableListOf<TrackerEffect>()
 
@@ -221,17 +227,18 @@ class ScrobbleTracker internal constructor(
                 existing.maxObservedPositionMs >= REPEAT_MIN_PRIOR_POS_MS
 
             if (restarted) {
-                val reapplied = TagRuleEngine.applyPipeline(
+                val reappliedResult = TagRuleEngine.applyPipelineWithTrace(
                     artist = snapshot.artist,
                     track = snapshot.track,
                     album = snapshot.album,
+                    albumArtist = snapshot.albumArtist,
                     packageName = snapshot.packageName,
                     cleanYouTubeTags = config.cleanYouTubeTags,
+                    cleanSpotifySmartShuffle = shouldCleanSmartShuffle,
                     regexRules = config.regexRules,
                     simpleRules = config.simpleRules,
-                    albumArtist = snapshot.albumArtist,
-                    cleanSpotifySmartShuffle = shouldCleanSmartShuffle,
                 )
+                val reapplied = reappliedResult.metadata
                 existing.artist = reapplied.artist
                 existing.track = reapplied.track
                 existing.album = reapplied.album
@@ -245,6 +252,8 @@ class ScrobbleTracker internal constructor(
                 existing.skipped = false
                 existing.blockedByRule = false
                 existing.blockAction = null
+                existing.regexBlockAction = reappliedResult.blockMatch?.action
+                existing.lastEvaluatedRegexRules = config.regexRules
                 existing.privateOverride = config.privateSession
                 existing.metadataVersion++
             }
@@ -259,7 +268,7 @@ class ScrobbleTracker internal constructor(
                 existing.privateOverride = true
             }
 
-            applyBlocklistEvaluation(existing, config.blocklistEntries)
+            applyBlocklistEvaluation(existing, config.blocklistEntries, config.regexRules, config.simpleRules)
             maybeSendNowPlaying(existing, config, effects)
             maybeCommit(existing, config, effects)
             publish(existing, config)
@@ -272,17 +281,18 @@ class ScrobbleTracker internal constructor(
             maybeCommit(existing, config, effects)
         }
 
-        val transformed = TagRuleEngine.applyPipeline(
+        val pipelineResult = TagRuleEngine.applyPipelineWithTrace(
             artist = snapshot.artist,
             track = snapshot.track,
             album = snapshot.album,
+            albumArtist = snapshot.albumArtist,
             packageName = snapshot.packageName,
             cleanYouTubeTags = config.cleanYouTubeTags,
+            cleanSpotifySmartShuffle = shouldCleanSmartShuffle,
             regexRules = config.regexRules,
             simpleRules = config.simpleRules,
-            albumArtist = snapshot.albumArtist,
-            cleanSpotifySmartShuffle = shouldCleanSmartShuffle,
         )
+        val transformed = pipelineResult.metadata
 
         val next = InternalTrack(
             identityKey = identityKey,
@@ -315,9 +325,11 @@ class ScrobbleTracker internal constructor(
             skipped = false,
             blockedByRule = false,
             blockAction = null,
+            regexBlockAction = pipelineResult.blockMatch?.action,
             privateOverride = config.privateSession,
+            lastEvaluatedRegexRules = config.regexRules,
         )
-        applyBlocklistEvaluation(next, config.blocklistEntries)
+        applyBlocklistEvaluation(next, config.blocklistEntries, config.regexRules, config.simpleRules)
         current = next
         maybeSendNowPlaying(next, config, effects)
         publish(next, config)
@@ -330,6 +342,8 @@ class ScrobbleTracker internal constructor(
         lastMinDurationSeconds = config.minDurationSeconds.coerceIn(MIN_DURATION_MIN_SECONDS, MIN_DURATION_MAX_SECONDS)
         lastMaxDelaySeconds = config.maxDelaySeconds.coerceIn(MAX_DELAY_MIN_SECONDS, MAX_DELAY_MAX_SECONDS)
         lastBlocklistEntries = config.blocklistEntries
+        lastRegexRules = config.regexRules
+        lastSimpleRules = config.simpleRules
         val track = current ?: return emptyList()
         val now = clockMs()
         val effects = mutableListOf<TrackerEffect>()
@@ -340,7 +354,7 @@ class ScrobbleTracker internal constructor(
             track.privateOverride = true
         }
 
-        applyBlocklistEvaluation(track, config.blocklistEntries)
+        applyBlocklistEvaluation(track, config.blocklistEntries, config.regexRules, config.simpleRules)
         maybeSendNowPlaying(track, config, effects)
         maybeCommit(track, config, effects)
         publish(track, config)
@@ -375,7 +389,7 @@ class ScrobbleTracker internal constructor(
             track.albumArtist = cleaned.albumArtist
         }
         track.metadataVersion++
-        applyBlocklistEvaluation(track, lastBlocklistEntries)
+        applyBlocklistEvaluation(track, lastBlocklistEntries, lastRegexRules, lastSimpleRules)
         publish(track, lastTimingConfig())
     }
 
@@ -408,10 +422,39 @@ class ScrobbleTracker internal constructor(
     private fun applyBlocklistEvaluation(
         track: InternalTrack,
         entries: List<BlocklistEntryEntity>,
+        regexRules: List<RegexTagRuleEntity>,
+        simpleRules: List<SimpleTagRuleEntity>,
     ) {
         if (track.lastEvaluatedBlocklist === entries &&
+            track.lastEvaluatedRegexRules === regexRules &&
             track.lastEvaluatedMetadataVersion == track.metadataVersion
         ) {
+            return
+        }
+        if (track.lastEvaluatedRegexRules !== regexRules) {
+            val reEvaluated = TagRuleEngine.applyPipelineWithTrace(
+                artist = track.rawArtist,
+                track = track.rawTrack,
+                album = track.rawAlbum,
+                albumArtist = track.rawAlbumArtist,
+                packageName = track.packageName,
+                cleanYouTubeTags = false,
+                cleanSpotifySmartShuffle = false,
+                regexRules = regexRules,
+                simpleRules = simpleRules,
+            )
+            track.regexBlockAction = reEvaluated.blockMatch?.action
+            track.lastEvaluatedRegexRules = regexRules
+        }
+        val regexAction = track.regexBlockAction
+        if (regexAction != null) {
+            track.lastEvaluatedBlocklist = entries
+            track.lastEvaluatedMetadataVersion = track.metadataVersion
+            track.blockedByRule = true
+            track.blockAction = regexAction
+            if (!track.scrobbled) {
+                track.skipped = true
+            }
             return
         }
         val match = blocklistMatcher(

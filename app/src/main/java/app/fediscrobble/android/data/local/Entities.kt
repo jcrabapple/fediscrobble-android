@@ -121,6 +121,7 @@ data class RegexTagRuleEntity(
     @ColumnInfo(defaultValue = "'track'")
     val extractSourceField: String = "track",
     val remoteRuleId: String? = null,
+    val blockAction: String? = null, // null / "none" | "skip_scrobble" | "skip_track" | "mute_playback"
 )
 
 @Entity(

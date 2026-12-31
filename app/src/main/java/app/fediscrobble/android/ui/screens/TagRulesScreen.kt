@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -89,6 +90,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
+import app.fediscrobble.android.scrobble.BlocklistEngine
 import app.fediscrobble.android.scrobble.RegexStarterPreset
 import app.fediscrobble.android.scrobble.RegexValidationResult
 import app.fediscrobble.android.scrobble.SamplePreviewResult
@@ -149,6 +151,7 @@ fun TagRulesScreen(
         applyToAlbumArtist: Boolean,
         extractMode: Boolean,
         extractSourceField: String,
+        blockAction: String?,
         caseSensitive: Boolean,
         packageFilter: String?,
         enabled: Boolean,
@@ -196,9 +199,13 @@ fun TagRulesScreen(
         } else {
             regexRules.filter { rule ->
                 val playerLabel = rule.packageFilter?.let { playerNamesByPkg[it] ?: it } ?: "all players"
+                val blockLabel = TagRuleEngine.normalizeBlockAction(rule.blockAction)
+                    ?.let { BlocklistEngine.describeAction(it) }
+                    .orEmpty()
                 rule.name.lowercase().contains(normalizedQuery) ||
                     rule.pattern.lowercase().contains(normalizedQuery) ||
                     rule.replacement.lowercase().contains(normalizedQuery) ||
+                    blockLabel.lowercase().contains(normalizedQuery) ||
                     playerLabel.lowercase().contains(normalizedQuery)
             }
         }
@@ -507,7 +514,7 @@ fun TagRulesScreen(
                 editingRegexRule = null
                 presetSeed = null
             },
-            onSave = { name, pattern, replacement, applyTrack, applyArtist, applyAlbum, applyAlbumArtist, extractMode, extractSourceField, caseSensitive, pkgFilter ->
+            onSave = { name, pattern, replacement, applyTrack, applyArtist, applyAlbum, applyAlbumArtist, extractMode, extractSourceField, blockAction, caseSensitive, pkgFilter ->
                 val enabled = editingRegexRule?.enabled ?: true
                 if (onSaveRegexRuleExtended != null) {
                     onSaveRegexRuleExtended(
@@ -521,6 +528,7 @@ fun TagRulesScreen(
                         applyAlbumArtist,
                         extractMode,
                         extractSourceField,
+                        blockAction,
                         caseSensitive,
                         pkgFilter,
                         enabled,
@@ -725,57 +733,103 @@ private fun LivePreviewCard(
                 Text(if (showAllFields) "Hide artist / album inputs" else "Test artist, album & extraction")
             }
 
-            Surface(
-                shape = FediColors.ControlShape,
-                color = FediColors.SurfaceRaised,
-                border = BorderStroke(1.dp, FediColors.Line),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+            val blockedAction = previewResult.blockedAction
+            if (blockedAction != null) {
+                Surface(
+                    shape = FediColors.ControlShape,
+                    color = FediColors.Danger.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, FediColors.Danger.copy(alpha = 0.45f)),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = null,
-                            tint = FediColors.Accent,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = previewResult.track.ifBlank { "(empty)" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = FediColors.Accent,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Block,
+                                contentDescription = null,
+                                tint = FediColors.Danger,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Blocked: ${BlocklistEngine.describeAction(blockedAction)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = FediColors.Danger,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val matchedName = previewResult.blockedRuleName?.takeIf { it.isNotBlank() }
+                        if (matchedName != null) {
+                            Text(
+                                text = "Matched: $matchedName",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FediColors.Ink.copy(alpha = 0.85f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                    if (showAllFields || previewResult.artist != sampleArtist || previewResult.album != sampleAlbum || previewResult.albumArtist != sampleAlbumArtist) {
-                        Text(
-                            text = buildString {
-                                append("Artist: ${previewResult.artist.ifBlank { "(empty)" }}")
-                                if (previewResult.album.isNotBlank()) {
-                                    append(" · Album: ${previewResult.album}")
-                                }
-                                if (previewResult.albumArtist.isNotBlank()) {
-                                    append(" · Album artist: ${previewResult.albumArtist}")
-                                }
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = FediColors.Muted,
-                        )
-                    }
-                    if (previewResult.matchedRuleNames.isNotEmpty()) {
-                        Text(
-                            text = "Matched: ${previewResult.matchedRuleNames.joinToString(", ")}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = FediColors.Warm,
-                        )
+                }
+            } else {
+                Surface(
+                    shape = FediColors.ControlShape,
+                    color = FediColors.SurfaceRaised,
+                    border = BorderStroke(1.dp, FediColors.Line),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = FediColors.Accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = previewResult.track.ifBlank { "(empty)" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = FediColors.Accent,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (showAllFields || previewResult.artist != sampleArtist || previewResult.album != sampleAlbum || previewResult.albumArtist != sampleAlbumArtist) {
+                            Text(
+                                text = buildString {
+                                    append("Artist: ${previewResult.artist.ifBlank { "(empty)" }}")
+                                    if (previewResult.album.isNotBlank()) {
+                                        append(" · Album: ${previewResult.album}")
+                                    }
+                                    if (previewResult.albumArtist.isNotBlank()) {
+                                        append(" · Album artist: ${previewResult.albumArtist}")
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FediColors.Muted,
+                            )
+                        }
+                        if (previewResult.matchedRuleNames.isNotEmpty()) {
+                            Text(
+                                text = "Matched: ${previewResult.matchedRuleNames.joinToString(", ")}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = FediColors.Warm,
+                            )
+                        }
                     }
                 }
             }
@@ -823,6 +877,7 @@ private fun RegexRuleCard(
                 )
             }
 
+            val normalizedBlockAction = TagRuleEngine.normalizeBlockAction(rule.blockAction)
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -830,18 +885,39 @@ private fun RegexRuleCard(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Text(
-                        text = rule.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = FediColors.Ink,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    Column(
                         modifier = Modifier
                             .weight(1f)
                             .padding(end = 8.dp),
-                    )
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = rule.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = FediColors.Ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (normalizedBlockAction != null) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = FediColors.Danger.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, FediColors.Danger.copy(alpha = 0.45f)),
+                            ) {
+                                Text(
+                                    text = BlocklistEngine.describeAction(normalizedBlockAction),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = FediColors.Danger,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
                     Switch(
                         checked = rule.enabled,
                         onCheckedChange = { onToggle() },
@@ -860,7 +936,11 @@ private fun RegexRuleCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = if (rule.extractMode) "Extract (${rule.extractSourceField}):" else "Search:",
+                            text = when {
+                                normalizedBlockAction != null -> "Match:"
+                                rule.extractMode -> "Extract (${rule.extractSourceField}):"
+                                else -> "Search:"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = FediColors.Muted,
                         )
@@ -881,7 +961,7 @@ private fun RegexRuleCard(
                         }
                     }
 
-                    if (!rule.extractMode) {
+                    if (!rule.extractMode && normalizedBlockAction == null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1125,8 +1205,14 @@ private fun SimpleRuleCard(
     }
 }
 
+private enum class RegexRuleMode {
+    REPLACE,
+    EXTRACT,
+    BLOCK,
+}
+
 @Composable
-private fun RegexRuleEditorDialog(
+internal fun RegexRuleEditorDialog(
     existing: RegexTagRuleEntity?,
     preset: RegexStarterPreset?,
     players: List<DiscoveredPlayerUi>,
@@ -1145,14 +1231,26 @@ private fun RegexRuleEditorDialog(
         applyToAlbumArtist: Boolean,
         extractMode: Boolean,
         extractSourceField: String,
+        blockAction: String?,
         caseSensitive: Boolean,
         packageFilter: String?,
     ) -> Unit,
+    useAlertDialog: Boolean = true,
 ) {
+    val initialBlockAction = TagRuleEngine.normalizeBlockAction(existing?.blockAction ?: preset?.blockAction)
+    val initialMode = when {
+        initialBlockAction != null -> RegexRuleMode.BLOCK
+        existing?.extractMode ?: preset?.extractMode ?: false -> RegexRuleMode.EXTRACT
+        else -> RegexRuleMode.REPLACE
+    }
+
     var name by remember { mutableStateOf(existing?.name ?: preset?.title.orEmpty()) }
     var pattern by remember { mutableStateOf(existing?.pattern ?: preset?.pattern.orEmpty()) }
     var replacement by remember { mutableStateOf(existing?.replacement ?: preset?.replacement.orEmpty()) }
-    var extractMode by remember { mutableStateOf(existing?.extractMode ?: preset?.extractMode ?: false) }
+    var ruleMode by remember { mutableStateOf(initialMode) }
+    var blockAction by remember {
+        mutableStateOf(initialBlockAction ?: BlocklistEngine.ACTION_SKIP_SCROBBLE)
+    }
     var extractSourceField by remember {
         mutableStateOf(existing?.extractSourceField ?: preset?.extractSourceField ?: TagRuleEngine.SOURCE_TRACK)
     }
@@ -1164,23 +1262,30 @@ private fun RegexRuleEditorDialog(
     var packageFilter by remember { mutableStateOf(existing?.packageFilter) }
     var playerMenuExpanded by remember { mutableStateOf(false) }
 
-    val validation = remember(pattern, replacement, caseSensitive, extractMode, extractSourceField) {
+    val effectiveExtractMode = ruleMode == RegexRuleMode.EXTRACT
+    val effectiveBlockAction = if (ruleMode == RegexRuleMode.BLOCK) blockAction else null
+    val effectiveReplacement = if (ruleMode == RegexRuleMode.REPLACE) replacement else ""
+
+    val validation = remember(pattern, effectiveReplacement, caseSensitive, effectiveExtractMode, extractSourceField, effectiveBlockAction) {
         TagRuleEngine.validateRegexRule(
             pattern = pattern,
-            replacement = replacement,
+            replacement = effectiveReplacement,
             caseSensitive = caseSensitive,
-            extractMode = extractMode,
+            extractMode = effectiveExtractMode,
             extractSourceField = extractSourceField,
+            blockAction = effectiveBlockAction,
         )
     }
-    val hasTargetField = extractMode || applyToTrack || applyToArtist || applyToAlbum || applyToAlbumArtist
+    val hasTargetField = effectiveExtractMode || applyToTrack || applyToArtist || applyToAlbum || applyToAlbumArtist
     val isValid = validation is RegexValidationResult.Valid && hasTargetField
 
     val previewResult = remember(
+        name,
         pattern,
-        replacement,
-        extractMode,
+        effectiveReplacement,
+        effectiveExtractMode,
         extractSourceField,
+        effectiveBlockAction,
         applyToTrack,
         applyToArtist,
         applyToAlbum,
@@ -1196,14 +1301,15 @@ private fun RegexRuleEditorDialog(
             val tempRule = RegexTagRuleEntity(
                 name = name.ifBlank { "Preview" },
                 pattern = pattern,
-                replacement = replacement,
+                replacement = effectiveReplacement,
                 applyToTrack = applyToTrack,
                 applyToArtist = applyToArtist,
                 applyToAlbum = applyToAlbum,
                 applyToAlbumArtist = applyToAlbumArtist,
-                extractMode = extractMode,
+                extractMode = effectiveExtractMode,
                 extractSourceField = extractSourceField,
                 caseSensitive = caseSensitive,
+                blockAction = effectiveBlockAction,
             )
             TagRuleEngine.previewPipelineOnSample(
                 sampleArtist = initialSampleArtist,
@@ -1227,20 +1333,21 @@ private fun RegexRuleEditorDialog(
         players.firstOrNull { it.packageName == pkg }?.appName ?: pkg
     } ?: "All players"
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = FediColors.Surface,
-        title = { Text(if (existing == null) "Add regex rule" else "Edit regex rule") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+    val formContent: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(80) },
                     label = { Text("Rule name") },
-                    placeholder = { Text("Strip Remastered suffix") },
+                    placeholder = {
+                        Text(
+                            if (ruleMode == RegexRuleMode.BLOCK) "Skip karaoke versions"
+                            else "Strip Remastered suffix"
+                        )
+                    },
                     singleLine = true,
                     colors = fediTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
@@ -1251,25 +1358,33 @@ private fun RegexRuleEditorDialog(
                     style = MaterialTheme.typography.labelMedium,
                     color = FediColors.Muted,
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        FieldToggleChip(
+                            label = "Find and replace",
+                            selected = ruleMode == RegexRuleMode.REPLACE,
+                            onClick = { ruleMode = RegexRuleMode.REPLACE },
+                            modifier = Modifier.weight(1f),
+                        )
+                        FieldToggleChip(
+                            label = "Extract details",
+                            selected = ruleMode == RegexRuleMode.EXTRACT,
+                            onClick = { ruleMode = RegexRuleMode.EXTRACT },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     FieldToggleChip(
-                        label = "Find and replace",
-                        selected = !extractMode,
-                        onClick = { extractMode = false },
-                        modifier = Modifier.weight(1f),
-                    )
-                    FieldToggleChip(
-                        label = "Extract details",
-                        selected = extractMode,
-                        onClick = { extractMode = true },
-                        modifier = Modifier.weight(1f),
+                        label = "Block match",
+                        selected = ruleMode == RegexRuleMode.BLOCK,
+                        onClick = { ruleMode = RegexRuleMode.BLOCK },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
-                if (extractMode) {
+                if (ruleMode == RegexRuleMode.EXTRACT) {
                     Text(
                         text = "Named groups supported: (?<artist>...), (?<track>...), (?<album>...), (?<albumArtist>...)",
                         style = MaterialTheme.typography.bodySmall,
@@ -1351,13 +1466,25 @@ private fun RegexRuleEditorDialog(
                 OutlinedTextField(
                     value = pattern,
                     onValueChange = { pattern = it.take(TagRuleEngine.MAX_PATTERN_LENGTH) },
-                    label = { Text(if (extractMode) "Extraction pattern" else "Search regex") },
-                    placeholder = {
+                    label = {
                         Text(
-                            if (extractMode) """^(?<artist>.+?)\s+-\s+(?<track>.+)$"""
-                            else """\((?:[0-9]{4}\s*)?Remaster(?:ed)?\)"""
+                            when (ruleMode) {
+                                RegexRuleMode.EXTRACT -> "Extraction pattern"
+                                RegexRuleMode.BLOCK -> "Match regex"
+                                RegexRuleMode.REPLACE -> "Search regex"
+                            }
                         )
                     },
+                    placeholder = {
+                        Text(
+                            when (ruleMode) {
+                                RegexRuleMode.EXTRACT -> """^(?<artist>.+?)\s+-\s+(?<track>.+)$"""
+                                RegexRuleMode.BLOCK -> """\b(karaoke|white noise|rain sounds)\b"""
+                                RegexRuleMode.REPLACE -> """\((?:[0-9]{4}\s*)?Remaster(?:ed)?\)"""
+                            }
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     singleLine = true,
                     isError = pattern.isNotEmpty() && validation is RegexValidationResult.Invalid,
                     supportingText = if (pattern.isNotEmpty() && validation is RegexValidationResult.Invalid) {
@@ -1367,7 +1494,7 @@ private fun RegexRuleEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                if (!extractMode) {
+                if (ruleMode == RegexRuleMode.REPLACE) {
                     OutlinedTextField(
                         value = replacement,
                         onValueChange = { replacement = it.take(TagRuleEngine.MAX_REPLACEMENT_LENGTH) },
@@ -1376,6 +1503,34 @@ private fun RegexRuleEditorDialog(
                         colors = fediTextFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+
+                if (ruleMode == RegexRuleMode.BLOCK) {
+                    Text(
+                        text = "Consequence",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = FediColors.Muted,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        BlockActionOption(
+                            title = "Only skip scrobbling",
+                            subtitle = "Do not scrobble matching tracks; playback continues.",
+                            selected = blockAction == BlocklistEngine.ACTION_SKIP_SCROBBLE,
+                            onSelect = { blockAction = BlocklistEngine.ACTION_SKIP_SCROBBLE },
+                        )
+                        BlockActionOption(
+                            title = "Skip playback",
+                            subtitle = "Do not scrobble and ask the player to skip to the next track.",
+                            selected = blockAction == BlocklistEngine.ACTION_SKIP_TRACK,
+                            onSelect = { blockAction = BlocklistEngine.ACTION_SKIP_TRACK },
+                        )
+                        BlockActionOption(
+                            title = "Mute playback",
+                            subtitle = "Do not scrobble and mute media volume until the track changes.",
+                            selected = blockAction == BlocklistEngine.ACTION_MUTE_PLAYBACK,
+                            onSelect = { blockAction = BlocklistEngine.ACTION_MUTE_PLAYBACK },
+                        )
+                    }
                 }
 
                 Row(
@@ -1445,72 +1600,152 @@ private fun RegexRuleEditorDialog(
                 }
 
                 if (validation is RegexValidationResult.Valid && initialSampleTrack.isNotBlank()) {
-                    Surface(
-                        shape = FediColors.ControlShape,
-                        color = FediColors.SurfaceRaised,
-                        border = BorderStroke(1.dp, FediColors.Line),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                    val dialogBlockedAction = previewResult.blockedAction
+                    if (dialogBlockedAction != null) {
+                        Surface(
+                            shape = FediColors.ControlShape,
+                            color = FediColors.Danger.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, FediColors.Danger.copy(alpha = 0.45f)),
                         ) {
-                            Text(
-                                text = "Preview: $initialSampleArtist — $initialSampleTrack",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = FediColors.Muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "→ ${previewResult.artist} — ${previewResult.track.ifBlank { "(empty)" }}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = FediColors.Accent,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Block,
+                                        contentDescription = null,
+                                        tint = FediColors.Danger,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Blocked: ${BlocklistEngine.describeAction(dialogBlockedAction)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = FediColors.Danger,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = "Matched: ${previewResult.blockedRuleName?.ifBlank { name.ifBlank { "Preview" } } ?: name.ifBlank { "Preview" }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = FediColors.Ink.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = FediColors.ControlShape,
+                            color = FediColors.SurfaceRaised,
+                            border = BorderStroke(1.dp, FediColors.Line),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "Preview: $initialSampleArtist — $initialSampleTrack",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = FediColors.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "→ ${previewResult.artist} — ${previewResult.track.ifBlank { "(empty)" }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Accent,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onSave(
-                        name,
-                        pattern,
-                        replacement,
-                        applyToTrack,
-                        applyToArtist,
-                        applyToAlbum,
-                        applyToAlbumArtist,
-                        extractMode,
-                        extractSourceField,
-                        caseSensitive,
-                        packageFilter,
-                    )
-                },
-                enabled = isValid,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = FediColors.Accent,
-                    contentColor = FediColors.AccentInk,
-                ),
-                modifier = Modifier.heightIn(min = 48.dp),
+        }
+
+    val confirmAction: @Composable () -> Unit = {
+        Button(
+            onClick = {
+                onSave(
+                    name,
+                    pattern,
+                    effectiveReplacement,
+                    applyToTrack,
+                    applyToArtist,
+                    applyToAlbum,
+                    applyToAlbumArtist,
+                    effectiveExtractMode,
+                    extractSourceField,
+                    effectiveBlockAction,
+                    caseSensitive,
+                    packageFilter,
+                )
+            },
+            enabled = isValid,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = FediColors.Accent,
+                contentColor = FediColors.AccentInk,
+            ),
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text("Save")
+        }
+    }
+
+    val dismissAction: @Composable () -> Unit = {
+        TextButton(
+            onClick = onDismiss,
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text("Cancel")
+        }
+    }
+
+    if (useAlertDialog) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            containerColor = FediColors.Surface,
+            title = { Text(if (existing == null) "Add regex rule" else "Edit regex rule") },
+            text = formContent,
+            confirmButton = confirmAction,
+            dismissButton = dismissAction,
+        )
+    } else {
+        Surface(color = FediColors.Surface) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Save")
+                Text(
+                    text = if (existing == null) "Add regex rule" else "Edit regex rule",
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Box(modifier = Modifier.weight(1f, fill = false)) {
+                    formContent()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    dismissAction()
+                    confirmAction()
+                }
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Cancel")
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
