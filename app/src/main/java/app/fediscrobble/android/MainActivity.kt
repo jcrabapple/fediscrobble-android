@@ -1036,6 +1036,7 @@ internal fun FediScrobbleRoot(
                                 onCompareTaste = viewModel::compareTasteWith,
                                 onOpenEntity = viewModel::openEntityInfo,
                                 onOpenUrl = onOpenUrl,
+                                onRetryFriendCharts = viewModel::retryFriendCharts,
                                 modifier = Modifier.padding(innerPadding),
                             )
 

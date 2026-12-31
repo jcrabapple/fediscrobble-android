@@ -266,6 +266,9 @@ class MainViewModel(
     private val _friendsState = MutableStateFlow(FriendsUiState())
     val friendsState: StateFlow<FriendsUiState> = _friendsState.asStateFlow()
 
+    private var friendChartsJob: Job? = null
+    private var friendChartsGeneration: Long = 0L
+
     private val _collageState = MutableStateFlow(CollageUiState())
     val collageState: StateFlow<CollageUiState> = _collageState.asStateFlow()
 
@@ -2293,24 +2296,70 @@ class MainViewModel(
             selectedFriend = friend,
             friendChartsLoading = true,
             friendCharts = null,
+            friendChartsError = null,
             comparison = null,
             compareError = null,
         )
-        viewModelScope.launch {
+        loadFriendCharts(friend)
+    }
+
+    fun retryFriendCharts() {
+        val friend = _friendsState.value.selectedFriend ?: return
+        _friendsState.value = _friendsState.value.copy(
+            friendChartsLoading = true,
+            friendChartsError = null,
+        )
+        loadFriendCharts(friend)
+    }
+
+    private fun loadFriendCharts(friend: FollowingActorDto) {
+        val generation = ++friendChartsGeneration
+        friendChartsJob?.cancel()
+        friendChartsJob = viewModelScope.launch {
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken()
-            runCatching {
-                container.api.fetchActorCharts(cur.serverOrigin, token, friend.handle, category = "artists", period = "30d", limit = 15, includeDeltas = false)
-            }.onSuccess { charts ->
-                _friendsState.value = _friendsState.value.copy(friendChartsLoading = false, friendCharts = charts)
-            }.onFailure {
-                _friendsState.value = _friendsState.value.copy(friendChartsLoading = false)
+            try {
+                val charts = container.api.fetchActorCharts(
+                    cur.serverOrigin,
+                    token,
+                    friend.handle,
+                    category = "artists",
+                    period = "30d",
+                    limit = 15,
+                    includeDeltas = false,
+                )
+                if (generation == friendChartsGeneration && _friendsState.value.selectedFriend?.handle == friend.handle) {
+                    _friendsState.value = _friendsState.value.copy(
+                        friendChartsLoading = false,
+                        friendCharts = charts,
+                        friendChartsError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (generation == friendChartsGeneration && _friendsState.value.selectedFriend?.handle == friend.handle) {
+                    _friendsState.value = _friendsState.value.copy(
+                        friendChartsLoading = false,
+                        friendChartsError = err.message?.takeIf { it.isNotBlank() } ?: "Could not load top artists.",
+                    )
+                }
             }
         }
     }
 
     fun closeFriendDetail() {
-        _friendsState.value = _friendsState.value.copy(selectedFriend = null, comparison = null, compareError = null)
+        friendChartsGeneration++
+        friendChartsJob?.cancel()
+        friendChartsJob = null
+        _friendsState.value = _friendsState.value.copy(
+            selectedFriend = null,
+            friendChartsLoading = false,
+            friendCharts = null,
+            friendChartsError = null,
+            comparison = null,
+            compareError = null,
+        )
     }
 
     fun compareTasteWith(friendHandle: String, period: String) {
@@ -2901,6 +2950,9 @@ class MainViewModel(
     }
 
     private fun resetInMemoryAccountState() {
+        friendChartsGeneration++
+        friendChartsJob?.cancel()
+        friendChartsJob = null
         collageJob?.cancel()
         collageJob = null
         clearCollageCache()
