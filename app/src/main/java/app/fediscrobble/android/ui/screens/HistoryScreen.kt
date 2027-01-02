@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.remote.CalendarMonthDto
 import app.fediscrobble.android.data.remote.MobileListenDto
 import app.fediscrobble.android.ui.HistoryFilterHelper
+import app.fediscrobble.android.ui.components.ShareSpinDialog
 import app.fediscrobble.android.ui.components.VinylSleeveArt
 import app.fediscrobble.android.ui.theme.FediColors
 import java.time.Instant
@@ -111,10 +112,14 @@ fun HistoryScreen(
     onEditSpin: (MobileListenDto, artist: String, track: String, album: String) -> Unit,
     onShareSpin: (MobileListenDto) -> Unit,
     onDeleteSpin: (MobileListenDto) -> Unit,
+    instanceDomain: String = "",
+    onShareSpinWithOptions: ((MobileListenDto, comment: String, postToMastodon: Boolean, mastodonMode: String) -> Unit)? = null,
+    onEditSpinExtended: ((MobileListenDto, artist: String, track: String, album: String, albumArtist: String, rememberRule: Boolean, applyToMatching: Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var showDatePicker by remember { mutableStateOf(false) }
     var editCandidate by remember { mutableStateOf<MobileListenDto?>(null) }
+    var shareCandidate by remember { mutableStateOf<MobileListenDto?>(null) }
     var deleteCandidate by remember { mutableStateOf<MobileListenDto?>(null) }
 
     LaunchedEffect(Unit) {
@@ -182,7 +187,7 @@ fun HistoryScreen(
                         OutlinedTextField(
                             value = state.filterQuery,
                             onValueChange = onQueryChanged,
-                            placeholder = { Text("Filter loaded plays by track, artist, or album…") },
+                            placeholder = { Text("Search history by track, artist, or album…") },
                             singleLine = true,
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = FediColors.Muted) },
                             trailingIcon = {
@@ -292,7 +297,13 @@ fun HistoryScreen(
                             onInfo = { onOpenInfo(item) },
                             onToggleLove = { onToggleLove(item) },
                             onEdit = { editCandidate = item },
-                            onShare = { onShareSpin(item) },
+                            onShare = {
+                                if (onShareSpinWithOptions != null) {
+                                    shareCandidate = item
+                                } else {
+                                    onShareSpin(item)
+                                }
+                            },
                             onDelete = { deleteCandidate = item },
                         )
                     }
@@ -353,12 +364,39 @@ fun HistoryScreen(
             initialArtist = cand.artist,
             initialTrack = cand.track,
             initialAlbum = cand.album.orEmpty(),
+            initialAlbumArtist = if (onEditSpinExtended != null) cand.albumArtist.orEmpty() else null,
             title = "Edit scrobble tags",
             subtitle = "Updates this scrobble on your FediScrobble server.",
+            maxFieldLength = app.fediscrobble.android.scrobble.TagRuleEngine.MAX_FIELD_LENGTH,
+            showRememberOption = onEditSpinExtended != null,
+            showApplyToMatchingOption = onEditSpinExtended != null,
             onDismiss = { editCandidate = null },
-            onSave = { artist, track, album ->
+            onSave = { artist, track, album, _ ->
                 onEditSpin(cand, artist, track, album)
                 editCandidate = null
+            },
+            onSaveExtended = if (onEditSpinExtended != null) {
+                { artist, track, album, albumArtist, rememberRule, applyToMatching ->
+                    onEditSpinExtended(cand, artist, track, album, albumArtist, rememberRule, applyToMatching)
+                    editCandidate = null
+                }
+            } else null,
+        )
+    }
+
+    shareCandidate?.let { cand ->
+        ShareSpinDialog(
+            artist = cand.artist,
+            track = cand.track,
+            instanceDomain = instanceDomain,
+            onDismiss = { shareCandidate = null },
+            onConfirm = { comment, postToMastodon, mastodonMode ->
+                if (onShareSpinWithOptions != null) {
+                    onShareSpinWithOptions(cand, comment, postToMastodon, mastodonMode)
+                } else {
+                    onShareSpin(cand)
+                }
+                shareCandidate = null
             },
         )
     }

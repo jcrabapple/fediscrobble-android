@@ -33,6 +33,7 @@ open class SecureTokenStore(private val context: Context) {
     private val encryptedProxyUserKey = stringPreferencesKey("encrypted_proxy_username_v1")
     private val encryptedProxyPassKey = stringPreferencesKey("encrypted_proxy_password_v1")
     private val encryptedAutomationSecretKey = stringPreferencesKey("encrypted_automation_secret_v1")
+    private val encryptedPendingPkceVerifierKey = stringPreferencesKey("encrypted_pending_pkce_verifier_v1")
     private val mutex = Mutex()
 
     val tokenFlow: Flow<String?> = context.tokenDataStore.data.map { prefs ->
@@ -127,6 +128,30 @@ open class SecureTokenStore(private val context: Context) {
         mutex.withLock {
             context.tokenDataStore.edit { prefs ->
                 prefs.remove(encryptedAutomationSecretKey)
+            }
+        }
+    }
+
+    open suspend fun getPendingPkceVerifier(): String? {
+        val encoded = context.tokenDataStore.data.first()[encryptedPendingPkceVerifierKey] ?: return null
+        return decryptSafe(encoded)
+    }
+
+    open suspend fun savePendingPkceVerifier(verifier: String) {
+        val clean = verifier.trim()
+        require(clean.isNotEmpty()) { "PKCE verifier cannot be blank" }
+        mutex.withLock {
+            val encrypted = encrypt(clean)
+            context.tokenDataStore.edit { prefs ->
+                prefs[encryptedPendingPkceVerifierKey] = encrypted
+            }
+        }
+    }
+
+    open suspend fun clearPendingPkceVerifier() {
+        mutex.withLock {
+            context.tokenDataStore.edit { prefs ->
+                prefs.remove(encryptedPendingPkceVerifierKey)
             }
         }
     }

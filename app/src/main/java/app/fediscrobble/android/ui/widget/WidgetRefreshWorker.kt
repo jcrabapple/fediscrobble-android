@@ -4,6 +4,9 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.File
+import java.security.MessageDigest
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -60,7 +63,7 @@ class WidgetRefreshWorker(
             }
 
             val artBitmap: Bitmap? = if (config.showAlbumArt && !state.coverUrl.isNullOrBlank()) {
-                CollageGenerator.fetchCoverBitmaps(container.okHttpClient, listOf(state.coverUrl), WidgetRenderer.MAX_BITMAP_PX)[state.coverUrl]
+                loadOrCacheCoverBitmap(container.okHttpClient, state.coverUrl)
             } else {
                 null
             }
@@ -78,6 +81,37 @@ class WidgetRefreshWorker(
         }
 
         return Result.success()
+    }
+
+    private suspend fun loadOrCacheCoverBitmap(
+        client: okhttp3.OkHttpClient,
+        coverUrl: String,
+    ): Bitmap? {
+        val cacheDir = File(applicationContext.cacheDir, "widget_covers").apply { mkdirs() }
+        val key = MessageDigest.getInstance("SHA-256")
+            .digest(coverUrl.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(24)
+        val cachedFile = File(cacheDir, "$key.png")
+        if (cachedFile.exists() && cachedFile.length() > 0L) {
+            cachedFile.setLastModified(System.currentTimeMillis())
+            BitmapFactory.decodeFile(cachedFile.absolutePath)?.let { return it }
+        }
+        val fetched = CollageGenerator.fetchCoverBitmaps(
+            client,
+            listOf(coverUrl),
+            WidgetRenderer.MAX_BITMAP_PX,
+        )[coverUrl] ?: return null
+        runCatching {
+            cachedFile.outputStream().use { out ->
+                fetched.compress(Bitmap.CompressFormat.PNG, 90, out)
+            }
+            val files = cacheDir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
+            if (files.size > 20) {
+                files.drop(20).forEach { it.delete() }
+            }
+        }
+        return fetched
     }
 
     private fun buildNowPlayingState(
