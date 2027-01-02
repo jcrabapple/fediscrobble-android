@@ -2,9 +2,6 @@ package app.fediscrobble.android
 
 import android.content.Context
 import android.content.Intent
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -29,6 +26,7 @@ import app.fediscrobble.android.ui.widget.FediScrobbleWidgetActionReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -353,24 +351,17 @@ class PendingLoveSyncAndEntryPointsTest {
     fun `MainViewModel toggleNowPlayingLove and toggleSpinLove keep optimistic state offline and expose pendingLoveKeys`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
-        val store = ViewModelStore()
-        var vmJob: Job? = null
+        var vm: MainViewModel? = null
         try {
             val container = buildContainer()
             // Enqueue error for initial refreshHome launched in MainViewModel init
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
-            val factory = object : ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return MainViewModel(
-                        container = container,
-                        isNotificationAccessGranted = { true },
-                        isBatteryUnrestrictedProvider = { true },
-                    ) as T
-                }
-            }
-            val vm = ViewModelProvider(store, factory)[MainViewModel::class.java]
-            vmJob = vm.viewModelScope.coroutineContext[Job]
+            val createdVm = MainViewModel(
+                container = container,
+                isNotificationAccessGranted = { true },
+                isBatteryUnrestrictedProvider = { true },
+            )
+            vm = createdVm
             advanceUntilIdle()
 
             // Set active track & cached spin
@@ -403,48 +394,47 @@ class PendingLoveSyncAndEntryPointsTest {
             database.cachedSpinDao().replaceAll(listOf(spin))
 
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
-            vm.toggleNowPlayingLove()
+            createdVm.toggleNowPlayingLove()
             advanceUntilIdle()
             withContext(Dispatchers.Default) {
                 withTimeout(5_000L) {
-                    while (TrackLoveKey.of("Neon Harbor", "Midnight Drive") !in vm.pendingLoveKeys.value) {
+                    while (TrackLoveKey.of("Neon Harbor", "Midnight Drive") !in createdVm.pendingLoveKeys.value) {
                         delay(10)
                         advanceUntilIdle()
                     }
                 }
             }
-            assertTrue(vm.uiState.value.nowPlayingLoved)
-            assertTrue(TrackLoveKey.of("Neon Harbor", "Midnight Drive") in vm.pendingLoveKeys.value)
+            assertTrue(createdVm.uiState.value.nowPlayingLoved)
+            assertTrue(TrackLoveKey.of("Neon Harbor", "Midnight Drive") in createdVm.pendingLoveKeys.value)
 
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
-            vm.toggleSpinLove(spin)
+            createdVm.toggleSpinLove(spin)
             advanceUntilIdle()
             withContext(Dispatchers.Default) {
                 withTimeout(5_000L) {
-                    while (vm.pendingLoveCount.value < 2) {
+                    while (createdVm.pendingLoveCount.value < 2) {
                         delay(10)
                         advanceUntilIdle()
                     }
                 }
             }
             assertTrue(database.cachedSpinDao().listAllOnce().first().loved)
-            assertEquals(2, vm.pendingLoveCount.value)
-            assertTrue(TrackLoveKey.of("Velvet Static", "Glass Coastline") in vm.pendingLoveKeys.value)
+            assertEquals(2, createdVm.pendingLoveCount.value)
+            assertTrue(TrackLoveKey.of("Velvet Static", "Glass Coastline") in createdVm.pendingLoveKeys.value)
         } finally {
-            store.clear()
+            val vmJob = vm?.viewModelScope?.coroutineContext?.get(Job)
+            vm?.viewModelScope?.cancel()
             advanceUntilIdle()
-            val job = vmJob
-            if (job != null) {
+            if (vmJob != null) {
                 withContext(Dispatchers.Default) {
                     withTimeout(5_000L) {
-                        while (!job.isCompleted) {
+                        while (!vmJob.isCompleted) {
                             delay(10)
                             advanceUntilIdle()
                         }
                     }
                 }
             }
-            advanceUntilIdle()
             Dispatchers.resetMain()
         }
     }
@@ -465,5 +455,95 @@ class PendingLoveSyncAndEntryPointsTest {
         assertTrue(rows.first().loved)
         assertEquals("Timed out", rows.first().lastError)
         assertEquals("msid-timeout", rows.first().recordingMsid)
+    }
+
+    @Test
+    fun `MainViewModel retryPendingLove and deletePendingLove act only on the targeted love`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val container = buildContainer()
+            val dao = database.pendingLoveDao()
+            // Enqueue response for initial refreshHome launched in MainViewModel init
+            server.enqueue(MockResponse().setResponseCode(200).setBody(sampleHomeJson()))
+            val vm = MainViewModel(
+                container = container,
+                isNotificationAccessGranted = { true },
+                isBatteryUnrestrictedProvider = { true },
+            )
+            advanceUntilIdle()
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (enqueueSyncCount < 2 || vm.uiState.value.refreshing) {
+                        delay(10)
+                        advanceUntilIdle()
+                    }
+                }
+            }
+
+            val firstId = dao.upsert(
+                PendingLoveEntity(
+                    normalizedArtist = "m83",
+                    normalizedTrack = "midnight city",
+                    artist = "M83",
+                    track = "Midnight City",
+                    loved = true,
+                    attempts = 5,
+                    lastError = "HTTP 500 Server Error",
+                    updatedAtMs = 1_000L,
+                ),
+            )
+            val secondId = dao.upsert(
+                PendingLoveEntity(
+                    normalizedArtist = "daft punk",
+                    normalizedTrack = "digital love",
+                    artist = "Daft Punk",
+                    track = "Digital Love",
+                    loved = false,
+                    attempts = 5,
+                    lastError = "HTTP 503 Service Unavailable",
+                    updatedAtMs = 2_000L,
+                ),
+            )
+
+            val syncCountBeforeRetry = enqueueSyncCount
+
+            vm.retryPendingLove(firstId)
+            advanceUntilIdle()
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (vm.activeFeedback.value?.message != "Retrying queued love") {
+                        delay(10)
+                        advanceUntilIdle()
+                    }
+                }
+            }
+
+            val afterRetry = dao.listAll().associateBy { it.id }
+            assertEquals(0, afterRetry.getValue(firstId).attempts)
+            assertNull(afterRetry.getValue(firstId).lastError)
+            assertEquals(5, afterRetry.getValue(secondId).attempts)
+            assertEquals("HTTP 503 Service Unavailable", afterRetry.getValue(secondId).lastError)
+            assertEquals(syncCountBeforeRetry + 1, enqueueSyncCount)
+            assertEquals("Retrying queued love", vm.activeFeedback.value?.message)
+
+            vm.deletePendingLove(secondId)
+            advanceUntilIdle()
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (vm.activeFeedback.value?.message != "Removed queued love") {
+                        delay(10)
+                        advanceUntilIdle()
+                    }
+                }
+            }
+
+            val afterDelete = dao.listAll()
+            assertEquals(1, afterDelete.size)
+            assertEquals(firstId, afterDelete.first().id)
+            assertEquals("Removed queued love", vm.activeFeedback.value?.message)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }

@@ -13,8 +13,11 @@ import app.fediscrobble.android.data.local.AppDatabase
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.ListenerRecoveryHelper
 import app.fediscrobble.android.scrobble.ListenerStateBus
+import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.MainViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -27,6 +30,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 class ListenerRecoveryTest {
@@ -58,36 +62,28 @@ class ListenerRecoveryTest {
         viewModelStores.forEach { it.clear() }
         viewModelStores.clear()
         createdViewModels.clear()
-        val deadline = System.currentTimeMillis() + 5_000L
-        while (jobs.any { !it.isCompleted } && System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (jobs.any { !it.isCompleted } && System.nanoTime() < deadlineNanos) {
             ShadowLooper.idleMainLooper()
-            Thread.sleep(5)
+            Thread.sleep(10)
         }
         ShadowLooper.idleMainLooper()
         ListenerStateBus.update { ListenerDiagnostics() }
         database.close()
     }
 
-    private fun newContainer(): AppContainer = AppContainer(
-        context = context,
-        database = database,
-        tokenStore = FakeTokenStore(context),
-        enqueueSyncOverride = {},
-    )
-
-    private fun createViewModel(
+    private fun newViewModel(
         isNotificationAccessGranted: () -> Boolean,
         isBatteryUnrestrictedProvider: () -> Boolean,
         requestRebindAction: () -> Boolean,
         clockMs: () -> Long,
     ): MainViewModel {
-        val container = newContainer()
         val store = ViewModelStore()
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 return MainViewModel(
-                    container = container,
+                    container = newContainer(),
                     isNotificationAccessGranted = isNotificationAccessGranted,
                     isBatteryUnrestrictedProvider = isBatteryUnrestrictedProvider,
                     requestRebindAction = requestRebindAction,
@@ -100,6 +96,13 @@ class ListenerRecoveryTest {
         createdViewModels.add(vm)
         return vm
     }
+
+    private fun newContainer(): AppContainer = AppContainer(
+        context = context,
+        database = database,
+        tokenStore = FakeTokenStore(context),
+        enqueueSyncOverride = {},
+    )
 
     @Test
     fun `dontKillMyAppSlug maps known OEM manufacturers and aliases`() {
@@ -169,7 +172,7 @@ class ListenerRecoveryTest {
         var granted = false
         var batteryOk = false
 
-        val vm = createViewModel(
+        val vm = newViewModel(
             isNotificationAccessGranted = { granted },
             isBatteryUnrestrictedProvider = { batteryOk },
             requestRebindAction = { true },
@@ -193,7 +196,7 @@ class ListenerRecoveryTest {
         var nowMs = 10_000L
         var rebindCalls = 0
 
-        val vm = createViewModel(
+        val vm = newViewModel(
             isNotificationAccessGranted = { granted },
             isBatteryUnrestrictedProvider = { false },
             requestRebindAction = {
@@ -239,7 +242,7 @@ class ListenerRecoveryTest {
     fun `MainViewModel manual requestListenerRebind sets success and error banner feedback`() = runBlocking {
         var shouldSucceed = true
         var rebindCalls = 0
-        val vm = createViewModel(
+        val vm = newViewModel(
             isNotificationAccessGranted = { true },
             isBatteryUnrestrictedProvider = { false },
             requestRebindAction = {
