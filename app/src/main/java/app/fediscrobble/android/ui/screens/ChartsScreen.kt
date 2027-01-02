@@ -32,6 +32,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -49,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.contentDescription
@@ -234,12 +236,36 @@ fun ChartsScreen(
                             }
                         }
                     } else {
-                        val items = state.charts?.items.orEmpty()
+                        val isReloadingCharts = state.chartsLoading && state.charts != null
+                        val contentAlpha = if (isReloadingCharts) 0.5f else 1f
+                        val response = state.charts
+                        val responseCategory = response?.category ?: state.category
+                        val responsePeriod = response?.period ?: state.period
+                        val items = response?.items.orEmpty()
+
+                        if (isReloadingCharts) {
+                            item("charts_refresh_progress") {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .semantics { contentDescription = "Loading charts" },
+                                    color = FediColors.Accent,
+                                    trackColor = FediColors.SurfaceRaised,
+                                )
+                            }
+                        }
+
                         if (items.isEmpty()) {
                             item("charts_empty") {
-                                Surface(shape = FediColors.PanelShape, color = FediColors.Surface, border = FediColors.PanelBorder) {
+                                Surface(
+                                    shape = FediColors.PanelShape,
+                                    color = FediColors.Surface,
+                                    border = FediColors.PanelBorder,
+                                    modifier = Modifier.alpha(contentAlpha),
+                                ) {
                                     Text(
-                                        text = "No chart entries for ${ChartDeltaFormatter.formatPeriodLabel(state.period)} yet.",
+                                        text = "No chart entries for ${ChartDeltaFormatter.formatPeriodLabel(responsePeriod)} yet.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = FediColors.Muted,
                                         modifier = Modifier.padding(18.dp),
@@ -247,14 +273,14 @@ fun ChartsScreen(
                                 }
                             }
                         } else {
-                            items(items, key = { "${state.category}_${it.rank}_${it.artistName}_${it.albumName}_${it.trackName}" }) { item ->
-                                val delta = ChartDeltaFormatter.format(item, state.period)
-                                val displayName = when (state.category) {
+                            items(items, key = { "${responseCategory}_${it.rank}_${it.artistName}_${it.albumName}_${it.trackName}" }) { item ->
+                                val delta = ChartDeltaFormatter.format(item, responsePeriod)
+                                val displayName = when (responseCategory) {
                                     "albums" -> item.albumName ?: item.artistName
                                     "tracks" -> item.trackName ?: item.artistName
                                     else -> item.artistName
                                 }
-                                val subLine = when (state.category) {
+                                val subLine = when (responseCategory) {
                                     "albums", "tracks" -> item.artistName
                                     else -> ""
                                 }
@@ -264,8 +290,9 @@ fun ChartsScreen(
                                     border = FediColors.PanelBorder,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
-                                            val eType = when (state.category) {
+                                        .alpha(contentAlpha)
+                                        .clickable(enabled = !state.chartsLoading) {
+                                            val eType = when (responseCategory) {
                                                 "albums" -> "album"
                                                 "tracks" -> "track"
                                                 else -> "artist"
@@ -335,7 +362,7 @@ fun ChartsScreen(
                                                 }
                                             }
                                         }
-                                        if (state.period != "all") {
+                                        if (responsePeriod != "all") {
                                             val deltaColor = when (delta.kind) {
                                                 ChartDeltaKind.UP -> FediColors.Accent
                                                 ChartDeltaKind.DOWN -> FediColors.Warm
@@ -362,7 +389,7 @@ fun ChartsScreen(
                                 }
                             }
 
-                            state.charts?.let { ch ->
+                            response?.let { ch ->
                                 if (ch.totalPages > 1) {
                                     item("charts_pagination") {
                                         Row(
@@ -372,13 +399,13 @@ fun ChartsScreen(
                                         ) {
                                             OutlinedButton(
                                                 onClick = { onLoadPage(ch.page - 1) },
-                                                enabled = ch.page > 1,
+                                                enabled = !state.chartsLoading && ch.page > 1,
                                                 modifier = Modifier.heightIn(min = 48.dp),
                                             ) { Text("Previous") }
                                             Text("Page ${ch.page} of ${ch.totalPages}", style = MaterialTheme.typography.bodySmall, color = FediColors.Muted)
                                             OutlinedButton(
                                                 onClick = { onLoadPage(ch.page + 1) },
-                                                enabled = ch.page < ch.totalPages,
+                                                enabled = !state.chartsLoading && ch.page < ch.totalPages,
                                                 modifier = Modifier.heightIn(min = 48.dp),
                                             ) { Text("Next") }
                                         }
@@ -399,9 +426,28 @@ fun ChartsScreen(
                             }
                         }
                     } else {
+                        val isReloadingActivity = state.activityLoading && state.activity != null
+                        val activityAlpha = if (isReloadingActivity) 0.5f else 1f
+                        if (isReloadingActivity) {
+                            item("act_refresh_progress") {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .semantics { contentDescription = "Loading activity" },
+                                    color = FediColors.Accent,
+                                    trackColor = FediColors.SurfaceRaised,
+                                )
+                            }
+                        }
                         state.activity?.let { act ->
                             item("act_discovery") {
-                                Surface(shape = FediColors.PanelShape, color = FediColors.Surface, border = FediColors.PanelBorder) {
+                                Surface(
+                                    shape = FediColors.PanelShape,
+                                    color = FediColors.Surface,
+                                    border = FediColors.PanelBorder,
+                                    modifier = Modifier.alpha(activityAlpha),
+                                ) {
                                     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text("Discovery & volume", style = MaterialTheme.typography.titleMedium)
                                         Text(
@@ -420,7 +466,12 @@ fun ChartsScreen(
                                     val maxCount = act.timeline.maxOfOrNull { it.count }?.coerceAtLeast(1) ?: 1
                                     val bars = act.timeline.takeLast(31)
                                     val timelineDescription = "Listening timeline from ${act.timeline.first().label} to ${act.timeline.last().label}, peak $maxCount plays, ${act.totalScrobbles} total scrobbles"
-                                    Surface(shape = FediColors.PanelShape, color = FediColors.Surface, border = FediColors.PanelBorder) {
+                                    Surface(
+                                        shape = FediColors.PanelShape,
+                                        color = FediColors.Surface,
+                                        border = FediColors.PanelBorder,
+                                        modifier = Modifier.alpha(activityAlpha),
+                                    ) {
                                         Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -478,7 +529,12 @@ fun ChartsScreen(
                             if (act.hourOfDay.size == 24) {
                                 item("act_clock") {
                                     val maxHour = act.hourOfDay.maxOrNull()?.coerceAtLeast(1) ?: 1
-                                    Surface(shape = FediColors.PanelShape, color = FediColors.Surface, border = FediColors.PanelBorder) {
+                                    Surface(
+                                        shape = FediColors.PanelShape,
+                                        color = FediColors.Surface,
+                                        border = FediColors.PanelBorder,
+                                        modifier = Modifier.alpha(activityAlpha),
+                                    ) {
                                         Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text("Hourly listening (local time)", style = MaterialTheme.typography.titleMedium)
                                             for (hour in 0..23) {
@@ -506,7 +562,12 @@ fun ChartsScreen(
                             if (act.dayOfWeek.size == 7) {
                                 item("act_dow") {
                                     val maxDow = act.dayOfWeek.maxOrNull()?.coerceAtLeast(1) ?: 1
-                                    Surface(shape = FediColors.PanelShape, color = FediColors.Surface, border = FediColors.PanelBorder) {
+                                    Surface(
+                                        shape = FediColors.PanelShape,
+                                        color = FediColors.Surface,
+                                        border = FediColors.PanelBorder,
+                                        modifier = Modifier.alpha(activityAlpha),
+                                    ) {
                                         Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text("Day of week (local time)", style = MaterialTheme.typography.titleMedium)
                                             for (dow in 0..6) {
@@ -555,10 +616,29 @@ fun ChartsScreen(
                             }
                         }
                     } else {
+                        val isReloadingTags = state.tagCloudLoading && state.tagCloud != null
+                        val tagsAlpha = if (isReloadingTags) 0.5f else 1f
+                        if (isReloadingTags) {
+                            item("tag_refresh_progress") {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .semantics { contentDescription = "Loading tags" },
+                                    color = FediColors.Accent,
+                                    trackColor = FediColors.SurfaceRaised,
+                                )
+                            }
+                        }
                         val tags = state.tagCloud?.tags.orEmpty().sortedBy { it.tag.lowercase() }
                         if (tags.isEmpty()) {
                             item("tag_empty") {
-                                Surface(shape = FediColors.PanelShape, color = FediColors.Surface, border = FediColors.PanelBorder) {
+                                Surface(
+                                    shape = FediColors.PanelShape,
+                                    color = FediColors.Surface,
+                                    border = FediColors.PanelBorder,
+                                    modifier = Modifier.alpha(tagsAlpha),
+                                ) {
                                     Text(
                                         text = "No personal tags yet. Open any track, album, or artist to tag your library.",
                                         style = MaterialTheme.typography.bodyMedium,
@@ -569,7 +649,12 @@ fun ChartsScreen(
                             }
                         } else {
                             item("tag_cloud_box") {
-                                Surface(shape = FediColors.PanelShape, color = FediColors.Surface, border = FediColors.PanelBorder) {
+                                Surface(
+                                    shape = FediColors.PanelShape,
+                                    color = FediColors.Surface,
+                                    border = FediColors.PanelBorder,
+                                    modifier = Modifier.alpha(tagsAlpha),
+                                ) {
                                     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Text("Your tag cloud (${tags.size})", style = MaterialTheme.typography.titleMedium)
                                         FlowRow(
@@ -585,7 +670,7 @@ fun ChartsScreen(
                                                     border = BorderStroke(1.dp, if (isSel) FediColors.Accent else FediColors.ControlBorder),
                                                     modifier = Modifier
                                                         .heightIn(min = 48.dp)
-                                                        .clickable {
+                                                        .clickable(enabled = !isReloadingTags) {
                                                             if (isSel) onClearSelectedTag() else onSelectTag(t.tag)
                                                         }
                                                         .semantics {
@@ -616,7 +701,11 @@ fun ChartsScreen(
                                 } else {
                                     state.tagDetail?.let { detail ->
                                         item("tag_detail_hdr") {
-                                            Text("Entities tagged #${detail.tag} (${detail.totalCount})", style = MaterialTheme.typography.titleMedium)
+                                            Text(
+                                                "Entities tagged #${detail.tag} (${detail.totalCount})",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                modifier = Modifier.alpha(tagsAlpha),
+                                            )
                                         }
                                         items(detail.items, key = { "${it.entityType}_${it.artist}_${it.name}" }) { item ->
                                             Surface(
@@ -625,7 +714,8 @@ fun ChartsScreen(
                                                 border = FediColors.PanelBorder,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clickable {
+                                                    .alpha(tagsAlpha)
+                                                    .clickable(enabled = !isReloadingTags) {
                                                         onOpenEntity(
                                                             EntityLookupTarget(
                                                                 entityType = item.entityType,
