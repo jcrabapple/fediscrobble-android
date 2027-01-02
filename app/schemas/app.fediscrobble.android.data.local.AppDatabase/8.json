@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 8,
-    "identityHash": "38b60a8e093fe1aa626b6ac4c1ed16b0",
+    "identityHash": "4930ce24d8718402a094e3a191b648d7",
     "entities": [
       {
         "tableName": "pending_scrobbles",
@@ -809,7 +809,7 @@
       },
       {
         "tableName": "pending_loves",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `normalizedArtist` TEXT NOT NULL, `normalizedTrack` TEXT NOT NULL, `artist` TEXT NOT NULL, `track` TEXT NOT NULL, `album` TEXT, `recordingMsid` TEXT, `loved` INTEGER NOT NULL, `attempts` INTEGER NOT NULL, `lastError` TEXT, `updatedAtMs` INTEGER NOT NULL)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `normalizedArtist` TEXT NOT NULL, `normalizedTrack` TEXT NOT NULL, `artist` TEXT NOT NULL, `track` TEXT NOT NULL, `album` TEXT, `recordingMsid` TEXT, `loved` INTEGER NOT NULL, `attempts` INTEGER NOT NULL, `lastError` TEXT, `updatedAtMs` INTEGER NOT NULL, `visibilityOverride` TEXT)",
         "fields": [
           {
             "fieldPath": "id",
@@ -873,6 +873,11 @@
             "columnName": "updatedAtMs",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "visibilityOverride",
+            "columnName": "visibilityOverride",
+            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -904,58 +909,11 @@
             "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_loves_attempts_updatedAtMs_id` ON `${TABLE_NAME}` (`attempts`, `updatedAtMs`, `id`)"
           }
         ]
-      },
-      {
-        "tableName": "first_artist_exceptions",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `artist` TEXT NOT NULL, `normalizedArtist` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL)",
-        "fields": [
-          {
-            "fieldPath": "id",
-            "columnName": "id",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "artist",
-            "columnName": "artist",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "normalizedArtist",
-            "columnName": "normalizedArtist",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "createdAtMs",
-            "columnName": "createdAtMs",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": true,
-          "columnNames": [
-            "id"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_first_artist_exceptions_normalizedArtist",
-            "unique": true,
-            "columnNames": [
-              "normalizedArtist"
-            ],
-            "orders": [],
-            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_first_artist_exceptions_normalizedArtist` ON `${TABLE_NAME}` (`normalizedArtist`)"
-          }
-        ]
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '38b60a8e093fe1aa626b6ac4c1ed16b0')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '4930ce24d8718402a094e3a191b648d7')"
     ]
   }
 }

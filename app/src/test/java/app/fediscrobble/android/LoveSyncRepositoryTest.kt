@@ -136,7 +136,7 @@ class LoveSyncRepositoryTest {
         val res401 = repo.submitLove("Solaris", "Static Bloom", null, null, true)
         assertEquals(LoveSyncResult.AuthExpired, res401)
         assertTrue(settingsRepository.current().authExpired)
-        assertEquals(0, database.pendingLoveDao().observeCount().first())
+        assertEquals(1, database.pendingLoveDao().observeCount().first())
         assertEquals(0, enqueueSyncCount)
 
         settingsRepository.setAuthExpired(false)
@@ -144,7 +144,7 @@ class LoveSyncRepositoryTest {
         val res403 = repo.submitLove("Solaris", "Static Bloom", null, null, false)
         assertTrue(res403 is LoveSyncResult.PermanentError)
         assertFalse(settingsRepository.current().authExpired)
-        assertEquals(0, database.pendingLoveDao().observeCount().first())
+        assertEquals(1, database.pendingLoveDao().observeCount().first())
     }
 
     @Test
@@ -156,5 +156,38 @@ class LoveSyncRepositoryTest {
         assertTrue(res is LoveSyncResult.PermanentError)
         assertEquals(0, database.pendingLoveDao().observeCount().first())
         assertEquals(0, enqueueSyncCount)
+    }
+
+    @Test
+    fun `visibilityOverride is forwarded on immediate feedback and preserved when queued offline`() = runTest {
+        val repo = buildRepo()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"ok"}"""))
+
+        val synced = repo.submitLove(
+            artist = "Burial",
+            track = "Archangel",
+            album = "Untrue",
+            recordingMsid = "np-burial-1",
+            loved = true,
+            visibilityOverride = "followers",
+        )
+        assertEquals(LoveSyncResult.Synced, synced)
+        val recorded = server.takeRequest()
+        val body = recorded.body.readUtf8()
+        assertTrue(body.contains("\"fediscrobble_visibility\":\"followers\""))
+        assertTrue(body.contains("\"recording_msid\":\"np-burial-1\""))
+
+        server.shutdown()
+        val queued = repo.submitLove(
+            artist = "Burial",
+            track = "Etched Headplate",
+            album = "Untrue",
+            recordingMsid = "np-burial-2",
+            loved = true,
+            visibilityOverride = "followers",
+        )
+        assertEquals(LoveSyncResult.Queued, queued)
+        val stored = database.pendingLoveDao().getByNormalizedKey("burial", "etched headplate")
+        assertEquals("followers", stored?.visibilityOverride)
     }
 }

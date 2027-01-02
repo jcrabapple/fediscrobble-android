@@ -486,4 +486,66 @@ class ScrobbleTrackerTest {
         )
         assertEquals("Artist A • Artist B", tracker.activeState.value!!.artist)
     }
+
+    @Test
+    fun `repeat-one restart detects activePlayMs even when stale positionMs never reached end`() {
+        val clock = FakeClock()
+        val tracker = ScrobbleTracker { clock.nowMs }
+        val config = TrackerConfig()
+        val song = track(durationMs = 120_000L) // threshold = 60s
+
+        tracker.updatePlayback(song, isPlaying = true, positionMs = 0L, config = config)
+        clock.advance(65_000L)
+        assertEquals(1, tracker.tick(config).filterIsInstance<TrackerEffect.CommitScrobble>().size)
+
+        // Player jumped back to 1s without emitting an intermediate near-end position update
+        tracker.updatePlayback(song, isPlaying = true, positionMs = 1_000L, config = config)
+        assertFalse(tracker.activeState.value!!.scrobbled)
+
+        clock.advance(62_000L)
+        assertEquals(1, tracker.tick(config).filterIsInstance<TrackerEffect.CommitScrobble>().size)
+    }
+
+    @Test
+    fun `onListenerDisconnected freezes play accumulation and checkpoint restores within 15 minutes`() {
+        val clock = FakeClock()
+        val tracker = ScrobbleTracker { clock.nowMs }
+        val config = TrackerConfig()
+
+        tracker.updatePlayback(track(durationMs = 200_000L), isPlaying = true, positionMs = 0L, config = config)
+        clock.advance(40_000L)
+        tracker.onListenerDisconnected()
+        assertFalse(tracker.activeState.value!!.isPlaying)
+
+        // Wait 5 minutes disconnected — must not accumulate phantom play time
+        clock.advance(300_000L)
+        tracker.tick(config)
+        assertEquals(40_000L, tracker.activeState.value!!.activePlayMs)
+
+        val checkpoint = tracker.exportCheckpoint()!!
+        val restored = ScrobbleTracker { clock.nowMs }
+        assertTrue(restored.restoreCheckpoint(checkpoint, clock.nowMs))
+        assertEquals(40_000L, restored.activeState.value!!.activePlayMs)
+
+        // Expired checkpoint (>15 minutes old) is ignored
+        val expired = ScrobbleTracker { clock.nowMs + ScrobbleTracker.CHECKPOINT_MAX_AGE_MS + 1_000L }
+        assertFalse(expired.restoreCheckpoint(checkpoint, clock.nowMs + ScrobbleTracker.CHECKPOINT_MAX_AGE_MS + 1_000L))
+    }
+
+    @Test
+    fun `resuming after more than 4 minutes paused re-announces now playing`() {
+        val clock = FakeClock()
+        val tracker = ScrobbleTracker { clock.nowMs }
+        val config = TrackerConfig()
+        val song = track(durationMs = 200_000L)
+
+        tracker.updatePlayback(song, isPlaying = true, positionMs = 0L, config = config)
+        clock.advance(3_000L)
+        assertEquals(1, tracker.tick(config).filterIsInstance<TrackerEffect.SendNowPlaying>().size)
+
+        tracker.updatePlayback(song, isPlaying = false, positionMs = 3_000L, config = config)
+        clock.advance(250_000L)
+        val resumed = tracker.updatePlayback(song, isPlaying = true, positionMs = 3_000L, config = config)
+        assertEquals(1, resumed.filterIsInstance<TrackerEffect.SendNowPlaying>().size)
+    }
 }

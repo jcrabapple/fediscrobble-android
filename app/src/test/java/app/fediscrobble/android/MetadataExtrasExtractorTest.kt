@@ -86,5 +86,18 @@ class MetadataExtrasExtractorTest {
         assertFalse(MetadataExtrasExtractor.interpretRating(Rating.newStarRating(Rating.RATING_5_STARS, 2.0f)) == true)
         assertTrue(MetadataExtrasExtractor.interpretRating(Rating.newPercentageRating(85f)) == true)
         assertNull(MetadataExtrasExtractor.interpretRating(Rating.newUnratedRating(Rating.RATING_HEART)))
+
+        assertEquals(
+            "8f3471b5-7e6a-48da-9bf6-5f0c5f2b3c10",
+            MetadataExtrasExtractor.sanitizeUuid("https://musicbrainz.org/recording/8f3471b5-7e6a-48da-9bf6-5f0c5f2b3c10"),
+        )
+        assertEquals(
+            "11111111-2222-3333-4444-555555555555",
+            MetadataExtrasExtractor.sanitizeUuid("https://musicbrainz.org/release-group/11111111-2222-3333-4444-555555555555"),
+        )
+        assertEquals(
+            "99999999-8888-7777-6666-555555555555",
+            MetadataExtrasExtractor.sanitizeUuid("https://musicbrainz.org/artist/99999999-8888-7777-6666-555555555555"),
+        )
     }
 }

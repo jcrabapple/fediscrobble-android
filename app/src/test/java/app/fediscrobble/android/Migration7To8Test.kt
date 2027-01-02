@@ -5,11 +5,10 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.fediscrobble.android.data.local.AppDatabase
-import app.fediscrobble.android.data.local.FirstArtistExceptionEntity
-import app.fediscrobble.android.scrobble.FirstArtistExtractor
-import kotlinx.coroutines.flow.first
+import app.fediscrobble.android.data.local.PendingLoveEntity
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,7 +19,7 @@ import java.io.File
 class Migration7To8Test {
 
     @Test
-    fun `MIGRATION_7_8 preserves v7 rows, creates first_artist_exceptions table with unique index, and supports upsert and delete`() = runTest {
+    fun `MIGRATION_7_8 preserves v7 pending_loves rows and adds nullable visibilityOverride column`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "migration_7_8_${System.nanoTime()}.db"
         val dbFile: File = context.getDatabasePath(dbName)
@@ -76,14 +75,13 @@ class Migration7To8Test {
             "CREATE TABLE IF NOT EXISTS `pending_loves` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `normalizedArtist` TEXT NOT NULL, `normalizedTrack` TEXT NOT NULL, `artist` TEXT NOT NULL, `track` TEXT NOT NULL, `album` TEXT, `recordingMsid` TEXT, `loved` INTEGER NOT NULL, `attempts` INTEGER NOT NULL, `lastError` TEXT, `updatedAtMs` INTEGER NOT NULL)"
         )
         sqlite.execSQL(
-            "CREATE UNIQUE INDEX IF NOT EXISTS `index_pending_loves_normalizedArtist_normalizedTrack` ON `pending_loves` (`normalizedArtist`, `normalizedTrack`)"
+            "CREATE UNIQUE INDEX IF NOT EXISTS `${PendingLoveEntity.INDEX_UNIQUE_TRACK}` ON `pending_loves` (`normalizedArtist`, `normalizedTrack`)"
         )
         sqlite.execSQL(
-            "CREATE INDEX IF NOT EXISTS `index_pending_loves_attempts_updatedAtMs_id` ON `pending_loves` (`attempts`, `updatedAtMs`, `id`)"
+            "CREATE INDEX IF NOT EXISTS `${PendingLoveEntity.INDEX_ATTEMPTS_UPDATED_AT_ID}` ON `pending_loves` (`attempts`, `updatedAtMs`, `id`)"
         )
-
         sqlite.execSQL(
-            "INSERT INTO pending_scrobbles (artist, track, album, durationMs, listenedAtEpochSec, visibilityOverride, sourcePackage, attempts, lastError, createdAtMs) VALUES ('Boards of Canada', 'Roygbiv', 'MHTRTC', 151000, 1700000000, NULL, 'com.spotify.music', 0, NULL, 1700000000000)"
+            "INSERT INTO pending_loves (normalizedArtist, normalizedTrack, artist, track, album, recordingMsid, loved, attempts, lastError, updatedAtMs) VALUES ('boards of canada', 'roygbiv', 'Boards of Canada', 'Roygbiv', 'Music Has the Right to Children', 'msid-1', 1, 0, NULL, 1700000000000)"
         )
         sqlite.version = 7
         sqlite.close()
@@ -97,47 +95,31 @@ class Migration7To8Test {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
             )
             .allowMainThreadQueries()
             .build()
 
         try {
-            val scrobbles = migratedDb.pendingScrobbleDao().listOldest(10)
-            assertEquals(1, scrobbles.size)
-            assertEquals("Roygbiv", scrobbles.first().track)
+            val existing = migratedDb.pendingLoveDao().getByNormalizedKey("boards of canada", "roygbiv")
+            assertEquals("Roygbiv", existing?.track)
+            assertNull(existing?.visibilityOverride)
 
-            val dao = migratedDb.firstArtistExceptionDao()
-            val norm = FirstArtistExtractor.normalizeForAllowlist("Nova & The Asteroids")
-            dao.upsert(
-                FirstArtistExceptionEntity(
-                    artist = "Nova & The Asteroids",
-                    normalizedArtist = norm,
-                    createdAtMs = 1_000L,
-                )
+            migratedDb.pendingLoveDao().upsertPreservingMetadata(
+                normalizedArtist = "autechre",
+                normalizedTrack = "rae",
+                artist = "Autechre",
+                track = "Rae",
+                album = "LP5",
+                recordingMsid = "np-2",
+                loved = true,
+                lastError = "offline",
+                updatedAtMs = 1700000005000L,
+                visibilityOverride = "followers",
             )
-            // Upserting normalized duplicate coalesces on unique index
-            dao.upsert(
-                FirstArtistExceptionEntity(
-                    artist = "Nova and The Asteroids",
-                    normalizedArtist = norm,
-                    createdAtMs = 2_000L,
-                )
-            )
-
-            val all = dao.observeAll().first()
-            assertEquals(1, all.size)
-            assertEquals("Nova and The Asteroids", all.first().artist)
-
-            dao.deleteById(all.first().id)
-            assertTrue(dao.listAll().isEmpty())
-
-            val indexNames = mutableListOf<String>()
-            migratedDb.openHelper.readableDatabase.query(
-                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'first_artist_exceptions'"
-            ).use { cursor ->
-                while (cursor.moveToNext()) indexNames.add(cursor.getString(0))
-            }
-            assertTrue(indexNames.contains(FirstArtistExceptionEntity.INDEX_UNIQUE_NORMALIZED_ARTIST))
+            val inserted = migratedDb.pendingLoveDao().getByNormalizedKey("autechre", "rae")
+            assertEquals("followers", inserted?.visibilityOverride)
+            assertTrue(inserted?.loved == true)
         } finally {
             migratedDb.close()
             context.deleteDatabase(dbName)

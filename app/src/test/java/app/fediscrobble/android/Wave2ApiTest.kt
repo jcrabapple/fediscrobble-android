@@ -292,4 +292,157 @@ class Wave2ApiTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `fetchListensPage sends max_ts min_ts and q to mobile listens and falls back on 404`() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "total": 1,
+                  "limit": 50,
+                  "offset": 0,
+                  "listens": [
+                    {
+                      "id": "scrob-1",
+                      "track": "Teardrop",
+                      "artist": "Massive Attack",
+                      "album": "Mezzanine",
+                      "cover_url": "https://img.example/mezz.jpg",
+                      "visibility": "followers",
+                      "media_player": "Symfonium",
+                      "listened_at": "2026-12-01T12:00:00Z",
+                      "loved": true
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "payload": {
+                    "listens": [
+                      {
+                        "listened_at": 1764590400,
+                        "recording_msid": "lb-1",
+                        "track_metadata": { "artist_name": "Portishead", "track_name": "Roads" }
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        server.start()
+        try {
+            val api = FediScrobbleApi(allowCleartextLocalhost = true)
+            val origin = server.url("/").toString().trimEnd('/')
+
+            val page = api.fetchListensPage(
+                origin = origin,
+                token = "tok_123",
+                username = "alice",
+                limit = 50,
+                offset = 0,
+                maxTs = 1764633600L,
+                minTs = 1764547200L,
+                query = "Teardrop",
+            )
+            val req = server.takeRequest()
+            assertTrue(req.path!!.startsWith("/api/v1/mobile/listens?"))
+            assertTrue(req.path!!.contains("max_ts=1764633600"))
+            assertTrue(req.path!!.contains("min_ts=1764547200"))
+            assertTrue(req.path!!.contains("q=Teardrop"))
+            assertEquals("https://img.example/mezz.jpg", page.items.first().coverUrl)
+            assertTrue(page.items.first().loved)
+            assertEquals("followers", page.items.first().visibility)
+            assertEquals("Symfonium", page.items.first().mediaPlayer)
+
+            val fallback = api.fetchListensPage(
+                origin = origin,
+                token = "tok_123",
+                username = "alice",
+                maxTs = 1764633600L,
+            )
+            assertEquals("Roads", fallback.items.first().track)
+            val req404 = server.takeRequest()
+            assertTrue(req404.path!!.startsWith("/api/v1/mobile/listens?"))
+            val reqLb = server.takeRequest()
+            assertTrue(reqLb.path!!.startsWith("/1/user/alice/listens?"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `shareSpin postCollage followActor and approveFollowRequest send expected payloads`() = runTest {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"noteUri":"https://fs.example/notes/1","mastodonUrl":null,"mastodonWarning":"Search scope missing"}"""))
+        server.enqueue(MockResponse().setBody("""{"noteUri":"https://fs.example/notes/2","snapshotUrl":"https://fs.example/c.png","mastodonUrl":"https://m.example/1","alt_text":"3x3","album_count":9}"""))
+        server.enqueue(MockResponse().setBody("""{"targetHandle":"@bob@example.org","state":"pending"}"""))
+        server.enqueue(MockResponse().setBody("""{"status":"accepted"}"""))
+        server.start()
+        try {
+            val api = FediScrobbleApi(allowCleartextLocalhost = true)
+            val origin = server.url("/").toString().trimEnd('/')
+
+            val share = api.shareSpin(
+                origin = origin,
+                token = "tok_123",
+                scrobbleId = "s-1",
+                comment = "Great!",
+                postToMastodon = true,
+                mastodonMode = "boost",
+            )
+            assertEquals("Search scope missing", share.mastodonWarning)
+            val shareBody = server.takeRequest().body.readUtf8()
+            assertTrue(shareBody.contains("\"mastodon_mode\":\"boost\""))
+
+            val collage = api.postCollage(
+                origin = origin,
+                token = "tok_123",
+                size = 3,
+                period = "7d",
+                showLabels = true,
+                caption = "Weekly spin",
+                postToMastodon = true,
+                mastodonMode = "native",
+            )
+            assertEquals(9, collage.albumCount)
+            val collageReq = server.takeRequest()
+            assertEquals("/api/v1/mobile/collage/post", collageReq.path)
+            assertTrue(collageReq.body.readUtf8().contains("\"mastodon_mode\":\"native\""))
+
+            val fol = api.followActor(origin, "tok_123", "@bob@example.org")
+            assertEquals("pending", fol.state)
+            val folReq = server.takeRequest()
+            assertEquals("/api/v1/mobile/follows", folReq.path)
+            assertTrue(folReq.body.readUtf8().contains("@bob@example.org"))
+
+            api.approveFollowRequest(origin, "tok_123", "follow-99")
+            val appReq = server.takeRequest()
+            assertEquals("/api/v1/mobile/follows/requests", appReq.path)
+            assertTrue(appReq.body.readUtf8().contains("follow-99"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `resolveServerUrl resolves root-relative paths and preserves absolute URLs`() {
+        assertEquals(
+            "https://fediscrobble.app/users/alice",
+            resolveServerUrl("https://fediscrobble.app/", "/users/alice"),
+        )
+        assertEquals(
+            "https://other.example/@bob",
+            resolveServerUrl("https://fediscrobble.app", "https://other.example/@bob"),
+        )
+        assertEquals(null, resolveServerUrl("https://fediscrobble.app", "javascript:alert(1)"))
+    }
 }
