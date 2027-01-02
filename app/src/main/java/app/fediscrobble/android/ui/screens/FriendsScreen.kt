@@ -69,6 +69,7 @@ data class FriendsUiState(
     val selectedFriend: FollowingActorDto? = null,
     val friendChartsLoading: Boolean = false,
     val friendCharts: ActorChartsResponse? = null,
+    val friendChartsError: String? = null,
     val comparePeriod: String = "30d",
     val compareLoading: Boolean = false,
     val comparison: TasteComparisonDto? = null,
@@ -85,6 +86,7 @@ fun FriendsScreen(
     onCompareTaste: (handle: String, period: String) -> Unit,
     onOpenEntity: (EntityLookupTarget) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onRetryFriendCharts: () -> Unit = {},
     onFollowActor: ((String) -> Unit)? = null,
     onUnfollowActor: ((String) -> Unit)? = null,
     onApproveFollowRequest: ((String) -> Unit)? = null,
@@ -115,6 +117,7 @@ fun FriendsScreen(
                 onBack = onCloseFriend,
                 onCompare = { p -> onCompareTaste(selectedFriend.handle, p) },
                 onOpenEntity = onOpenEntity,
+                onRetryCharts = onRetryFriendCharts,
                 onFollow = onFollowActor?.let { cb -> { cb(selectedFriend.handle) } },
                 onUnfollow = onUnfollowActor?.let { cb ->
                     matchedFollow?.followId?.takeIf { it.isNotBlank() }?.let { fid -> { cb(fid) } }
@@ -150,6 +153,7 @@ fun FriendsScreen(
                             onBack = onCloseFriend,
                             onCompare = { p -> onCompareTaste(selectedFriend.handle, p) },
                             onOpenEntity = onOpenEntity,
+                            onRetryCharts = onRetryFriendCharts,
                             onFollow = onFollowActor?.let { cb -> { cb(selectedFriend.handle) } },
                             onUnfollow = onUnfollowActor?.let { cb ->
                                 matchedFollow?.followId?.takeIf { it.isNotBlank() }?.let { fid -> { cb(fid) } }
@@ -561,125 +565,177 @@ private fun FriendDetailView(
     onBack: () -> Unit,
     onCompare: (String) -> Unit,
     onOpenEntity: (EntityLookupTarget) -> Unit,
+    onRetryCharts: () -> Unit = {},
     onFollow: (() -> Unit)? = null,
     onUnfollow: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .widthIn(max = 720.dp),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        item("friend_hdr") {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to friends")
-                }
-                FriendAvatar(avatarUrl = friend.avatarUrl, fallback = friend.displayName.ifBlank { friend.handle })
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(friend.displayName.ifBlank { friend.handle }, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(friend.handle, style = MaterialTheme.typography.bodySmall, color = FediColors.Muted)
-                }
-            }
-        }
-
-        if (onFollow != null || onUnfollow != null) {
-            item("friend_follow_action") {
-                if (followRecord != null && onUnfollow != null) {
-                    OutlinedButton(
-                        onClick = onUnfollow,
-                        border = BorderStroke(1.dp, FediColors.ControlBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text(if (followRecord.state == "pending") "Cancel follow request" else "Unfollow")
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item("friend_hdr") {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to friends")
                     }
-                } else if (followRecord == null && onFollow != null) {
-                    Button(
-                        onClick = onFollow,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = FediColors.Accent,
-                            contentColor = FediColors.AccentInk,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text("Follow ${friend.handle}")
+                    FriendAvatar(avatarUrl = friend.avatarUrl, fallback = friend.displayName.ifBlank { friend.handle })
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(friend.displayName.ifBlank { friend.handle }, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(friend.handle, style = MaterialTheme.typography.bodySmall, color = FediColors.Muted)
                     }
                 }
             }
-        }
 
-        item("friend_compare_card") {
-            Surface(shape = FediColors.PanelShape, color = FediColors.Surface, border = FediColors.WarmPanelBorder) {
-                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("30d" to "30 days", "all" to "All time").forEach { (p, label) ->
-                            FilterChip(
-                                selected = state.comparePeriod == p,
-                                onClick = { onCompare(p) },
-                                label = { Text(label) },
+            if (onFollow != null || onUnfollow != null) {
+                item("friend_follow_action") {
+                    if (followRecord != null && onUnfollow != null) {
+                        OutlinedButton(
+                            onClick = onUnfollow,
+                            border = BorderStroke(1.dp, FediColors.ControlBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Text(if (followRecord.state == "pending") "Cancel follow request" else "Unfollow")
+                        }
+                    } else if (followRecord == null && onFollow != null) {
+                        Button(
+                            onClick = onFollow,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = FediColors.Accent,
+                                contentColor = FediColors.AccentInk,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Text("Follow ${friend.handle}")
+                        }
+                    }
+                }
+            }
+
+            item("friend_compare_card") {
+                Surface(shape = FediColors.PanelShape, color = FediColors.Surface, border = FediColors.WarmPanelBorder) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("30d" to "30 days", "all" to "All time").forEach { (p, label) ->
+                                FilterChip(
+                                    selected = state.comparePeriod == p,
+                                    onClick = { onCompare(p) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = { onCompare(state.comparePeriod) },
+                            enabled = !state.compareLoading,
+                            colors = ButtonDefaults.buttonColors(containerColor = FediColors.Accent, contentColor = FediColors.AccentInk),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("Compare taste", modifier = Modifier.padding(start = 6.dp))
+                        }
+
+                        if (!state.compareError.isNullOrBlank()) {
+                            Text(state.compareError, style = MaterialTheme.typography.bodySmall, color = FediColors.Warm)
+                        }
+
+                        state.comparison?.let { cmp ->
+                            Text("${cmp.score}% · ${cmp.label}", style = MaterialTheme.typography.titleLarge, color = FediColors.Accent)
+                            if (cmp.sharedArtists.isNotEmpty()) {
+                                Text("Shared artists: ${cmp.sharedArtists.take(5).joinToString(", ") { it.artistName }}", style = MaterialTheme.typography.bodySmall, color = FediColors.Ink)
+                            }
+                            if (cmp.recommendationsForA.isNotEmpty()) {
+                                Text("Fresh picks for you: ${cmp.recommendationsForA.take(3).joinToString(", ") { it.artistName }}", style = MaterialTheme.typography.bodySmall, color = FediColors.Muted)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item("friend_charts_hdr") {
+                Text("Top artists (30 days)", style = MaterialTheme.typography.titleMedium)
+            }
+            if (state.friendChartsLoading) {
+                item("fc_loading") {
+                    Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = FediColors.Accent)
+                    }
+                }
+            } else if (!state.friendChartsError.isNullOrBlank()) {
+                item("fc_error") {
+                    Surface(
+                        shape = FediColors.ControlShape,
+                        color = FediColors.DangerContainer,
+                        border = BorderStroke(1.dp, FediColors.Danger.copy(alpha = 0.5f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = state.friendChartsError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FediColors.Danger,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = onRetryCharts,
                                 modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
+            } else {
+                val items = state.friendCharts?.items.orEmpty()
+                if (items.isEmpty()) {
+                    item("fc_empty") {
+                        Surface(
+                            shape = FediColors.PanelShape,
+                            color = FediColors.Surface,
+                            border = FediColors.PanelBorder,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "No top artists in the last 30 days.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = FediColors.Muted,
+                                modifier = Modifier.padding(16.dp),
                             )
                         }
                     }
-                    Button(
-                        onClick = { onCompare(state.comparePeriod) },
-                        enabled = !state.compareLoading,
-                        colors = ButtonDefaults.buttonColors(containerColor = FediColors.Accent, contentColor = FediColors.AccentInk),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text("Compare taste", modifier = Modifier.padding(start = 6.dp))
-                    }
-
-                    if (!state.compareError.isNullOrBlank()) {
-                        Text(state.compareError, style = MaterialTheme.typography.bodySmall, color = FediColors.Warm)
-                    }
-
-                    state.comparison?.let { cmp ->
-                        Text("${cmp.score}% · ${cmp.label}", style = MaterialTheme.typography.titleLarge, color = FediColors.Accent)
-                        if (cmp.sharedArtists.isNotEmpty()) {
-                            Text("Shared artists: ${cmp.sharedArtists.take(5).joinToString(", ") { it.artistName }}", style = MaterialTheme.typography.bodySmall, color = FediColors.Ink)
+                } else {
+                    items(items.take(15), key = { "fc_${it.rank}_${it.artistName}" }) { item ->
+                        Surface(
+                            shape = FediColors.PanelShape,
+                            color = FediColors.Surface,
+                            border = FediColors.PanelBorder,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                onOpenEntity(EntityLookupTarget("artist", item.artistName))
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("#${item.rank} ${item.artistName}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${item.playCount} plays", style = MaterialTheme.typography.bodySmall, color = FediColors.Accent)
+                            }
                         }
-                        if (cmp.recommendationsForA.isNotEmpty()) {
-                            Text("Fresh picks for you: ${cmp.recommendationsForA.take(3).joinToString(", ") { it.artistName }}", style = MaterialTheme.typography.bodySmall, color = FediColors.Muted)
-                        }
-                    }
-                }
-            }
-        }
-
-        item("friend_charts_hdr") {
-            Text("Top artists (30 days)", style = MaterialTheme.typography.titleMedium)
-        }
-        if (state.friendChartsLoading) {
-            item("fc_loading") {
-                Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = FediColors.Accent)
-                }
-            }
-        } else {
-            val items = state.friendCharts?.items.orEmpty()
-            items(items.take(15), key = { "fc_${it.rank}_${it.artistName}" }) { item ->
-                Surface(
-                    shape = FediColors.PanelShape,
-                    color = FediColors.Surface,
-                    border = FediColors.PanelBorder,
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        onOpenEntity(EntityLookupTarget("artist", item.artistName))
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("#${item.rank} ${item.artistName}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${item.playCount} plays", style = MaterialTheme.typography.bodySmall, color = FediColors.Accent)
                     }
                 }
             }

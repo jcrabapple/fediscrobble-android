@@ -1158,6 +1158,7 @@ internal fun FediScrobbleRoot(
                                 onCompareTaste = viewModel::compareTasteWith,
                                 onOpenEntity = viewModel::openEntityInfo,
                                 onOpenUrl = onOpenUrl,
+                                onRetryFriendCharts = viewModel::retryFriendCharts,
                                 onFollowActor = viewModel::followActor,
                                 onUnfollowActor = viewModel::unfollowActor,
                                 onApproveFollowRequest = viewModel::approveFollowRequest,
