@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -386,7 +386,7 @@ fun SearchScreen(
 
                     if (res.artists.isNotEmpty()) {
                         item("hdr_artists") { Text("ARTISTS", style = MaterialTheme.typography.labelMedium, color = FediColors.Muted) }
-                        items(res.artists, key = { "art_${it.artist}" }) { a ->
+                        itemsIndexed(res.artists, key = { index, a -> "art_${index}_${a.artist}" }) { _, a ->
                             SearchRowSurface(
                                 title = a.artist,
                                 subtitle = "Artist · ${a.plays} plays",
@@ -399,7 +399,7 @@ fun SearchScreen(
 
                     if (res.albums.isNotEmpty()) {
                         item("hdr_albums") { Text("ALBUMS", style = MaterialTheme.typography.labelMedium, color = FediColors.Muted) }
-                        items(res.albums, key = { "alb_${it.releaseId}_${it.album}" }) { a ->
+                        itemsIndexed(res.albums, key = { index, a -> "alb_${index}_${a.releaseId}_${a.artist}_${a.album}" }) { _, a ->
                             SearchRowSurface(
                                 title = a.album,
                                 subtitle = "Album · ${a.artist} · ${a.plays} plays",
@@ -412,7 +412,7 @@ fun SearchScreen(
 
                     if (res.tracks.isNotEmpty()) {
                         item("hdr_tracks") { Text("TRACKS", style = MaterialTheme.typography.labelMedium, color = FediColors.Muted) }
-                        items(res.tracks, key = { "trk_${it.artist}_${it.track}" }) { t ->
+                        itemsIndexed(res.tracks, key = { index, t -> "trk_${index}_${t.artist}_${t.album}_${t.track}" }) { _, t ->
                             SearchRowSurface(
                                 title = t.track,
                                 subtitle = "Track · ${t.artist}${if (t.album.isNotBlank()) " · ${t.album}" else ""} · ${t.plays} plays",
@@ -425,7 +425,7 @@ fun SearchScreen(
 
                     if (res.tags.isNotEmpty()) {
                         item("hdr_tags") { Text("TAGS", style = MaterialTheme.typography.labelMedium, color = FediColors.Muted) }
-                        items(res.tags, key = { "tag_${it.tag}" }) { tg ->
+                        itemsIndexed(res.tags, key = { index, tg -> "tag_${index}_${tg.tag}" }) { _, tg ->
                             SearchRowSurface(
                                 title = "#${tg.tag}",
                                 subtitle = "Tag · ${tg.count} tagged items",
@@ -438,7 +438,7 @@ fun SearchScreen(
 
                     if (res.actors.isNotEmpty()) {
                         item("hdr_actors") { Text("LISTENERS", style = MaterialTheme.typography.labelMedium, color = FediColors.Muted) }
-                        items(res.actors, key = { "act_${it.handle}" }) { act ->
+                        itemsIndexed(res.actors, key = { index, act -> "act_${index}_${act.handle}" }) { _, act ->
                             SearchRowSurface(
                                 title = act.displayName.ifBlank { act.handle },
                                 subtitle = "Listener · ${act.handle}",
