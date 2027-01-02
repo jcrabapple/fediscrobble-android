@@ -754,6 +754,7 @@ internal fun FediScrobbleRoot(
                     viewModel.shareRecentSpin(item.id, comment = "", postToMastodon = false)
                 },
                 onDeleteSpin = viewModel::deleteHistorySpin,
+                onRetry = viewModel::retryHistoryLoad,
             )
         }
 
