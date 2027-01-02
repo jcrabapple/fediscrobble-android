@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -111,6 +113,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     private var latestLoved: Boolean = false
     private val callbacksLock = Any()
     private val callbacks = LinkedHashMap<MediaSession.Token, RegisteredController>()
+    private val playerRuleMutex = Mutex()
     private var tickerJob: Job? = null
     private var currentTickerIntervalMs: Long? = null
 
@@ -392,7 +395,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         }
     }
 
-    private suspend fun syncControllers(controllers: List<MediaController>) {
+    internal suspend fun syncControllers(controllers: List<MediaController>) {
         val nextTokens = controllers.map { it.sessionToken }.toSet()
         synchronized(callbacksLock) {
             val removed = callbacks.keys.filter { it !in nextTokens }
@@ -403,7 +406,6 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             }
         }
 
-        val addedPackages = mutableListOf<Pair<String, Boolean>>()
         for (controller in controllers) {
             val shouldRegister = synchronized(callbacksLock) { controller.sessionToken !in callbacks }
             if (shouldRegister) {
@@ -437,32 +439,6 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                 synchronized(callbacksLock) {
                     callbacks[controller.sessionToken] = RegisteredController(controller, cb)
                 }
-                val ctrlPlaying = isPlayingState(runCatching { controller.playbackState?.state }.getOrNull())
-                addedPackages += controller.packageName to ctrlPlaying
-            }
-        }
-
-        // Only record/prompt after verifying music metadata passes MediaSessionFilter
-        for ((pkg, ctrlPlaying) in addedPackages) {
-            val ctrl = synchronized(callbacksLock) {
-                callbacks.values.firstOrNull { it.controller.packageName == pkg }?.controller
-            }
-            val hasValidMusicMeta = ctrl != null && buildSnapshotIfAllowed(
-                packageName = pkg,
-                appName = resolveAppLabel(pkg),
-                metadata = runCatching { ctrl.metadata }.getOrNull(),
-                controllerExtras = runCatching { ctrl.extras }.getOrNull(),
-                playbackStateExtras = runCatching { ctrl.playbackState?.extras }.getOrNull(),
-                controllerTag = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    runCatching { ctrl.tag }.getOrNull()
-                } else {
-                    null
-                },
-                playbackType = runCatching { ctrl.playbackInfo?.playbackType }.getOrNull(),
-                settings = latestSettings,
-            ) != null
-            if (hasValidMusicMeta) {
-                ensurePlayerRuleRecorded(pkg, isPlaying = ctrlPlaying)
             }
         }
 
@@ -471,43 +447,45 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
 
     internal suspend fun ensurePlayerRuleRecorded(packageName: String, isPlaying: Boolean = true) {
         if (packageName == this.packageName) return
-        val existing = container.database.playerRuleDao().getByPackage(packageName)
-        val appName = resolveAppLabel(packageName)
-        val settings = container.settingsRepository.current()
-        val canPrompt = isPlaying &&
-            settings.promptNewMediaApps &&
-            settings.isConnected &&
-            settings.onboardingCompleted &&
-            !settings.scrobblingPaused
-        if (existing == null) {
-            val isListed = packageName in PlayerCatalog.KNOWN_MUSIC_PACKAGES ||
-                packageName in PlayerCatalog.IGNORED_NON_MUSIC_PACKAGES
-            val initialRule = PlayerRuleEntity(
-                packageName = packageName,
-                appName = appName,
-                enabled = PlayerCatalog.isAutoEnabledByDefault(packageName),
-                autoDetected = true,
-                lastSeenAtMs = System.currentTimeMillis(),
-                reviewed = isListed,
-                prompted = false,
-            )
-            container.database.playerRuleDao().upsert(initialRule)
-            if (!isListed && canPrompt) {
-                val posted = container.newAppPromptNotificationManager.showPrompt(packageName, appName)
-                if (posted) {
-                    container.database.playerRuleDao().markPrompted(packageName)
+        playerRuleMutex.withLock {
+            val existing = container.database.playerRuleDao().getByPackage(packageName)
+            val appName = resolveAppLabel(packageName)
+            val settings = container.settingsRepository.current()
+            val canPrompt = isPlaying &&
+                settings.promptNewMediaApps &&
+                settings.isConnected &&
+                settings.onboardingCompleted &&
+                !settings.scrobblingPaused
+            if (existing == null) {
+                val isListed = packageName in PlayerCatalog.KNOWN_MUSIC_PACKAGES ||
+                    packageName in PlayerCatalog.IGNORED_NON_MUSIC_PACKAGES
+                val initialRule = PlayerRuleEntity(
+                    packageName = packageName,
+                    appName = appName,
+                    enabled = PlayerCatalog.isAutoEnabledByDefault(packageName),
+                    autoDetected = true,
+                    lastSeenAtMs = System.currentTimeMillis(),
+                    reviewed = isListed,
+                    prompted = false,
+                )
+                container.database.playerRuleDao().upsert(initialRule)
+                if (!isListed && canPrompt) {
+                    val posted = container.newAppPromptNotificationManager.showPrompt(packageName, appName)
+                    if (posted) {
+                        container.database.playerRuleDao().markPrompted(packageName)
+                    }
                 }
-            }
-        } else {
-            container.database.playerRuleDao().updateSeen(
-                packageName = packageName,
-                appName = appName,
-                lastSeenAtMs = System.currentTimeMillis(),
-            )
-            if (!existing.reviewed && !existing.prompted && canPrompt) {
-                val posted = container.newAppPromptNotificationManager.showPrompt(packageName, appName)
-                if (posted) {
-                    container.database.playerRuleDao().markPrompted(packageName)
+            } else {
+                container.database.playerRuleDao().updateSeen(
+                    packageName = packageName,
+                    appName = appName,
+                    lastSeenAtMs = System.currentTimeMillis(),
+                )
+                if (!existing.reviewed && !existing.prompted && canPrompt) {
+                    val posted = container.newAppPromptNotificationManager.showPrompt(packageName, appName)
+                    if (posted) {
+                        container.database.playerRuleDao().markPrompted(packageName)
+                    }
                 }
             }
         }
@@ -515,23 +493,39 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
 
     internal suspend fun evaluateActiveSessions() {
         val activeList = synchronized(callbacksLock) { callbacks.values.map { it.controller } }
-        val playingControllers = activeList.filter { isPlayingState(it.playbackState?.state) }
+        val rulesByPackage = HashMap<String, PlayerRuleEntity?>()
+        for (ctrl in activeList) {
+            val ctrlPkg = ctrl.packageName
+            if (ctrlPkg == packageName) continue
+            val rule = rulesByPackage.getOrPut(ctrlPkg) {
+                container.database.playerRuleDao().getByPackage(ctrlPkg)
+            }
+            val ctrlPlaying = isPlayingState(runCatching { ctrl.playbackState?.state }.getOrNull())
+            if (rule == null) {
+                if (buildSnapshotForController(ctrl) != null) {
+                    ensurePlayerRuleRecorded(ctrlPkg, isPlaying = ctrlPlaying)
+                    rulesByPackage[ctrlPkg] = container.database.playerRuleDao().getByPackage(ctrlPkg)
+                }
+            } else if (!rule.enabled && !rule.reviewed && !rule.prompted && ctrlPlaying) {
+                if (buildSnapshotForController(ctrl) != null) {
+                    ensurePlayerRuleRecorded(ctrlPkg, isPlaying = true)
+                    rulesByPackage[ctrlPkg] = container.database.playerRuleDao().getByPackage(ctrlPkg)
+                }
+            }
+        }
+
+        val playingControllers = activeList.filter { isPlayingState(runCatching { it.playbackState?.state }.getOrNull()) }
         val candidates = playingControllers.ifEmpty { activeList }
 
         var chosen: MediaController? = null
         var chosenEnabled = false
         for (ctrl in candidates) {
             if (ctrl.packageName == packageName) continue
-            val rule = container.database.playerRuleDao().getByPackage(ctrl.packageName)
-            val enabled = rule?.enabled ?: PlayerCatalog.isAutoEnabledByDefault(ctrl.packageName)
-            if (!enabled) {
-                if (rule != null && !rule.reviewed && !rule.prompted &&
-                    isPlayingState(runCatching { ctrl.playbackState?.state }.getOrNull())
-                ) {
-                    ensurePlayerRuleRecorded(ctrl.packageName, isPlaying = true)
-                }
-                continue
+            val rule = rulesByPackage.getOrPut(ctrl.packageName) {
+                container.database.playerRuleDao().getByPackage(ctrl.packageName)
             }
+            val enabled = rule?.enabled ?: PlayerCatalog.isAutoEnabledByDefault(ctrl.packageName)
+            if (!enabled) continue
             if (MediaSessionFilter.shouldSkipController(
                     controller = ctrl,
                     scrobbleSpotifyNonMusic = latestSettings.scrobbleSpotifyNonMusic,
@@ -573,19 +567,12 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         val isPlaying = isPlayingState(state?.state)
         val extras = MetadataExtrasExtractor.extract(meta, chosenExtras)
         val positionMs = extrapolatePositionMs(state)
-        val snapshot = buildSnapshotIfAllowed(
-            packageName = chosen.packageName,
+        val snapshot = buildSnapshotForController(
+            controller = chosen,
             appName = appLabel,
             metadata = meta,
+            playbackState = state,
             controllerExtras = chosenExtras,
-            playbackStateExtras = runCatching { state?.extras }.getOrNull(),
-            controllerTag = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                runCatching { chosen.tag }.getOrNull()
-            } else {
-                null
-            },
-            playbackType = runCatching { chosen.playbackInfo?.playbackType }.getOrNull(),
-            settings = latestSettings,
             extractedExtras = extras,
         )
 
@@ -876,6 +863,29 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             }
         }
     }
+
+    private fun buildSnapshotForController(
+        controller: MediaController,
+        appName: String = resolveAppLabel(controller.packageName),
+        metadata: MediaMetadata? = runCatching { controller.metadata }.getOrNull(),
+        playbackState: PlaybackState? = runCatching { controller.playbackState }.getOrNull(),
+        controllerExtras: Bundle? = runCatching { controller.extras }.getOrNull(),
+        extractedExtras: ExtractedMediaExtras = MetadataExtrasExtractor.extract(metadata, controllerExtras),
+    ): MediaSnapshot? = buildSnapshotIfAllowed(
+        packageName = controller.packageName,
+        appName = appName,
+        metadata = metadata,
+        controllerExtras = controllerExtras,
+        playbackStateExtras = runCatching { playbackState?.extras }.getOrNull(),
+        controllerTag = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            runCatching { controller.tag }.getOrNull()
+        } else {
+            null
+        },
+        playbackType = runCatching { controller.playbackInfo?.playbackType }.getOrNull(),
+        settings = latestSettings,
+        extractedExtras = extractedExtras,
+    )
 
     private fun isPlayingState(state: Int?): Boolean =
         state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
