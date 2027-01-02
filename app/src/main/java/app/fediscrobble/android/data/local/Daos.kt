@@ -26,13 +26,6 @@ interface PendingScrobbleDao {
     fun observeAll(maxAttempts: Int = 5): Flow<List<PendingScrobbleEntity>>
 
     @Query(
-        "SELECT * FROM pending_scrobbles " +
-            "WHERE attempts < :maxAttempts " +
-            "ORDER BY listenedAtEpochSec ASC, id ASC LIMIT :limit"
-    )
-    suspend fun listOldest(limit: Int = 50, maxAttempts: Int = 5): List<PendingScrobbleEntity>
-
-    @Query(
         "SELECT * FROM pending_scrobbles WHERE attempts < :maxAttempts " +
             "ORDER BY listenedAtEpochSec ASC, id ASC LIMIT :limit"
     )
@@ -151,9 +144,6 @@ interface PlayerRuleDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(rules: List<PlayerRuleEntity>)
 
-    @Query("UPDATE player_rules SET enabled = :enabled WHERE packageName = :packageName")
-    suspend fun setEnabled(packageName: String, enabled: Boolean)
-
     @Query("UPDATE player_rules SET prompted = 1 WHERE packageName = :packageName")
     suspend fun markPrompted(packageName: String)
 
@@ -188,9 +178,6 @@ interface SimpleTagRuleDao {
 
     @Query("UPDATE simple_tag_rules SET enabled = :enabled, updatedAtMs = :updatedAtMs WHERE id = :id")
     suspend fun setEnabled(id: Long, enabled: Boolean, updatedAtMs: Long = System.currentTimeMillis())
-
-    @Query("UPDATE simple_tag_rules SET remoteRuleId = :remoteRuleId WHERE id = :id")
-    suspend fun setRemoteRuleId(id: Long, remoteRuleId: String?)
 
     @Query("DELETE FROM simple_tag_rules WHERE id = :id")
     suspend fun deleteById(id: Long)
@@ -260,9 +247,6 @@ interface BlocklistDao {
     @Query("SELECT * FROM blocklist_entries ORDER BY createdAtMs DESC, id DESC")
     suspend fun listAll(): List<BlocklistEntryEntity>
 
-    @Query("SELECT * FROM blocklist_entries WHERE enabled = 1 ORDER BY id ASC")
-    suspend fun listEnabled(): List<BlocklistEntryEntity>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: BlocklistEntryEntity): Long
 
@@ -298,17 +282,11 @@ interface LocalScrobbleLogDao {
     @Query("SELECT COUNT(*) FROM local_scrobble_log")
     fun observeCount(): Flow<Int>
 
-    @Query("SELECT * FROM local_scrobble_log ORDER BY listenedAtEpochSec DESC, id DESC")
-    suspend fun listAllDesc(): List<LocalScrobbleLogEntity>
-
     @Query("SELECT * FROM local_scrobble_log ORDER BY listenedAtEpochSec ASC, id ASC")
     suspend fun listAllAsc(): List<LocalScrobbleLogEntity>
 
     @Insert
     suspend fun insert(entry: LocalScrobbleLogEntity): Long
-
-    @Query("DELETE FROM local_scrobble_log WHERE id = :id")
-    suspend fun deleteById(id: Long)
 
     @Query("DELETE FROM local_scrobble_log")
     suspend fun clearAll()
@@ -316,20 +294,11 @@ interface LocalScrobbleLogDao {
 
 @Dao
 interface WidgetConfigDao {
-    @Query("SELECT * FROM widget_configs ORDER BY appWidgetId ASC")
-    fun observeAll(): Flow<List<WidgetConfigEntity>>
-
-    @Query("SELECT * FROM widget_configs ORDER BY appWidgetId ASC")
-    suspend fun listAll(): List<WidgetConfigEntity>
-
     @Query("SELECT * FROM widget_configs WHERE appWidgetId = :appWidgetId LIMIT 1")
     suspend fun getById(appWidgetId: Int): WidgetConfigEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(config: WidgetConfigEntity)
-
-    @Query("DELETE FROM widget_configs WHERE appWidgetId = :appWidgetId")
-    suspend fun deleteById(appWidgetId: Int)
 
     @Query("DELETE FROM widget_configs WHERE appWidgetId IN (:appWidgetIds)")
     suspend fun deleteByIds(appWidgetIds: List<Int>)
@@ -420,15 +389,6 @@ interface PendingLoveDao {
 
     @Query("DELETE FROM pending_loves WHERE id = :id")
     suspend fun deleteById(id: Long)
-
-    @Query(
-        "DELETE FROM pending_loves " +
-            "WHERE normalizedArtist = :normalizedArtist AND normalizedTrack = :normalizedTrack"
-    )
-    suspend fun deleteByNormalizedKey(
-        normalizedArtist: String,
-        normalizedTrack: String,
-    )
 
     @Query(
         "DELETE FROM pending_loves " +

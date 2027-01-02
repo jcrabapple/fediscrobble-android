@@ -86,7 +86,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.fediscrobble.android.data.remote.FollowingActorDto
 import app.fediscrobble.android.scrobble.DigestSchedulePlanner
 import app.fediscrobble.android.scrobble.OngoingNotificationManager
-import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.FeedbackSeverity
 import app.fediscrobble.android.ui.MainViewModel
 import app.fediscrobble.android.ui.NotificationBlockRequest

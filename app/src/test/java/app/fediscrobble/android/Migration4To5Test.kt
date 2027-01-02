@@ -88,7 +88,7 @@ class Migration4To5Test {
             .build()
 
         try {
-            val pending = migratedDb.pendingScrobbleDao().listOldest(10)
+            val pending = migratedDb.pendingScrobbleDao().listEligibleOldest(limit = 10)
             assertEquals(1, pending.size)
             assertEquals("Clipper", pending.first().track)
 

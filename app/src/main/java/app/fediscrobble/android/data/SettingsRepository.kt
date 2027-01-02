@@ -391,12 +391,6 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun setRecognitionEnabledPackages(packages: Set<String>) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.RECOGNITION_ENABLED_PACKAGES] = packages
-        }
-    }
-
     suspend fun setRecognitionCooldownMinutes(minutes: Int) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.RECOGNITION_COOLDOWN_MINUTES] = minutes.coerceIn(5, 120)
