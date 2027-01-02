@@ -72,6 +72,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -155,8 +156,8 @@ fun TurntableScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var showEditDialog by remember { mutableStateOf(false) }
-    var editSpinCandidate by remember { mutableStateOf<CachedSpinEntity?>(null) }
+    var showEditDialog by rememberSaveable { mutableStateOf(false) }
+    var editSpinCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
     var shareTarget by remember { mutableStateOf<ShareTarget?>(null) }
     var deleteCandidate by remember { mutableStateOf<CachedSpinEntity?>(null) }
     var blockTarget by remember { mutableStateOf<BlockTarget?>(null) }
@@ -177,7 +178,7 @@ fun TurntableScreen(
                     it.track.equals(req.track, ignoreCase = true)
             }
             if (matchingSpin != null) {
-                editSpinCandidate = matchingSpin
+                editSpinCandidateId = matchingSpin.id
             } else {
                 onShowStaleTrackNotice("\"${req.track}\" has ended. Edit it in Recent spins if needed.")
             }
@@ -583,7 +584,7 @@ fun TurntableScreen(
                                 )
                             },
                             onToggleLove = { onToggleSpinLove(spin) },
-                            onEdit = { editSpinCandidate = spin },
+                            onEdit = { editSpinCandidateId = spin.id },
                             onBlock = {
                                 blockTarget = BlockTarget(
                                     artist = spin.artist,
@@ -648,6 +649,7 @@ fun TurntableScreen(
         )
     }
 
+    val editSpinCandidate = editSpinCandidateId?.let { id -> recentSpins.firstOrNull { it.id == id } }
     editSpinCandidate?.let { candidate ->
         FixTagDialog(
             title = "Edit scrobble tags",
@@ -658,10 +660,10 @@ fun TurntableScreen(
             maxFieldLength = TagRuleEngine.MAX_FIELD_LENGTH,
             showRememberOption = true,
             defaultRemember = false,
-            onDismiss = { editSpinCandidate = null },
+            onDismiss = { editSpinCandidateId = null },
             onSave = { artist, track, album, rememberRule ->
                 onEditRecentSpin(candidate, artist, track, album, rememberRule)
-                editSpinCandidate = null
+                editSpinCandidateId = null
             },
         )
     }
