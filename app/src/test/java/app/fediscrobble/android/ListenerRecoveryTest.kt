@@ -13,11 +13,8 @@ import app.fediscrobble.android.data.local.AppDatabase
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.ListenerRecoveryHelper
 import app.fediscrobble.android.scrobble.ListenerStateBus
-import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.MainViewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,6 +27,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 class ListenerRecoveryTest {
@@ -61,10 +59,10 @@ class ListenerRecoveryTest {
         viewModelStores.forEach { it.clear() }
         viewModelStores.clear()
         createdViewModels.clear()
-        val deadlineNs = System.nanoTime() + 5_000_000_000L
-        while (jobs.any { !it.isCompleted } && System.nanoTime() < deadlineNs) {
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (jobs.any { !it.isCompleted } && System.nanoTime() < deadlineNanos) {
             ShadowLooper.idleMainLooper()
-            Thread.sleep(5)
+            Thread.sleep(10)
         }
         ShadowLooper.idleMainLooper()
         ListenerStateBus.update { ListenerDiagnostics() }

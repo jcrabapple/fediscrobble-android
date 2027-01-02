@@ -16,6 +16,7 @@ import app.fediscrobble.android.scrobble.BlocklistEngine
 import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.FeedbackSeverity
 import app.fediscrobble.android.ui.MainViewModel
+import app.fediscrobble.android.ui.screens.EntityLookupTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -272,5 +273,168 @@ class FeedbackViewModelTest {
         }
         assertEquals(FeedbackSeverity.INFO, syncEvent.severity)
         assertEquals("Queued offline sync", syncEvent.message)
+    }
+
+    @Test
+    fun `setObsessionFromInfo emits error with Retry on failure and recovers on retry`() = runBlocking {
+        var shouldFail = true
+        setPathDispatcher { path ->
+            when {
+                path.contains("/api/v1/mobile/obsession") -> {
+                    if (shouldFail) {
+                        MockResponse().setResponseCode(503).setBody("""{"error":"Server busy"}""")
+                    } else {
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"active":{"id":"obs-1","track":"Midnight City","artist":"M83","album":"Hurry Up, We're Dreaming","active":true}}"""
+                        )
+                    }
+                }
+                path.contains("/api/v1/entities/track/") -> {
+                    MockResponse().setResponseCode(200).setBody(
+                        """{"entity_type":"track","artist":"M83","track":"Midnight City","album":"Hurry Up, We're Dreaming","stats":{"total_plays":142,"total_listeners":38,"love_count":9,"viewer_plays":12,"viewer_loved":false}}"""
+                    )
+                }
+                else -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+            }
+        }
+        val vm = newViewModel()
+        vm.openEntityInfo(
+            EntityLookupTarget(
+                entityType = "track",
+                artist = "M83",
+                album = "Hurry Up, We're Dreaming",
+                track = "Midnight City",
+            )
+        )
+        withTimeout(5_000) {
+            vm.entityInfoState.first { !it.loading && it.info != null }
+        }
+
+        vm.setObsessionFromInfo("On repeat")
+
+        val errorEvent = withTimeout(5_000) { vm.activeFeedback.filterNotNull().first() }
+        assertEquals(FeedbackSeverity.ERROR, errorEvent.severity)
+        assertTrue(errorEvent.isError)
+        assertEquals("Retry", errorEvent.actionLabel)
+        assertNotNull(errorEvent.onAction)
+        assertFalse(vm.entityInfoState.value.obsessionBusy)
+
+        shouldFail = false
+        vm.clearFeedback()
+        errorEvent.onAction!!.invoke()
+
+        val updated = withTimeout(5_000) {
+            vm.entityInfoState.first { !it.obsessionBusy && it.activeObsession?.id == "obs-1" }
+        }
+        assertEquals("Midnight City", updated.activeObsession?.track)
+    }
+
+    @Test
+    fun `clearObsessionFromInfo emits error with Retry on failure and clears on retry`(): Unit = runBlocking {
+        var shouldFail = true
+        setPathDispatcher { path ->
+            when {
+                path.contains("/api/v1/mobile/obsession") -> {
+                    if (shouldFail) {
+                        MockResponse().setResponseCode(500).setBody("""{"error":"Could not clear obsession"}""")
+                    } else {
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                    }
+                }
+                else -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+            }
+        }
+        val vm = newViewModel()
+
+        vm.clearObsessionFromInfo()
+
+        val errorEvent = withTimeout(5_000) { vm.activeFeedback.filterNotNull().first() }
+        assertEquals(FeedbackSeverity.ERROR, errorEvent.severity)
+        assertEquals("Retry", errorEvent.actionLabel)
+        assertNotNull(errorEvent.onAction)
+        assertFalse(vm.entityInfoState.value.obsessionBusy)
+
+        shouldFail = false
+        vm.clearFeedback()
+        errorEvent.onAction!!.invoke()
+
+        withTimeout(5_000) {
+            vm.entityInfoState.first { !it.obsessionBusy && it.activeObsession == null }
+        }
+    }
+
+    @Test
+    fun `setObsessionFromInfo and clearObsessionFromInfo emit sign-in error when token is missing`() = runBlocking {
+        tokenStore = object : SecureTokenStore(context) {
+            override suspend fun getToken(): String? = null
+            override suspend fun getProxyUsername(): String? = null
+            override suspend fun getProxyPassword(): String? = null
+            override suspend fun getAutomationSecret(): String? = null
+        }
+        val vm = newViewModel()
+        vm.openEntityInfo(
+            EntityLookupTarget(
+                entityType = "track",
+                artist = "M83",
+                album = "Hurry Up, We're Dreaming",
+                track = "Midnight City",
+            )
+        )
+
+        vm.setObsessionFromInfo("")
+        val pinEvent = withTimeout(5_000) { vm.activeFeedback.filterNotNull().first() }
+        assertEquals(FeedbackSeverity.ERROR, pinEvent.severity)
+        assertTrue(pinEvent.message.contains("Sign in", ignoreCase = true))
+        assertFalse(vm.entityInfoState.value.obsessionBusy)
+
+        vm.clearFeedback()
+        vm.clearObsessionFromInfo()
+        val clearEvent = withTimeout(5_000) { vm.activeFeedback.filterNotNull().first() }
+        assertEquals(FeedbackSeverity.ERROR, clearEvent.severity)
+        assertTrue(clearEvent.message.contains("Sign in", ignoreCase = true))
+        assertFalse(vm.entityInfoState.value.obsessionBusy)
+    }
+
+    @Test
+    fun `toggleTrackLoveFromInfo emits queued confirmation on 500 and error with Retry on 400`() = runBlocking {
+        var loveCode = 500
+        setPathDispatcher { path ->
+            when {
+                path.contains("recording-feedback") -> {
+                    MockResponse().setResponseCode(loveCode).setBody("""{"error":"Bad request"}""")
+                }
+                path.contains("/api/v1/entities/track/") -> {
+                    MockResponse().setResponseCode(200).setBody(
+                        """{"entity_type":"track","artist":"M83","track":"Midnight City","album":"Hurry Up, We're Dreaming","stats":{"total_plays":142,"total_listeners":38,"love_count":9,"viewer_plays":12,"viewer_loved":false}}"""
+                    )
+                }
+                else -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+            }
+        }
+        val vm = newViewModel()
+        vm.openEntityInfo(
+            EntityLookupTarget(
+                entityType = "track",
+                artist = "M83",
+                album = "Hurry Up, We're Dreaming",
+                track = "Midnight City",
+            )
+        )
+        withTimeout(5_000) {
+            vm.entityInfoState.first { !it.loading && it.info != null }
+        }
+
+        vm.toggleTrackLoveFromInfo()
+        val queuedEvent = withTimeout(5_000) { vm.activeFeedback.filterNotNull().first() }
+        assertEquals(FeedbackSeverity.INFO, queuedEvent.severity)
+        assertTrue(queuedEvent.message.contains("Queued love", ignoreCase = true))
+
+        loveCode = 400
+        vm.clearFeedback()
+        vm.toggleTrackLoveFromInfo()
+        val errorEvent = withTimeout(5_000) { vm.activeFeedback.filterNotNull().first() }
+        assertEquals(FeedbackSeverity.ERROR, errorEvent.severity)
+        assertEquals("Retry", errorEvent.actionLabel)
+        assertNotNull(errorEvent.onAction)
     }
 }
