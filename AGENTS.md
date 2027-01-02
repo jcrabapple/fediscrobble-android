@@ -2,7 +2,7 @@
 
 ## Overview
 
-- **App Name**: FediScrobble (`v0.5.0`, `versionCode = 8`, Room schema `v8`)
+- **App Name**: FediScrobble (`v0.6.0`, `versionCode = 9`, Room schema `v11`)
 - **Package ID**: `app.fediscrobble.android`
 - **Architecture**: Single-module Kotlin + Jetpack Compose + Material 3 (`minSdk = 26`, `targetSdk = 35`) with manual DI (`AppContainer`).
 - **Aesthetic**: Exact visual parity with `https://fediscrobble.app` (`#0B0E13` canvas, `#121721` card, `#181F2C` raised surface, `#2EE5B5` mint, `#FF8A5B` coral, `#F7C95C` gold, `#FF7A8A` danger, Inter typography with `tnum`, vinyl sleeve fallback).
