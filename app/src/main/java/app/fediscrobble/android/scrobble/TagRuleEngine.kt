@@ -534,33 +534,6 @@ object TagRuleEngine {
         ) to matchedRuleNames
     }
 
-    fun previewRegexOnSample(
-        sampleTrack: String,
-        regexRules: List<RegexTagRuleEntity>,
-        packageName: String? = null,
-        includeDisabled: Boolean = false,
-    ): String {
-        var result = sampleTrack.trim()
-        val ordered = regexRules
-            .asSequence()
-            .filter { includeDisabled || it.enabled }
-            .filter { it.applyToTrack || it.extractMode }
-            .filter { packageName == null || it.packageFilter.isNullOrBlank() || it.packageFilter == packageName }
-            .sortedBy { it.orderIndex }
-
-        for (rule in ordered) {
-            if (rule.extractMode) {
-                val extracted = applyExtractionSafe(result, rule)
-                if (extracted?.track?.isNotBlank() == true) {
-                    result = extracted.track
-                }
-            } else {
-                result = applySingleRegexSafe(result, rule)
-            }
-        }
-        return clampField(result)
-    }
-
     fun previewPipelineOnSample(
         sampleArtist: String,
         sampleTrack: String,

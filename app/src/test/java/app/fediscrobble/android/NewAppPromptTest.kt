@@ -356,27 +356,26 @@ class NewAppPromptTest {
             val notifMgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val shadowNotif = Shadows.shadowOf(notifMgr)
 
-            val unlistedPkg = "org.example.customplayer"
-            listener.ensurePlayerRuleRecorded(unlistedPkg, isPlaying = true)
+            listener.ensurePlayerRuleRecorded("org.example.customplayer", isPlaying = true)
             assertEquals(1, shadowNotif.allNotifications.size)
 
             val postedNotification = shadowNotif.allNotifications.first()
             assertNull(postedNotification.deleteIntent)
 
             // Simulate user swiping away / clearing notifications (no deleteIntent broadcast fires)
-            notifMgr.cancel(NewAppPromptNotificationManager.notificationIdForPackage(unlistedPkg))
+            notifMgr.cancel(NewAppPromptNotificationManager.notificationIdForPackage("org.example.customplayer"))
             assertEquals(0, shadowNotif.allNotifications.size)
 
-            val ruleAfterDismiss = database.playerRuleDao().getByPackage(unlistedPkg)!!
+            val ruleAfterDismiss = database.playerRuleDao().getByPackage("org.example.customplayer")!!
             assertFalse(ruleAfterDismiss.enabled)
             assertFalse(ruleAfterDismiss.reviewed)
             assertTrue(ruleAfterDismiss.prompted)
 
             // Subsequent playback from the same app does not re-notify and stays unreviewed
-            listener.ensurePlayerRuleRecorded(unlistedPkg, isPlaying = true)
+            listener.ensurePlayerRuleRecorded("org.example.customplayer", isPlaying = true)
             assertEquals(0, shadowNotif.allNotifications.size)
 
-            val ruleAfterReplay = database.playerRuleDao().getByPackage(unlistedPkg)!!
+            val ruleAfterReplay = database.playerRuleDao().getByPackage("org.example.customplayer")!!
             assertFalse(ruleAfterReplay.enabled)
             assertFalse(ruleAfterReplay.reviewed)
             assertTrue(ruleAfterReplay.prompted)

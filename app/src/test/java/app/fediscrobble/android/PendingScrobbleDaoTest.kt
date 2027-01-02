@@ -35,7 +35,7 @@ class PendingScrobbleDaoTest {
     }
 
     @Test
-    fun `listOldest skips rows at maxAttempts and returns newer queued rows`() = runTest {
+    fun `listEligibleOldest skips rows at maxAttempts and returns newer queued rows`() = runTest {
         val dao = database.pendingScrobbleDao()
         val baseEpoch = 1_700_000_000L
 
@@ -81,7 +81,7 @@ class PendingScrobbleDaoTest {
             )
         )
 
-        val batch = dao.listOldest(50)
+        val batch = dao.listEligibleOldest(limit = 50)
         assertEquals(listOf(newerId1, newerId2), batch.map { it.id })
     }
 

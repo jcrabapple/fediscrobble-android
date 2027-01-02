@@ -12,6 +12,7 @@ import app.fediscrobble.android.AppContainer
 import app.fediscrobble.android.auth.AuthCallbackResult
 import app.fediscrobble.android.auth.PkceHelper
 import app.fediscrobble.android.data.AppSettings
+import app.fediscrobble.android.data.SettingsRepository
 import app.fediscrobble.android.data.backup.AppBackupCodec
 import app.fediscrobble.android.data.backup.LocalLogExporter
 import app.fediscrobble.android.data.local.BlocklistEntryEntity
@@ -75,7 +76,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.Month
-import java.time.ZoneId
 import java.time.format.TextStyle
 import java.util.Locale
 import java.util.TimeZone
@@ -275,6 +275,9 @@ class MainViewModel(
 
     private val _friendsState = MutableStateFlow(FriendsUiState())
     val friendsState: StateFlow<FriendsUiState> = _friendsState.asStateFlow()
+
+    private var friendChartsJob: Job? = null
+    private var friendChartsGeneration: Long = 0L
 
     private val _collageState = MutableStateFlow(CollageUiState())
     val collageState: StateFlow<CollageUiState> = _collageState.asStateFlow()
@@ -1586,14 +1589,56 @@ class MainViewModel(
         viewModelScope.launch {
             try {
                 val parsed = withContext(Dispatchers.IO) {
-                    AppBackupCodec.importFromJson(rawJson)
+                    AppBackupCodec.importFromJson(
+                        rawJson = rawJson,
+                        allowCleartextLocalhost = container.api.allowCleartextLocalhost,
+                    )
                 }
+                val currentSettings = container.settingsRepository.current()
+                val currentOriginNormalized = runCatching {
+                    container.api.normalizeServerOrigin(currentSettings.serverOrigin)
+                }.getOrElse {
+                    currentSettings.serverOrigin.trim().trimEnd('/').lowercase()
+                }
+                val restoredOrigin = parsed.settings.serverOrigin
+                val serverOriginChanged = !restoredOrigin.isNullOrBlank() &&
+                    !restoredOrigin.equals(currentOriginNormalized, ignoreCase = true)
+
+                val currentProxyType = SettingsRepository.normalizeProxyType(currentSettings.proxyType)
+                val currentProxyHost = if (currentProxyType == AppSettings.PROXY_NONE) "" else currentSettings.proxyHost.trim()
+                val currentProxyPort = if (currentProxyType == AppSettings.PROXY_NONE) 0 else currentSettings.proxyPort.coerceIn(0, 65535)
+
+                val restoredProxyType = SettingsRepository.normalizeProxyType(parsed.settings.proxyType)
+                val restoredProxyHost = if (restoredProxyType == AppSettings.PROXY_NONE) "" else parsed.settings.proxyHost.trim()
+                val restoredProxyPort = if (restoredProxyType == AppSettings.PROXY_NONE) 0 else parsed.settings.proxyPort.coerceIn(0, 65535)
+
+                val proxyChanged = currentProxyType != restoredProxyType ||
+                    !currentProxyHost.equals(restoredProxyHost, ignoreCase = true) ||
+                    currentProxyPort != restoredProxyPort
+
+                if (serverOriginChanged) {
+                    sessionGeneration++
+                    pendingAccountSwitch = null
+                    _reauthAccountMismatch.value = null
+                    container.cancelSync()
+                    container.tokenStore.clearToken()
+                    container.settingsRepository.clearAccountSession()
+                    resetInMemoryAccountState()
+                }
+                if (proxyChanged) {
+                    container.tokenStore.clearProxyCredentials()
+                    _proxyUsernamePreview.value = ""
+                    _proxyHasPassword.value = false
+                }
+
                 container.settingsRepository.applyRestoredPreferences(parsed.settings)
                 container.refreshProxyClientFromSettings()
-                DigestSchedulePlanner.syncSchedule(
-                    container.appContext,
-                    container.settingsRepository.current(),
-                )
+                runCatching {
+                    DigestSchedulePlanner.syncSchedule(
+                        container.appContext,
+                        container.settingsRepository.current(),
+                    )
+                }
                 if (replaceExisting) {
                     container.database.playerRuleDao().replaceAll(parsed.playerRules)
                     container.database.simpleTagRuleDao().replaceAll(parsed.simpleRules)
@@ -2610,24 +2655,70 @@ class MainViewModel(
             selectedFriend = friend,
             friendChartsLoading = true,
             friendCharts = null,
+            friendChartsError = null,
             comparison = null,
             compareError = null,
         )
-        viewModelScope.launch {
+        loadFriendCharts(friend)
+    }
+
+    fun retryFriendCharts() {
+        val friend = _friendsState.value.selectedFriend ?: return
+        _friendsState.value = _friendsState.value.copy(
+            friendChartsLoading = true,
+            friendChartsError = null,
+        )
+        loadFriendCharts(friend)
+    }
+
+    private fun loadFriendCharts(friend: FollowingActorDto) {
+        val generation = ++friendChartsGeneration
+        friendChartsJob?.cancel()
+        friendChartsJob = viewModelScope.launch {
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken()
-            runCatching {
-                container.api.fetchActorCharts(cur.serverOrigin, token, friend.handle, category = "artists", period = "30d", limit = 15, includeDeltas = false)
-            }.onSuccess { charts ->
-                _friendsState.value = _friendsState.value.copy(friendChartsLoading = false, friendCharts = charts)
-            }.onFailure {
-                _friendsState.value = _friendsState.value.copy(friendChartsLoading = false)
+            try {
+                val charts = container.api.fetchActorCharts(
+                    cur.serverOrigin,
+                    token,
+                    friend.handle,
+                    category = "artists",
+                    period = "30d",
+                    limit = 15,
+                    includeDeltas = false,
+                )
+                if (generation == friendChartsGeneration && _friendsState.value.selectedFriend?.handle == friend.handle) {
+                    _friendsState.value = _friendsState.value.copy(
+                        friendChartsLoading = false,
+                        friendCharts = charts,
+                        friendChartsError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (generation == friendChartsGeneration && _friendsState.value.selectedFriend?.handle == friend.handle) {
+                    _friendsState.value = _friendsState.value.copy(
+                        friendChartsLoading = false,
+                        friendChartsError = err.message?.takeIf { it.isNotBlank() } ?: "Could not load top artists.",
+                    )
+                }
             }
         }
     }
 
     fun closeFriendDetail() {
-        _friendsState.value = _friendsState.value.copy(selectedFriend = null, comparison = null, compareError = null)
+        friendChartsGeneration++
+        friendChartsJob?.cancel()
+        friendChartsJob = null
+        _friendsState.value = _friendsState.value.copy(
+            selectedFriend = null,
+            friendChartsLoading = false,
+            friendCharts = null,
+            friendChartsError = null,
+            comparison = null,
+            compareError = null,
+        )
     }
 
     fun compareTasteWith(friendHandle: String, period: String) {
@@ -3318,6 +3409,7 @@ class MainViewModel(
     fun deletePendingLove(id: Long) {
         viewModelScope.launch {
             container.database.pendingLoveDao().deleteById(id)
+            emitFeedback("Removed queued love")
         }
     }
 
@@ -3396,6 +3488,9 @@ class MainViewModel(
     }
 
     private fun resetInMemoryAccountState() {
+        friendChartsGeneration++
+        friendChartsJob?.cancel()
+        friendChartsJob = null
         collageJob?.cancel()
         collageJob = null
         cancelChartsAndHistoryJobs()

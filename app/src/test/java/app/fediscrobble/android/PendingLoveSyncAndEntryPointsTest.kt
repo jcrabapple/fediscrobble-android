@@ -456,4 +456,94 @@ class PendingLoveSyncAndEntryPointsTest {
         assertEquals("Timed out", rows.first().lastError)
         assertEquals("msid-timeout", rows.first().recordingMsid)
     }
+
+    @Test
+    fun `MainViewModel retryPendingLove and deletePendingLove act only on the targeted love`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val container = buildContainer()
+            val dao = database.pendingLoveDao()
+            // Enqueue response for initial refreshHome launched in MainViewModel init
+            server.enqueue(MockResponse().setResponseCode(200).setBody(sampleHomeJson()))
+            val vm = MainViewModel(
+                container = container,
+                isNotificationAccessGranted = { true },
+                isBatteryUnrestrictedProvider = { true },
+            )
+            advanceUntilIdle()
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (enqueueSyncCount < 2 || vm.uiState.value.refreshing) {
+                        delay(10)
+                        advanceUntilIdle()
+                    }
+                }
+            }
+
+            val firstId = dao.upsert(
+                PendingLoveEntity(
+                    normalizedArtist = "m83",
+                    normalizedTrack = "midnight city",
+                    artist = "M83",
+                    track = "Midnight City",
+                    loved = true,
+                    attempts = 5,
+                    lastError = "HTTP 500 Server Error",
+                    updatedAtMs = 1_000L,
+                ),
+            )
+            val secondId = dao.upsert(
+                PendingLoveEntity(
+                    normalizedArtist = "daft punk",
+                    normalizedTrack = "digital love",
+                    artist = "Daft Punk",
+                    track = "Digital Love",
+                    loved = false,
+                    attempts = 5,
+                    lastError = "HTTP 503 Service Unavailable",
+                    updatedAtMs = 2_000L,
+                ),
+            )
+
+            val syncCountBeforeRetry = enqueueSyncCount
+
+            vm.retryPendingLove(firstId)
+            advanceUntilIdle()
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (vm.activeFeedback.value?.message != "Retrying queued love") {
+                        delay(10)
+                        advanceUntilIdle()
+                    }
+                }
+            }
+
+            val afterRetry = dao.listAll().associateBy { it.id }
+            assertEquals(0, afterRetry.getValue(firstId).attempts)
+            assertNull(afterRetry.getValue(firstId).lastError)
+            assertEquals(5, afterRetry.getValue(secondId).attempts)
+            assertEquals("HTTP 503 Service Unavailable", afterRetry.getValue(secondId).lastError)
+            assertEquals(syncCountBeforeRetry + 1, enqueueSyncCount)
+            assertEquals("Retrying queued love", vm.activeFeedback.value?.message)
+
+            vm.deletePendingLove(secondId)
+            advanceUntilIdle()
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (vm.activeFeedback.value?.message != "Removed queued love") {
+                        delay(10)
+                        advanceUntilIdle()
+                    }
+                }
+            }
+
+            val afterDelete = dao.listAll()
+            assertEquals(1, afterDelete.size)
+            assertEquals(firstId, afterDelete.first().id)
+            assertEquals("Removed queued love", vm.activeFeedback.value?.message)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
 }
