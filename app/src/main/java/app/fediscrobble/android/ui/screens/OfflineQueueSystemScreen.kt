@@ -110,16 +110,14 @@ fun OfflineQueueSystemScreen(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        val listenerStatusLabel = when {
-                            !listenerGranted -> "not enabled"
-                            listenerBound -> "active"
-                            else -> "disconnected"
-                        }
-                        val queuedSummary = if (pendingLoveCount > 0) {
-                            "$pendingCount queued · $pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"} · $failedCount needing attention · Listener $listenerStatusLabel"
-                        } else {
-                            "$pendingCount queued · $failedCount needing attention · Listener $listenerStatusLabel"
-                        }
+                        val queuedSummary = offlineQueueSummary(
+                            pendingCount = pendingCount,
+                            failedCount = failedCount,
+                            listenerGranted = listenerGranted,
+                            listenerBound = listenerBound,
+                            pendingLoveCount = pendingLoveCount,
+                            includeZeroFailed = true,
+                        )
                         Text(
                             text = queuedSummary,
                             style = MaterialTheme.typography.bodySmall,
@@ -233,10 +231,10 @@ fun OfflineQueueSystemScreen(
         AlertDialog(
             onDismissRequest = { showClearFailedDialog = false },
             containerColor = FediColors.Surface,
-            title = { Text("Clear failed scrobbles?") },
+            title = { Text("Clear failed queue items?") },
             text = {
                 Text(
-                    text = "Permanently remove $failedCount failed scrobble${if (failedCount == 1) "" else "s"} from the offline queue? You can inspect or retry them from View queue instead.",
+                    text = "Permanently remove $failedCount failed item${if (failedCount == 1) "" else "s"} (scrobbles and loves) from the offline queue? You can inspect or retry them from View queue instead.",
                     color = FediColors.Muted,
                 )
             },

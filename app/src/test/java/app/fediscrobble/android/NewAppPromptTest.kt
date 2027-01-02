@@ -29,6 +29,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -312,6 +313,72 @@ class NewAppPromptTest {
             assertFalse(playingRule.reviewed)
             assertTrue(playingRule.prompted)
             assertEquals(1, shadowNotif.allNotifications.size)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun `buildNotification leaves deleteIntent null and keeps Scrobble and Ignore actions`() {
+        val notification = promptManager.buildNotification("org.oxycblt.auxio", "Auxio")
+
+        assertNull("Passive dismissal must not fire a deleteIntent", notification.deleteIntent)
+        assertNotNull("Tapping notification should still open Players tab", notification.contentIntent)
+
+        val actions = notification.actions
+        assertEquals(listOf("Scrobble", "Ignore"), actions.map { it.title.toString() })
+
+        val scrobbleSavedIntent = Shadows.shadowOf(actions[0].actionIntent).savedIntent
+        assertEquals(NewAppPromptActionReceiver.ACTION_SCROBBLE, scrobbleSavedIntent.action)
+        assertEquals(
+            "org.oxycblt.auxio",
+            scrobbleSavedIntent.getStringExtra(NewAppPromptNotificationManager.EXTRA_PACKAGE_NAME),
+        )
+
+        val ignoreSavedIntent = Shadows.shadowOf(actions[1].actionIntent).savedIntent
+        assertEquals(NewAppPromptActionReceiver.ACTION_IGNORE, ignoreSavedIntent.action)
+        assertEquals(
+            "org.oxycblt.auxio",
+            ignoreSavedIntent.getStringExtra(NewAppPromptNotificationManager.EXTRA_PACKAGE_NAME),
+        )
+    }
+
+    @Test
+    fun `passively clearing prompt keeps app unreviewed without re-prompting`() = runTest {
+        grantPostNotifications()
+        settingsRepo.setPromptNewMediaApps(true)
+
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val (controller, listener) = createListener(testDispatcher)
+        runCurrent()
+
+        try {
+            val notifMgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val shadowNotif = Shadows.shadowOf(notifMgr)
+
+            listener.ensurePlayerRuleRecorded("org.example.customplayer", isPlaying = true)
+            assertEquals(1, shadowNotif.allNotifications.size)
+
+            val postedNotification = shadowNotif.allNotifications.first()
+            assertNull(postedNotification.deleteIntent)
+
+            // Simulate user swiping away / clearing notifications (no deleteIntent broadcast fires)
+            notifMgr.cancel(NewAppPromptNotificationManager.notificationIdForPackage("org.example.customplayer"))
+            assertEquals(0, shadowNotif.allNotifications.size)
+
+            val ruleAfterDismiss = database.playerRuleDao().getByPackage("org.example.customplayer")!!
+            assertFalse(ruleAfterDismiss.enabled)
+            assertFalse(ruleAfterDismiss.reviewed)
+            assertTrue(ruleAfterDismiss.prompted)
+
+            // Subsequent playback from the same app does not re-notify and stays unreviewed
+            listener.ensurePlayerRuleRecorded("org.example.customplayer", isPlaying = true)
+            assertEquals(0, shadowNotif.allNotifications.size)
+
+            val ruleAfterReplay = database.playerRuleDao().getByPackage("org.example.customplayer")!!
+            assertFalse(ruleAfterReplay.enabled)
+            assertFalse(ruleAfterReplay.reviewed)
+            assertTrue(ruleAfterReplay.prompted)
         } finally {
             controller.destroy()
         }

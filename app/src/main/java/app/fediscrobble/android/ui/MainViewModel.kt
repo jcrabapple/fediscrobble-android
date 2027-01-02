@@ -74,7 +74,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.Month
-import java.time.ZoneId
 import java.time.format.TextStyle
 import java.util.Locale
 import java.util.TimeZone
@@ -270,6 +269,9 @@ class MainViewModel(
     private val _friendsState = MutableStateFlow(FriendsUiState())
     val friendsState: StateFlow<FriendsUiState> = _friendsState.asStateFlow()
 
+    private var friendChartsJob: Job? = null
+    private var friendChartsGeneration: Long = 0L
+
     private val _collageState = MutableStateFlow(CollageUiState())
     val collageState: StateFlow<CollageUiState> = _collageState.asStateFlow()
 
@@ -285,6 +287,20 @@ class MainViewModel(
     private var collageJob: Job? = null
     private var historySearchJob: Job? = null
     private var collageGeneration: Long = 0L
+    private var chartsJob: Job? = null
+    private var chartsGeneration: Long = 0L
+    private var activityJob: Job? = null
+    private var activityGeneration: Long = 0L
+    private var reportJob: Job? = null
+    private var reportGeneration: Long = 0L
+    private var tagCloudJob: Job? = null
+    private var tagCloudGeneration: Long = 0L
+    private var tagDetailJob: Job? = null
+    private var tagDetailGeneration: Long = 0L
+    private var historyJob: Job? = null
+    private var historyGeneration: Long = 0L
+    private var historyLoadMoreJob: Job? = null
+    private var historyLoadMoreGeneration: Long = 0L
     private var cachedCollageKey: CollageDataKey? = null
     private var cachedCollageTiles: List<CollageTileData>? = null
     private var cachedCollageBitmaps: Map<String, Bitmap>? = null
@@ -1890,7 +1906,15 @@ class MainViewModel(
         _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = true)
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
+            val token = container.tokenStore.getToken()
+            if (token.isNullOrBlank()) {
+                _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = "Sign in to pin an obsession.",
+                    severity = FeedbackSeverity.ERROR,
+                )
+                return@launch
+            }
             runCatching {
                 val active = container.api.setObsession(
                     origin = cur.serverOrigin,
@@ -1904,8 +1928,17 @@ class MainViewModel(
                 )
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false, activeObsession = active)
                 _uiState.value = _uiState.value.copy(activeObsession = active)
-            }.onFailure {
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = err.message?.takeIf { it.isNotBlank() } ?: "Could not pin obsession. Check your connection.",
+                    severity = FeedbackSeverity.ERROR,
+                    actionLabel = "Retry",
+                    onAction = { setObsessionFromInfo(reason) },
+                )
             }
         }
     }
@@ -1914,13 +1947,30 @@ class MainViewModel(
         _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = true)
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
+            val token = container.tokenStore.getToken()
+            if (token.isNullOrBlank()) {
+                _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = "Sign in to clear your obsession.",
+                    severity = FeedbackSeverity.ERROR,
+                )
+                return@launch
+            }
             runCatching {
                 container.api.clearObsession(cur.serverOrigin, token)
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false, activeObsession = null)
                 _uiState.value = _uiState.value.copy(activeObsession = null)
-            }.onFailure {
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = err.message?.takeIf { it.isNotBlank() } ?: "Could not clear obsession. Check your connection.",
+                    severity = FeedbackSeverity.ERROR,
+                    actionLabel = "Retry",
+                    onAction = { clearObsessionFromInfo() },
+                )
             }
         }
     }
@@ -1928,51 +1978,93 @@ class MainViewModel(
     // ==================== Wave 2: History Browser ====================
 
     fun loadHistoryInitial() {
+        val generation = ++historyGeneration
+        historyJob?.cancel()
+        ++historyLoadMoreGeneration
+        historyLoadMoreJob?.cancel()
         _historyState.value = _historyState.value.copy(
             loading = true,
+            loadingMore = false,
             error = null,
             jumpLabel = null,
             jumpMinEpochSec = null,
             jumpMaxExclusiveEpochSec = null,
         )
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            val handle = cur.handle.ifBlank { cur.username }
-            val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
-            runCatching {
+        historyJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                if (token == null) {
+                    if (historyGeneration == generation) {
+                        _historyState.value = _historyState.value.copy(loading = false)
+                    }
+                    return@launch
+                }
+                val handle = cur.handle.ifBlank { cur.username }
+                val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
                 val page = container.api.fetchListensPage(cur.serverOrigin, token, cur.username, limit = 50, offset = 0)
-                val months = runCatching {
+                val months = try {
                     container.api.fetchActorActivity(cur.serverOrigin, token, handle, period = "all", tzOffsetMinutes = tz).calendarMonths
-                }.getOrDefault(emptyList())
-                _historyState.value = _historyState.value.copy(
-                    items = page.items,
-                    loading = false,
-                    hasMore = page.hasMore,
-                    nextOffset = page.nextOffset,
-                    nextMaxTs = page.nextMaxTs,
-                    total = page.total,
-                    calendarMonths = months,
-                    error = null,
-                )
-            }.onFailure { err ->
-                _historyState.value = _historyState.value.copy(
-                    loading = false,
-                    error = err.message ?: "Could not load scrobble history.",
-                )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                if (historyGeneration == generation) {
+                    _historyState.value = _historyState.value.copy(
+                        items = page.items,
+                        loading = false,
+                        hasMore = page.hasMore,
+                        nextOffset = page.nextOffset,
+                        nextMaxTs = page.nextMaxTs,
+                        total = page.total,
+                        calendarMonths = months,
+                        error = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (historyGeneration == generation) {
+                    _historyState.value = _historyState.value.copy(
+                        loading = false,
+                        error = err.message ?: "Could not load scrobble history.",
+                    )
+                }
             }
+        }
+    }
+
+    fun retryHistoryLoad() {
+        val st = _historyState.value
+        val label = st.jumpLabel
+        val minSec = st.jumpMinEpochSec
+        val maxExclSec = st.jumpMaxExclusiveEpochSec
+        if (label != null && minSec != null && maxExclSec != null) {
+            fetchHistoryBounds(label, minSec, maxExclSec)
+        } else {
+            loadHistoryInitial()
         }
     }
 
     fun loadMoreHistory() {
         val st = _historyState.value
-        if (st.loadingMore || !st.hasMore) return
+        if (st.loading || st.loadingMore || !st.hasMore) return
+        val baseHistoryGeneration = historyGeneration
+        val generation = ++historyLoadMoreGeneration
+        historyLoadMoreJob?.cancel()
         _historyState.value = st.copy(loadingMore = true)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            val isJumpMode = st.jumpMaxExclusiveEpochSec != null
-            runCatching {
+        historyLoadMoreJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                if (token == null) {
+                    if (historyGeneration == baseHistoryGeneration && historyLoadMoreGeneration == generation) {
+                        _historyState.value = _historyState.value.copy(loadingMore = false)
+                    }
+                    return@launch
+                }
+                val isJumpMode = st.jumpMaxExclusiveEpochSec != null
                 val page = container.api.fetchListensPage(
                     origin = cur.serverOrigin,
                     token = token,
@@ -1983,22 +2075,28 @@ class MainViewModel(
                     minTs = if (isJumpMode) (st.jumpMinEpochSec?.minus(1L)?.coerceAtLeast(1L)) else null,
                     query = st.filterQuery,
                 )
-                val merged = (st.items + page.items).distinctBy { "${it.id}_${it.listenedAt}" }
-                _historyState.value = _historyState.value.copy(
-                    items = merged,
-                    loadingMore = false,
-                    hasMore = page.hasMore,
-                    nextOffset = page.nextOffset,
-                    nextMaxTs = page.nextMaxTs,
-                )
-            }.onFailure { err ->
-                if (err is ApiException && err.isAuthError) {
-                    container.settingsRepository.setAuthExpired(true)
+                if (historyGeneration == baseHistoryGeneration && historyLoadMoreGeneration == generation) {
+                    val merged = (_historyState.value.items + page.items).distinctBy { "${it.id}_${it.listenedAt}" }
+                    _historyState.value = _historyState.value.copy(
+                        items = merged,
+                        loadingMore = false,
+                        hasMore = page.hasMore,
+                        nextOffset = page.nextOffset,
+                        nextMaxTs = page.nextMaxTs,
+                    )
                 }
-                _historyState.value = _historyState.value.copy(
-                    loadingMore = false,
-                    error = err.message ?: "Could not load older plays.",
-                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (historyGeneration == baseHistoryGeneration && historyLoadMoreGeneration == generation) {
+                    if (err is ApiException && err.isAuthError) {
+                        container.settingsRepository.setAuthExpired(true)
+                    }
+                    _historyState.value = _historyState.value.copy(
+                        loadingMore = false,
+                        error = err.message ?: "Could not load older plays.",
+                    )
+                }
             }
         }
     }
@@ -2017,17 +2115,28 @@ class MainViewModel(
     }
 
     private fun fetchHistoryBounds(label: String, minSec: Long, maxExclSec: Long) {
+        val generation = ++historyGeneration
+        historyJob?.cancel()
+        ++historyLoadMoreGeneration
+        historyLoadMoreJob?.cancel()
         _historyState.value = _historyState.value.copy(
             loading = true,
+            loadingMore = false,
             error = null,
             jumpLabel = label,
             jumpMinEpochSec = minSec,
             jumpMaxExclusiveEpochSec = maxExclSec,
         )
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            runCatching {
+        historyJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                if (token == null) {
+                    if (historyGeneration == generation) {
+                        _historyState.value = _historyState.value.copy(loading = false)
+                    }
+                    return@launch
+                }
                 val page = container.api.fetchListensPage(
                     origin = cur.serverOrigin,
                     token = token,
@@ -2038,22 +2147,29 @@ class MainViewModel(
                     minTs = (minSec - 1L).coerceAtLeast(1L),
                     query = _historyState.value.filterQuery,
                 )
-                _historyState.value = _historyState.value.copy(
-                    items = page.items,
-                    loading = false,
-                    hasMore = page.hasMore,
-                    nextOffset = page.nextOffset,
-                    nextMaxTs = page.nextMaxTs,
-                    total = page.total,
-                )
-            }.onFailure { err ->
-                if (err is ApiException && err.isAuthError) {
-                    container.settingsRepository.setAuthExpired(true)
+                if (historyGeneration == generation) {
+                    _historyState.value = _historyState.value.copy(
+                        items = page.items,
+                        loading = false,
+                        hasMore = page.hasMore,
+                        nextOffset = page.nextOffset,
+                        nextMaxTs = page.nextMaxTs,
+                        total = page.total,
+                        error = null,
+                    )
                 }
-                _historyState.value = _historyState.value.copy(
-                    loading = false,
-                    error = err.message ?: "Date jump failed.",
-                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (historyGeneration == generation) {
+                    if (err is ApiException && err.isAuthError) {
+                        container.settingsRepository.setAuthExpired(true)
+                    }
+                    _historyState.value = _historyState.value.copy(
+                        loading = false,
+                        error = err.message ?: "Date jump failed.",
+                    )
+                }
             }
         }
     }
@@ -2320,97 +2436,137 @@ class MainViewModel(
     }
 
     fun loadChartsPage(page: Int) {
+        val generation = ++chartsGeneration
+        chartsJob?.cancel()
+        val category = _chartsState.value.category
+        val period = _chartsState.value.period
         _chartsState.value = _chartsState.value.copy(chartsLoading = true, chartsError = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            val handle = cur.handle.ifBlank { cur.username }
-            runCatching {
-                container.api.fetchActorCharts(
+        chartsJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                val handle = cur.handle.ifBlank { cur.username }
+                val resp = container.api.fetchActorCharts(
                     origin = cur.serverOrigin,
                     token = token,
                     handle = handle,
-                    category = _chartsState.value.category,
-                    period = _chartsState.value.period,
+                    category = category,
+                    period = period,
                     page = page,
                     limit = 25,
                     includeDeltas = true,
                 )
-            }.onSuccess { resp ->
-                _chartsState.value = _chartsState.value.copy(chartsLoading = false, charts = resp, chartsError = null)
-            }.onFailure { err ->
-                _chartsState.value = _chartsState.value.copy(chartsLoading = false, chartsError = err.message ?: "Could not load charts.")
+                if (chartsGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(chartsLoading = false, charts = resp, chartsError = null)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (chartsGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(chartsLoading = false, chartsError = err.message ?: "Could not load charts.")
+                }
             }
         }
     }
 
     fun loadActivity() {
+        val generation = ++activityGeneration
+        activityJob?.cancel()
+        val period = _chartsState.value.period
         _chartsState.value = _chartsState.value.copy(activityLoading = true, activityError = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            val handle = cur.handle.ifBlank { cur.username }
-            val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
-            runCatching {
-                container.api.fetchActorActivity(cur.serverOrigin, token, handle, period = _chartsState.value.period, tzOffsetMinutes = tz)
-            }.onSuccess { resp ->
-                _chartsState.value = _chartsState.value.copy(activityLoading = false, activity = resp, activityError = null)
-            }.onFailure { err ->
-                _chartsState.value = _chartsState.value.copy(activityLoading = false, activityError = err.message ?: "Could not load activity.")
+        activityJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                val handle = cur.handle.ifBlank { cur.username }
+                val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+                val resp = container.api.fetchActorActivity(cur.serverOrigin, token, handle, period = period, tzOffsetMinutes = tz)
+                if (activityGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(activityLoading = false, activity = resp, activityError = null)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (activityGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(activityLoading = false, activityError = err.message ?: "Could not load activity.")
+                }
             }
         }
     }
 
     fun loadReport(period: String) {
+        val generation = ++reportGeneration
+        reportJob?.cancel()
         _chartsState.value = _chartsState.value.copy(reportPeriod = period, reportLoading = true, reportError = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            val handle = cur.handle.ifBlank { cur.username }
-            val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
-            runCatching {
-                container.api.fetchActorReport(cur.serverOrigin, token, handle, period = period, tzOffsetMinutes = tz)
-            }.onSuccess { resp ->
-                _chartsState.value = _chartsState.value.copy(reportLoading = false, report = resp, reportError = null)
-            }.onFailure { err ->
-                _chartsState.value = _chartsState.value.copy(reportLoading = false, reportError = err.message ?: "Report unavailable.")
+        reportJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                val handle = cur.handle.ifBlank { cur.username }
+                val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+                val resp = container.api.fetchActorReport(cur.serverOrigin, token, handle, period = period, tzOffsetMinutes = tz)
+                if (reportGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(reportLoading = false, report = resp, reportError = null)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (reportGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(reportLoading = false, reportError = err.message ?: "Report unavailable.")
+                }
             }
         }
     }
 
     fun loadTagCloud() {
+        val generation = ++tagCloudGeneration
+        tagCloudJob?.cancel()
         _chartsState.value = _chartsState.value.copy(tagCloudLoading = true, tagError = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            val handle = cur.handle.ifBlank { cur.username }
-            runCatching {
-                container.api.fetchActorTagCloud(cur.serverOrigin, token, handle, limit = 60)
-            }.onSuccess { resp ->
-                _chartsState.value = _chartsState.value.copy(tagCloudLoading = false, tagCloud = resp, tagError = null)
-            }.onFailure { err ->
-                _chartsState.value = _chartsState.value.copy(tagCloudLoading = false, tagError = err.message ?: "Could not load tags.")
+        tagCloudJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                val handle = cur.handle.ifBlank { cur.username }
+                val resp = container.api.fetchActorTagCloud(cur.serverOrigin, token, handle, limit = 60)
+                if (tagCloudGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(tagCloudLoading = false, tagCloud = resp, tagError = null)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (tagCloudGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(tagCloudLoading = false, tagError = err.message ?: "Could not load tags.")
+                }
             }
         }
     }
 
     fun selectTagForDetail(tag: String) {
-        _chartsState.value = _chartsState.value.copy(selectedTag = tag, tagDetailLoading = true)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            runCatching {
-                container.api.fetchTagDetail(cur.serverOrigin, token, tag)
-            }.onSuccess { detail ->
-                _chartsState.value = _chartsState.value.copy(tagDetailLoading = false, tagDetail = detail)
-            }.onFailure { err ->
-                _chartsState.value = _chartsState.value.copy(tagDetailLoading = false, tagError = err.message ?: "Could not load tag details.")
+        val generation = ++tagDetailGeneration
+        tagDetailJob?.cancel()
+        _chartsState.value = _chartsState.value.copy(selectedTag = tag, tagDetailLoading = true, tagError = null)
+        tagDetailJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                val detail = container.api.fetchTagDetail(cur.serverOrigin, token, tag)
+                if (tagDetailGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(tagDetailLoading = false, tagDetail = detail)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (tagDetailGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(tagDetailLoading = false, tagError = err.message ?: "Could not load tag details.")
+                }
             }
         }
     }
 
     fun clearSelectedTag() {
-        _chartsState.value = _chartsState.value.copy(selectedTag = null, tagDetail = null)
+        ++tagDetailGeneration
+        tagDetailJob?.cancel()
+        _chartsState.value = _chartsState.value.copy(selectedTag = null, tagDetail = null, tagDetailLoading = false)
     }
 
     // ==================== Wave 2: Friends & Taste Compare ====================
@@ -2446,24 +2602,70 @@ class MainViewModel(
             selectedFriend = friend,
             friendChartsLoading = true,
             friendCharts = null,
+            friendChartsError = null,
             comparison = null,
             compareError = null,
         )
-        viewModelScope.launch {
+        loadFriendCharts(friend)
+    }
+
+    fun retryFriendCharts() {
+        val friend = _friendsState.value.selectedFriend ?: return
+        _friendsState.value = _friendsState.value.copy(
+            friendChartsLoading = true,
+            friendChartsError = null,
+        )
+        loadFriendCharts(friend)
+    }
+
+    private fun loadFriendCharts(friend: FollowingActorDto) {
+        val generation = ++friendChartsGeneration
+        friendChartsJob?.cancel()
+        friendChartsJob = viewModelScope.launch {
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken()
-            runCatching {
-                container.api.fetchActorCharts(cur.serverOrigin, token, friend.handle, category = "artists", period = "30d", limit = 15, includeDeltas = false)
-            }.onSuccess { charts ->
-                _friendsState.value = _friendsState.value.copy(friendChartsLoading = false, friendCharts = charts)
-            }.onFailure {
-                _friendsState.value = _friendsState.value.copy(friendChartsLoading = false)
+            try {
+                val charts = container.api.fetchActorCharts(
+                    cur.serverOrigin,
+                    token,
+                    friend.handle,
+                    category = "artists",
+                    period = "30d",
+                    limit = 15,
+                    includeDeltas = false,
+                )
+                if (generation == friendChartsGeneration && _friendsState.value.selectedFriend?.handle == friend.handle) {
+                    _friendsState.value = _friendsState.value.copy(
+                        friendChartsLoading = false,
+                        friendCharts = charts,
+                        friendChartsError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (generation == friendChartsGeneration && _friendsState.value.selectedFriend?.handle == friend.handle) {
+                    _friendsState.value = _friendsState.value.copy(
+                        friendChartsLoading = false,
+                        friendChartsError = err.message?.takeIf { it.isNotBlank() } ?: "Could not load top artists.",
+                    )
+                }
             }
         }
     }
 
     fun closeFriendDetail() {
-        _friendsState.value = _friendsState.value.copy(selectedFriend = null, comparison = null, compareError = null)
+        friendChartsGeneration++
+        friendChartsJob?.cancel()
+        friendChartsJob = null
+        _friendsState.value = _friendsState.value.copy(
+            selectedFriend = null,
+            friendChartsLoading = false,
+            friendCharts = null,
+            friendChartsError = null,
+            comparison = null,
+            compareError = null,
+        )
     }
 
     fun compareTasteWith(friendHandle: String, period: String) {
@@ -3154,6 +3356,7 @@ class MainViewModel(
     fun deletePendingLove(id: Long) {
         viewModelScope.launch {
             container.database.pendingLoveDao().deleteById(id)
+            emitFeedback("Removed queued love")
         }
     }
 
@@ -3207,9 +3410,37 @@ class MainViewModel(
         }
     }
 
+    private fun cancelChartsAndHistoryJobs() {
+        ++chartsGeneration
+        chartsJob?.cancel()
+        chartsJob = null
+        ++activityGeneration
+        activityJob?.cancel()
+        activityJob = null
+        ++reportGeneration
+        reportJob?.cancel()
+        reportJob = null
+        ++tagCloudGeneration
+        tagCloudJob?.cancel()
+        tagCloudJob = null
+        ++tagDetailGeneration
+        tagDetailJob?.cancel()
+        tagDetailJob = null
+        ++historyGeneration
+        historyJob?.cancel()
+        historyJob = null
+        ++historyLoadMoreGeneration
+        historyLoadMoreJob?.cancel()
+        historyLoadMoreJob = null
+    }
+
     private fun resetInMemoryAccountState() {
+        friendChartsGeneration++
+        friendChartsJob?.cancel()
+        friendChartsJob = null
         collageJob?.cancel()
         collageJob = null
+        cancelChartsAndHistoryJobs()
         historySearchJob?.cancel()
         historySearchJob = null
         clearCollageCache()
@@ -3313,6 +3544,7 @@ class MainViewModel(
         pendingAccountSwitch = null
         collageJob?.cancel()
         collageJob = null
+        cancelChartsAndHistoryJobs()
         historySearchJob?.cancel()
         historySearchJob = null
         clearCollageCache()

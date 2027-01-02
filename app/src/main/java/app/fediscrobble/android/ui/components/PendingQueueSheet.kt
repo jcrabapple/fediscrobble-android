@@ -40,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.local.PendingLoveEntity
@@ -238,71 +240,11 @@ internal fun PendingQueueSheetContent(
                         )
                     }
                     items(pendingLoves, key = { "love_${it.id}" }) { love ->
-                        val failed = love.attempts >= ScrobbleSyncWorker.MAX_ATTEMPTS
-                        Surface(
-                            shape = FediColors.PanelShape,
-                            color = FediColors.SurfaceRaised,
-                            border = BorderStroke(
-                                1.dp,
-                                if (failed) FediColors.Danger.copy(alpha = 0.55f) else FediColors.Line,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(
-                                        text = "${if (love.loved) "Love" else "Unlove"}: ${love.track}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = FediColors.Ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = love.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = FediColors.Muted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (!love.lastError.isNullOrBlank()) {
-                                        Text(
-                                            text = if (failed) "Failed: ${love.lastError}" else love.lastError,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (failed) FediColors.Danger else FediColors.Muted,
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { onRetryLove(love.id) },
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "Retry ${if (love.loved) "love" else "unlove"} for ${love.track}",
-                                        tint = FediColors.Ink,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onDeleteLove(love.id) },
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Delete queued ${if (love.loved) "love" else "unlove"} for ${love.track}",
-                                        tint = FediColors.Danger,
-                                    )
-                                }
-                            }
-                        }
+                        PendingLoveItemCard(
+                            love = love,
+                            onRetry = { onRetryLove(love.id) },
+                            onDelete = { onDeleteLove(love.id) },
+                        )
                     }
                 }
             }
@@ -512,6 +454,172 @@ private fun PendingQueueItemCard(
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Delete ${item.track}",
+                        tint = FediColors.Muted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingLoveItemCard(
+    love: PendingLoveEntity,
+    onRetry: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val isFailed = love.attempts >= ScrobbleSyncWorker.MAX_ATTEMPTS
+    val hasError = isFailed || love.attempts > 0 || !love.lastError.isNullOrBlank()
+    val actionTitle = "${if (love.loved) "Love" else "Unlove"}: ${love.track}"
+    val retryDescription = "Retry ${if (love.loved) "love" else "unlove"} for ${love.track}"
+    val deleteDescription = "Delete queued ${if (love.loved) "love" else "unlove"} for ${love.track}"
+    val metadataLine = listOfNotNull(
+        love.artist.takeIf { it.isNotBlank() },
+        love.album?.takeIf { it.isNotBlank() },
+        formatRelativeEpochSec(love.updatedAtMs / 1000L).takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
+
+    Surface(
+        shape = FediColors.PanelShape,
+        color = FediColors.SurfaceRaised,
+        border = BorderStroke(
+            1.dp,
+            if (hasError) FediColors.Warm.copy(alpha = 0.45f) else FediColors.Line,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (hasError) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = actionTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = metadataLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FediColors.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Surface(
+                        color = FediColors.Warm.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            text = if (isFailed) {
+                                "Failed (${love.attempts}/${ScrobbleSyncWorker.MAX_ATTEMPTS})"
+                            } else {
+                                "Retrying (${love.attempts}/${ScrobbleSyncWorker.MAX_ATTEMPTS})"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = FediColors.Warm,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                if (!love.lastError.isNullOrBlank()) {
+                    Text(
+                        text = love.lastError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FediColors.Warm,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                HorizontalDivider(color = FediColors.Line)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    TextButton(
+                        onClick = onRetry,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { contentDescription = retryDescription },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = FediColors.Accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Retry",
+                            color = FediColors.Accent,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = deleteDescription,
+                            tint = FediColors.Danger,
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = actionTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = metadataLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FediColors.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Queued · waiting for connection",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = FediColors.Muted.copy(alpha = 0.85f),
+                    )
+                }
+
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = deleteDescription,
                         tint = FediColors.Muted,
                     )
                 }

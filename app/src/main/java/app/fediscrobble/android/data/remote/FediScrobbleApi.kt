@@ -504,12 +504,6 @@ class FediScrobbleApi(
         return json.decodeFromString(RemoteEditRuleSingleResponse.serializer(), respText).rule
     }
 
-    suspend fun deleteEditRule(origin: String, token: String, ruleId: String) {
-        val cleanOrigin = normalizeServerOrigin(origin)
-        val encodedId = encodePathSegment(ruleId)
-        executeJsonMutation("DELETE", "$cleanOrigin/api/v1/mobile/edit-rules/$encodedId", token, "{}")
-    }
-
     // ==================== Wave 2 Endpoints ====================
 
     suspend fun testConnection(origin: String): Long {

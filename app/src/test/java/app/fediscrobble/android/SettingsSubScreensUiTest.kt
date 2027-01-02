@@ -226,6 +226,47 @@ class SettingsSubScreensUiTest {
             offlineQueueSummary(pendingCount = 0, failedCount = 0, listenerGranted = true, listenerBound = true),
         )
         assertEquals(
+            "2 loves queued · Listener active",
+            offlineQueueSummary(
+                pendingCount = 0,
+                failedCount = 0,
+                listenerGranted = true,
+                listenerBound = true,
+                pendingLoveCount = 2,
+            ),
+        )
+        assertEquals(
+            "1 love queued · 1 needing attention · Listener active",
+            offlineQueueSummary(
+                pendingCount = 0,
+                failedCount = 1,
+                listenerGranted = true,
+                listenerBound = true,
+                pendingLoveCount = 1,
+            ),
+        )
+        assertEquals(
+            "3 queued · 2 loves · 1 needing attention · Listener disconnected",
+            offlineQueueSummary(
+                pendingCount = 3,
+                failedCount = 1,
+                listenerGranted = true,
+                listenerBound = false,
+                pendingLoveCount = 2,
+            ),
+        )
+        assertEquals(
+            "2 loves queued · 0 needing attention · Listener active",
+            offlineQueueSummary(
+                pendingCount = 0,
+                failedCount = 0,
+                listenerGranted = true,
+                listenerBound = true,
+                pendingLoveCount = 2,
+                includeZeroFailed = true,
+            ),
+        )
+        assertEquals(
             "3 queued · 2 needing attention · Listener disconnected",
             offlineQueueSummary(pendingCount = 3, failedCount = 2, listenerGranted = true, listenerBound = false),
         )

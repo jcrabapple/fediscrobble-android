@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -67,6 +66,8 @@ import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.remote.EntityInfoDto
 import app.fediscrobble.android.data.remote.ObsessionDto
 import app.fediscrobble.android.scrobble.PlayerLauncher
+import app.fediscrobble.android.ui.FeedbackEvent
+import app.fediscrobble.android.ui.components.FeedbackBanner
 import app.fediscrobble.android.ui.components.VinylSleeveArt
 import app.fediscrobble.android.ui.theme.FediColors
 
@@ -106,6 +107,8 @@ fun EntityInfoSheet(
     onClearObsession: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onClearPlayerError: () -> Unit,
+    feedback: FeedbackEvent? = null,
+    onDismissFeedback: () -> Unit = {},
 ) {
     val target = state.target ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -163,6 +166,22 @@ fun EntityInfoSheet(
                         tint = FediColors.Muted,
                     )
                 }
+            }
+
+            if (feedback != null) {
+                FeedbackBanner(
+                    message = feedback.message,
+                    isError = feedback.isError,
+                    onDismiss = onDismissFeedback,
+                    dismissLabel = feedback.dismissLabel,
+                    actionLabel = feedback.actionLabel,
+                    onAction = feedback.onAction,
+                    elevated = true,
+                    verticalPadding = 6.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                )
             }
 
             Column(
