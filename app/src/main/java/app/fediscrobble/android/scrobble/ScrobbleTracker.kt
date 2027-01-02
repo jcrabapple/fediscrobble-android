@@ -125,6 +125,7 @@ sealed interface TrackerEffect {
         val artistMbids: List<String> = emptyList(),
         val isrc: String? = null,
         val originUrl: String? = null,
+        val fetchAlbum: Boolean = false,
     ) : TrackerEffect
 }
 
@@ -182,6 +183,7 @@ class ScrobbleTracker internal constructor(
         var blockAction: String?,
         var regexBlockAction: String? = null,
         var privateOverride: Boolean,
+        var fetchAlbum: Boolean = false,
         var metadataVersion: Int = 0,
         var lastEvaluatedBlocklist: List<BlocklistEntryEntity>? = null,
         var lastEvaluatedRegexRules: List<RegexTagRuleEntity>? = null,
@@ -281,6 +283,7 @@ class ScrobbleTracker internal constructor(
                 existing.track = reapplied.track
                 existing.album = reapplied.album
                 existing.albumArtist = reapplied.albumArtist
+                existing.fetchAlbum = reappliedResult.fetchAlbumRequested
                 existing.activePlayMs = 0L
                 existing.startedAtEpochSec = now / 1000L
                 existing.maxObservedPositionMs = positionMs
@@ -380,6 +383,7 @@ class ScrobbleTracker internal constructor(
             regexBlockAction = pipelineResult.blockMatch?.action,
             privateOverride = config.privateSession,
             lastEvaluatedRegexRules = config.regexRules,
+            fetchAlbum = pipelineResult.fetchAlbumRequested,
         )
         applyBlocklistEvaluation(next, config.blocklistEntries, config.regexRules, config.simpleRules)
         current = next
@@ -725,6 +729,7 @@ class ScrobbleTracker internal constructor(
                 artistMbids = track.artistMbids,
                 isrc = track.isrc,
                 originUrl = track.originUrl,
+                fetchAlbum = track.fetchAlbum,
             )
         }
     }

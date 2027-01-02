@@ -285,6 +285,16 @@ interface LocalScrobbleLogDao {
     @Query("SELECT * FROM local_scrobble_log ORDER BY listenedAtEpochSec ASC, id ASC")
     suspend fun listAllAsc(): List<LocalScrobbleLogEntity>
 
+    @Query(
+        "SELECT * FROM local_scrobble_log " +
+            "WHERE normalizedArtist = :normalizedArtist AND normalizedTrack = :normalizedTrack AND TRIM(album) != '' " +
+            "ORDER BY listenedAtEpochSec DESC, id DESC LIMIT 1"
+    )
+    suspend fun findLatestWithAlbum(
+        normalizedArtist: String,
+        normalizedTrack: String,
+    ): LocalScrobbleLogEntity?
+
     @Insert
     suspend fun insert(entry: LocalScrobbleLogEntity): Long
 
@@ -433,4 +443,32 @@ interface FirstArtistExceptionDao {
             upsertAll(entries)
         }
     }
+}
+
+@Dao
+interface AlbumCacheDao {
+    @Query(
+        "SELECT * FROM album_cache " +
+            "WHERE normalizedArtist = :normalizedArtist AND normalizedTrack = :normalizedTrack " +
+            "LIMIT 1"
+    )
+    suspend fun get(
+        normalizedArtist: String,
+        normalizedTrack: String,
+    ): AlbumCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: AlbumCacheEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entries: List<AlbumCacheEntity>)
+
+    @Query("SELECT COUNT(*) FROM album_cache")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM album_cache")
+    suspend fun count(): Int
+
+    @Query("DELETE FROM album_cache")
+    suspend fun clearAll()
 }

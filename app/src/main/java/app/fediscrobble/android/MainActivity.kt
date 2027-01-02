@@ -335,6 +335,7 @@ internal fun FediScrobbleRoot(
     val blocklistEntries by viewModel.blocklistEntries.collectAsState()
     val localLogEntries by viewModel.localLogEntries.collectAsState()
     val localLogCount by viewModel.localLogCount.collectAsState()
+    val albumCacheCount by viewModel.albumCacheCount.collectAsState()
     val players by viewModel.players.collectAsState()
     val diagnostics by viewModel.diagnostics.collectAsState()
     val listenerGranted by viewModel.listenerGranted.collectAsState()
@@ -653,7 +654,7 @@ internal fun FediScrobbleRoot(
                         enabled = enabled,
                     )
                 },
-                onSaveRegexRuleExtended = { existingId, name, pattern, replacement, track, artist, album, albumArtist, extractMode, extractSourceField, blockAction, cs, pkg, enabled ->
+                onSaveRegexRuleExtended = { existingId, name, pattern, replacement, track, artist, album, albumArtist, extractMode, extractSourceField, blockAction, cs, pkg, enabled, fetchAlbum ->
                     viewModel.saveRegexTagRule(
                         existingId = existingId,
                         name = name,
@@ -669,6 +670,7 @@ internal fun FediScrobbleRoot(
                         extractMode = extractMode,
                         extractSourceField = extractSourceField,
                         blockAction = blockAction,
+                        fetchAlbum = fetchAlbum,
                     )
                 },
                 onToggleRegexRule = viewModel::toggleRegexTagRule,
@@ -889,6 +891,10 @@ internal fun FediScrobbleRoot(
                 onCleanSpotifySmartShuffleChanged = viewModel::setCleanSpotifySmartShuffle,
                 onScrobbleSpotifyNonMusicChanged = viewModel::setScrobbleSpotifyNonMusic,
                 onScrobbleRemotePlaybackChanged = viewModel::setScrobbleRemotePlayback,
+                albumCacheCount = albumCacheCount,
+                onToggleAutoFetchMissingAlbum = viewModel::setAutoFetchMissingAlbum,
+                onSelectAlbumLookupSource = viewModel::setAlbumLookupSource,
+                onClearAlbumCache = viewModel::clearAlbumCache,
                 onSignOut = {
                     showSettings = false
                     showPendingQueueSheet = false

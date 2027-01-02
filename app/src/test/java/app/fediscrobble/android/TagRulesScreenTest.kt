@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -25,6 +26,7 @@ import app.fediscrobble.android.ui.DiscoveredPlayerUi
 import app.fediscrobble.android.ui.screens.TagRulesScreen
 import app.fediscrobble.android.ui.theme.FediScrobbleTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -124,6 +126,85 @@ class TagRulesScreenTest {
     }
 
     @Test
+    fun `RegexRuleCard displays Fetch album badge`() {
+        val regexRules = listOf(
+            RegexTagRuleEntity(
+                id = 20,
+                name = "Clear YouTube album",
+                pattern = """^YouTube$""",
+                replacement = "",
+                applyToTrack = false,
+                applyToArtist = false,
+                applyToAlbum = true,
+                enabled = true,
+                orderIndex = 0,
+                fetchAlbum = true,
+            )
+        )
+
+        composeRule.setContent {
+            FediScrobbleTheme {
+                TagRulesScreen(
+                    simpleRules = emptyList(),
+                    regexRules = regexRules,
+                    players = emptyList(),
+                    onBack = {},
+                    onSaveSimpleRule = { _, _, _, _, _, _, _, _ -> },
+                    onToggleSimpleRule = { _, _ -> },
+                    onDeleteSimpleRule = {},
+                    onSaveRegexRule = { _, _, _, _, _, _, _, _, _, _ -> },
+                    onSaveRegexRuleExtended = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onToggleRegexRule = { _, _ -> },
+                    onDeleteRegexRule = {},
+                    onMoveRegexRule = { _, _ -> },
+                    onExportJson = {},
+                    onImportJson = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Clear YouTube album").assertIsDisplayed()
+        composeRule.onNodeWithText("Fetch album").assertIsDisplayed()
+    }
+
+    @Test
+    fun `RegexRuleEditorDialog toggles Fetch missing album and hides it in Block match mode`() {
+        var savedFetchAlbum: Boolean? = null
+
+        composeRule.setContent {
+            FediScrobbleTheme {
+                app.fediscrobble.android.ui.screens.RegexRuleEditorDialog(
+                    existing = null,
+                    preset = null,
+                    players = emptyList(),
+                    initialSampleArtist = "Radio",
+                    initialSampleTrack = "Boards of Canada - Roygbiv",
+                    initialSampleAlbum = "",
+                    initialSampleAlbumArtist = "",
+                    onDismiss = {},
+                    onSave = { _, _, _, _, _, _, _, _, _, _, _, _, fetchAlbum ->
+                        savedFetchAlbum = fetchAlbum
+                    },
+                    useAlertDialog = false,
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Search regex").performTextInput("""^(?<artist>.+?)\s+-\s+(?<track>.+)$""")
+        composeRule.onNodeWithText("Extract details").performClick()
+        composeRule.onNodeWithText("Fetch missing album").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Fetch missing album").performClick()
+        composeRule.onNodeWithText("Save").assertIsEnabled().performClick()
+        assertEquals(true, savedFetchAlbum)
+
+        savedFetchAlbum = null
+        composeRule.onNodeWithText("Block match").performScrollTo().performClick()
+        composeRule.onNodeWithText("Fetch missing album").assertDoesNotExist()
+        composeRule.onNodeWithText("Save").assertIsEnabled().performClick()
+        assertEquals(false, savedFetchAlbum)
+    }
+
+    @Test
     fun `TagRulesScreen shows block badge and live preview block verdict`() {
         val blockingRule = RegexTagRuleEntity(
             id = 20,
@@ -134,6 +215,7 @@ class TagRulesScreenTest {
             enabled = true,
             orderIndex = 0,
             blockAction = BlocklistEngine.ACTION_MUTE_PLAYBACK,
+            fetchAlbum = true,
         )
 
         composeRule.setContent {
@@ -147,7 +229,7 @@ class TagRulesScreenTest {
                     onToggleSimpleRule = { _, _ -> },
                     onDeleteSimpleRule = {},
                     onSaveRegexRule = { _, _, _, _, _, _, _, _, _, _ -> },
-                    onSaveRegexRuleExtended = { _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onSaveRegexRuleExtended = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
                     onToggleRegexRule = { _, _ -> },
                     onDeleteRegexRule = {},
                     onMoveRegexRule = { _, _ -> },
@@ -157,9 +239,10 @@ class TagRulesScreenTest {
             }
         }
 
-        // RegexRuleCard displays semantic action badge and hides Replace: row
+        // RegexRuleCard displays semantic action badge and hides Replace: and Fetch album rows
         composeRule.onNodeWithText("Mute sleep & karaoke").assertIsDisplayed()
         composeRule.onNodeWithText("Mute playback").assertIsDisplayed()
+        composeRule.onNodeWithText("Fetch album").assertDoesNotExist()
         composeRule.onNodeWithText("Replace:").assertDoesNotExist()
 
         // Typing a matching sample track shows Blocked: Mute playback banner in LivePreviewCard
@@ -173,6 +256,7 @@ class TagRulesScreenTest {
     fun `TagRulesScreen Block match editor hides replacement, rejects ReDoS, and saves blockAction`() {
         var savedBlockAction: String? = null
         var savedPattern: String? = null
+        var savedFetchAlbum = true
 
         composeRule.setContent {
             FediScrobbleTheme {
@@ -185,9 +269,10 @@ class TagRulesScreenTest {
                     initialSampleAlbum = "Night",
                     initialSampleAlbumArtist = "",
                     onDismiss = {},
-                    onSave = { _, pattern, _, _, _, _, _, _, _, blockAction, _, _ ->
+                    onSave = { _, pattern, _, _, _, _, _, _, _, blockAction, _, _, fetchAlbum ->
                         savedPattern = pattern
                         savedBlockAction = blockAction
+                        savedFetchAlbum = fetchAlbum
                     },
                     useAlertDialog = false,
                 )
@@ -197,6 +282,7 @@ class TagRulesScreenTest {
         // Switch to Block match mode
         composeRule.onNodeWithText("Block match").performClick()
         composeRule.onNodeWithText("Replace with (blank to strip)").assertDoesNotExist()
+        composeRule.onNodeWithText("Fetch missing album").assertDoesNotExist()
         composeRule.onNodeWithText("Only skip scrobbling").assertExists()
         composeRule.onNodeWithText("Skip playback").assertExists()
         composeRule.onNodeWithText("Mute playback").assertExists()
@@ -219,6 +305,7 @@ class TagRulesScreenTest {
 
         assertEquals("""(?i)\b(karaoke|white noise|rain sounds)\b""", savedPattern)
         assertEquals(BlocklistEngine.ACTION_MUTE_PLAYBACK, savedBlockAction)
+        assertFalse(savedFetchAlbum)
     }
 
     @Test

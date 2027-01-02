@@ -42,6 +42,7 @@ data class RegexTagRuleBackup(
     @SerialName("order_index") val orderIndex: Int = 0,
     @SerialName("remote_rule_id") val remoteRuleId: String? = null,
     @SerialName("block_action") val blockAction: String? = null,
+    @SerialName("fetch_album") val fetchAlbum: Boolean = false,
 )
 
 data class TagRulesImportResult(
@@ -96,6 +97,7 @@ object TagRulesCodec {
         orderIndex = indexOverride,
         remoteRuleId = remoteRuleId,
         blockAction = TagRuleEngine.normalizeBlockAction(blockAction),
+        fetchAlbum = TagRuleEngine.normalizeBlockAction(blockAction) == null && fetchAlbum,
     )
 
     fun importFromJson(rawJson: String, nowMs: Long = System.currentTimeMillis()): TagRulesImportResult {
@@ -187,6 +189,7 @@ object TagRulesCodec {
                 updatedAtMs = nowMs,
                 remoteRuleId = item.remoteRuleId?.takeIf { it.isNotBlank() },
                 blockAction = normalizedBlockAction,
+                fetchAlbum = !isBlockRule && item.fetchAlbum,
             )
         }
 

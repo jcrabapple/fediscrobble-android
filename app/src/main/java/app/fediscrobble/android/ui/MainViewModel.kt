@@ -15,6 +15,7 @@ import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.SettingsRepository
 import app.fediscrobble.android.data.backup.AppBackupCodec
 import app.fediscrobble.android.data.backup.LocalLogExporter
+import app.fediscrobble.android.data.local.AlbumCacheEntity
 import app.fediscrobble.android.data.local.BlocklistEntryEntity
 import app.fediscrobble.android.data.local.CachedSpinEntity
 import app.fediscrobble.android.data.local.FirstArtistExceptionEntity
@@ -216,6 +217,10 @@ class MainViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val localLogCount: StateFlow<Int> = container.database.localScrobbleLogDao()
+        .observeCount()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    val albumCacheCount: StateFlow<Int> = container.database.albumCacheDao()
         .observeCount()
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
@@ -683,6 +688,9 @@ class MainViewModel(
         }
         if (gen != sessionGeneration) return
         ListenerStateBus.update { it.copy(lastSyncError = null) }
+        if (recentSpins != null) {
+            cacheRecentSpins(recentSpins)
+        }
         container.settingsRepository.saveConnectedAccount(
             origin = origin,
             username = username,
@@ -695,15 +703,12 @@ class MainViewModel(
             requireFollowApproval = requireFollowApproval,
             totalScrobbles = totalScrobbles,
         )
-        if (recentSpins != null) {
-            cacheRecentSpins(recentSpins)
+        if (enqueueSync) {
+            container.enqueueSync()
         }
         recheckPermissions()
         if (_listenerGranted.value) {
             container.settingsRepository.setOnboardingCompleted(true)
-        }
-        if (enqueueSync) {
-            container.enqueueSync()
         }
         if (recentSpins == null) {
             refreshHome()
@@ -957,6 +962,16 @@ class MainViewModel(
 
             if (!active.scrobbled) {
                 container.tracker.editCurrent(cleanArtist, cleanTrack, cleanAlbum)
+                if (cleanAlbum.isNotBlank()) {
+                    runCatching {
+                        container.albumLookupService.seedFromAlbum(
+                            artist = cleanArtist,
+                            track = cleanTrack,
+                            album = cleanAlbum,
+                            source = AlbumCacheEntity.SOURCE_LOCAL_SESSION,
+                        )
+                    }
+                }
                 emitFeedback(
                     if (rememberRule) {
                         "Updated track tags and saved rule for future plays"
@@ -1021,6 +1036,16 @@ class MainViewModel(
                     album = updated.album,
                     coverUrl = updated.coverUrl,
                 )
+                updated.album?.takeIf { it.isNotBlank() }?.let { updatedAlbum ->
+                    runCatching {
+                        container.albumLookupService.seedFromAlbum(
+                            artist = updated.artist,
+                            track = updated.track,
+                            album = updatedAlbum,
+                            source = AlbumCacheEntity.SOURCE_LOCAL_SESSION,
+                        )
+                    }
+                }
                 emitFeedback(
                     if (rememberRule) {
                         "Updated scrobble and saved rule for future plays"
@@ -1092,6 +1117,16 @@ class MainViewModel(
                     album = updated.album,
                     coverUrl = nextCover,
                 )
+                updated.album?.takeIf { it.isNotBlank() }?.let { updatedAlbum ->
+                    runCatching {
+                        container.albumLookupService.seedFromAlbum(
+                            artist = updated.artist,
+                            track = updated.track,
+                            album = updatedAlbum,
+                            source = AlbumCacheEntity.SOURCE_LOCAL_SESSION,
+                        )
+                    }
+                }
                 emitFeedback(
                     if (rememberRule) {
                         "Updated spin and saved rule for future plays"
@@ -1189,6 +1224,7 @@ class MainViewModel(
         extractMode: Boolean = false,
         extractSourceField: String = TagRuleEngine.SOURCE_TRACK,
         blockAction: String? = null,
+        fetchAlbum: Boolean = false,
     ) {
         val normalizedBlockAction = TagRuleEngine.normalizeBlockAction(blockAction)
         val isBlockRule = normalizedBlockAction != null
@@ -1236,6 +1272,7 @@ class MainViewModel(
                 extractSourceField = extractSourceField,
                 remoteRuleId = existing?.remoteRuleId,
                 blockAction = normalizedBlockAction,
+                fetchAlbum = !isBlockRule && fetchAlbum,
             )
             val savedId = container.database.regexTagRuleDao().upsert(entity)
             val curSettings = container.settingsRepository.current()
@@ -3343,6 +3380,25 @@ class MainViewModel(
         }
     }
 
+    fun setAutoFetchMissingAlbum(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setAutoFetchMissingAlbum(enabled)
+        }
+    }
+
+    fun setAlbumLookupSource(source: String) {
+        viewModelScope.launch {
+            container.settingsRepository.setAlbumLookupSource(source)
+        }
+    }
+
+    fun clearAlbumCache() {
+        viewModelScope.launch {
+            container.database.albumCacheDao().clearAll()
+            emitFeedback("Cleared album cache")
+        }
+    }
+
     fun updateDefaultVisibility(visibility: String) {
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
@@ -3596,6 +3652,7 @@ class MainViewModel(
 
     private suspend fun cacheRecentSpins(items: List<CachedSpinEntity>) {
         container.database.cachedSpinDao().replaceAll(items)
+        runCatching { container.albumLookupService.seedFromSpins(items) }
     }
 
     private fun skipBlank(s: String): String = s.trim().ifEmpty { AppSettings.DEFAULT_ORIGIN }

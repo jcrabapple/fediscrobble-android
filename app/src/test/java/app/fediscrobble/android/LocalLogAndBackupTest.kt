@@ -155,6 +155,7 @@ class LocalLogAndBackupTest {
                 extractMode = true,
                 extractSourceField = "track",
                 orderIndex = 0,
+                fetchAlbum = true,
             ),
             RegexTagRuleEntity(
                 name = "Mute sleep noise",
@@ -237,6 +238,7 @@ class LocalLogAndBackupTest {
         assertEquals(1, imported.simpleRules.size)
         assertEquals(2, imported.regexRules.size)
         assertTrue(imported.regexRules[0].extractMode)
+        assertTrue(imported.regexRules[0].fetchAlbum)
         assertEquals(null, imported.regexRules[0].blockAction)
         assertEquals(BlocklistEngine.ACTION_MUTE_PLAYBACK, imported.regexRules[1].blockAction)
         assertEquals(1, imported.blocklistEntries.size)
@@ -252,6 +254,28 @@ class LocalLogAndBackupTest {
         assertEquals(1, poisonedImport.skippedInvalidCount)
         assertEquals(1, poisonedImport.regexRules.size)
         assertEquals(BlocklistEngine.ACTION_MUTE_PLAYBACK, poisonedImport.regexRules.first().blockAction)
+    }
+
+    @Test
+    fun `AppBackupCodec round-trips autoFetchMissingAlbum and albumLookupSource settings`() {
+        val settings = AppSettings(
+            autoFetchMissingAlbum = true,
+            albumLookupSource = AppSettings.ALBUM_SOURCE_MUSICBRAINZ_ITUNES,
+        )
+        val exported = AppBackupCodec.exportToJson(
+            settings = settings,
+            playerRules = emptyList(),
+            simpleRules = emptyList(),
+            regexRules = emptyList(),
+            blocklistEntries = emptyList(),
+            nowMs = 1_700_000_000_000L,
+        )
+        assertTrue(exported.contains("auto_fetch_missing_album"))
+        assertTrue(exported.contains("album_lookup_source"))
+
+        val imported = AppBackupCodec.importFromJson(exported)
+        assertTrue(imported.settings.autoFetchMissingAlbum)
+        assertEquals(AppSettings.ALBUM_SOURCE_MUSICBRAINZ_ITUNES, imported.settings.albumLookupSource)
     }
 
     @Test

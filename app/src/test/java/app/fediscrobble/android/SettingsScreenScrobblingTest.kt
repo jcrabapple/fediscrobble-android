@@ -100,4 +100,54 @@ class SettingsScreenScrobblingTest {
         assertEquals("4m 0s", formatTimingDuration(240))
         assertEquals("8m 0s", formatTimingDuration(480))
     }
+
+    @Test
+    fun `Scrobbling card renders album lookup toggle, 3 lookup sources, and album cache clear button`() {
+        var autoFetchToggled: Boolean? = null
+        var selectedSource: String? = null
+        var cacheCleared = false
+
+        composeRule.setContent {
+            FediScrobbleTheme {
+                SettingsScreen(
+                    settings = AppSettings(
+                        autoFetchMissingAlbum = false,
+                        albumLookupSource = AppSettings.ALBUM_SOURCE_MUSICBRAINZ,
+                    ),
+                    pendingCount = 0,
+                    failedCount = 0,
+                    simpleRuleCount = 0,
+                    regexRuleCount = 0,
+                    listenerGranted = true,
+                    onBack = {},
+                    onOpenUrl = {},
+                    onOpenTagRules = {},
+                    onUpdateVisibility = {},
+                    onTogglePaused = {},
+                    onThresholdChanged = {},
+                    onCleanYouTubeChanged = {},
+                    onSignOut = {},
+                    albumCacheCount = 12,
+                    onToggleAutoFetchMissingAlbum = { autoFetchToggled = it },
+                    onSelectAlbumLookupSource = { selectedSource = it },
+                    onClearAlbumCache = { cacheCleared = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Auto-fetch missing album").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Auto-fetch missing album").performClick()
+        assertEquals(true, autoFetchToggled)
+
+        composeRule.onNodeWithText("Local cache only").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Local cache & MusicBrainz").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Local cache, MusicBrainz & iTunes").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Local cache, MusicBrainz & iTunes").performClick()
+        assertEquals(AppSettings.ALBUM_SOURCE_MUSICBRAINZ_ITUNES, selectedSource)
+
+        composeRule.onNodeWithText("Album cache").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("12 cached entries").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Clear").performScrollTo().performClick()
+        assertEquals(true, cacheCleared)
+    }
 }

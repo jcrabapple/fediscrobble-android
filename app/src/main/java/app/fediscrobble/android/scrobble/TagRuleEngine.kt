@@ -38,6 +38,7 @@ data class PipelineTraceResult(
     val metadata: CleanedMetadata,
     val matchedRuleNames: List<String>,
     val blockMatch: RegexBlockMatch? = null,
+    val fetchAlbumRequested: Boolean = false,
 )
 
 data class SamplePreviewResult(
@@ -48,6 +49,14 @@ data class SamplePreviewResult(
     val matchedRuleNames: List<String>,
     val blockedAction: String? = null,
     val blockedRuleName: String? = null,
+    val fetchAlbumRequested: Boolean = false,
+)
+
+data class TagRulePipelineResult(
+    val cleaned: CleanedMetadata,
+    val matchedRuleNames: List<String>,
+    val fetchAlbumRequested: Boolean = false,
+    val blockMatch: RegexBlockMatch? = null,
 )
 
 object TagRuleEngine {
@@ -470,6 +479,7 @@ object TagRuleEngine {
         var workingAlbum = base.album
         var workingAlbumArtist = base.albumArtist
         val matchedRuleNames = mutableListOf<String>()
+        var fetchAlbumRequested = false
 
         if (packageName != null &&
             packageName in extractFirstArtistPackages &&
@@ -555,8 +565,13 @@ object TagRuleEngine {
                         workingAlbumArtist = it
                         changed = true
                     }
-                    if (changed && rule.name.isNotBlank()) {
-                        matchedRuleNames += rule.name
+                    if (changed) {
+                        if (rule.name.isNotBlank()) {
+                            matchedRuleNames += rule.name
+                        }
+                        if (rule.fetchAlbum) {
+                            fetchAlbumRequested = true
+                        }
                     }
                 }
             } else {
@@ -589,8 +604,13 @@ object TagRuleEngine {
                         ruleMatched = true
                     }
                 }
-                if (ruleMatched && rule.name.isNotBlank()) {
-                    matchedRuleNames += rule.name
+                if (ruleMatched) {
+                    if (rule.name.isNotBlank()) {
+                        matchedRuleNames += rule.name
+                    }
+                    if (rule.fetchAlbum) {
+                        fetchAlbumRequested = true
+                    }
                 }
             }
         }
@@ -627,6 +647,47 @@ object TagRuleEngine {
             ),
             matchedRuleNames = matchedRuleNames,
             blockMatch = null,
+            fetchAlbumRequested = fetchAlbumRequested,
+        )
+    }
+
+    fun applyPipelineDetailed(
+        artist: String,
+        track: String,
+        album: String,
+        albumArtist: String = "",
+        packageName: String? = null,
+        cleanYouTubeTags: Boolean = false,
+        cleanSpotifySmartShuffle: Boolean = false,
+        regexRules: List<RegexTagRuleEntity>,
+        simpleRules: List<SimpleTagRuleEntity> = emptyList(),
+        includeDisabled: Boolean = false,
+        extractFirstArtistPackages: Set<String> = emptySet(),
+        firstArtistExceptions: Collection<String> = emptyList(),
+        firstArtistExceptionHashes: Set<Long>? = null,
+        firstArtistExtractor: FirstArtistExtractor = FirstArtistExtractor.default,
+    ): TagRulePipelineResult {
+        val result = applyPipelineWithTrace(
+            artist = artist,
+            track = track,
+            album = album,
+            albumArtist = albumArtist,
+            packageName = packageName,
+            cleanYouTubeTags = cleanYouTubeTags,
+            cleanSpotifySmartShuffle = cleanSpotifySmartShuffle,
+            regexRules = regexRules,
+            simpleRules = simpleRules,
+            includeDisabled = includeDisabled,
+            extractFirstArtistPackages = extractFirstArtistPackages,
+            firstArtistExceptions = firstArtistExceptions,
+            firstArtistExceptionHashes = firstArtistExceptionHashes,
+            firstArtistExtractor = firstArtistExtractor,
+        )
+        return TagRulePipelineResult(
+            cleaned = result.metadata,
+            matchedRuleNames = result.matchedRuleNames,
+            fetchAlbumRequested = result.fetchAlbumRequested,
+            blockMatch = result.blockMatch,
         )
     }
 
@@ -658,6 +719,7 @@ object TagRuleEngine {
             matchedRuleNames = result.matchedRuleNames,
             blockedAction = result.blockMatch?.action,
             blockedRuleName = result.blockMatch?.ruleName,
+            fetchAlbumRequested = result.fetchAlbumRequested,
         )
     }
 

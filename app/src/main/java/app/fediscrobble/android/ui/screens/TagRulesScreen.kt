@@ -160,6 +160,7 @@ fun TagRulesScreen(
         caseSensitive: Boolean,
         packageFilter: String?,
         enabled: Boolean,
+        fetchAlbum: Boolean,
     ) -> Unit)? = null,
     onSyncWithServer: (() -> Unit)? = null,
     extractFirstArtistPackages: Set<String> = emptySet(),
@@ -605,7 +606,7 @@ fun TagRulesScreen(
                 editingRegexRule = null
                 presetSeed = null
             },
-            onSave = { name, pattern, replacement, applyTrack, applyArtist, applyAlbum, applyAlbumArtist, extractMode, extractSourceField, blockAction, caseSensitive, pkgFilter ->
+            onSave = { name, pattern, replacement, applyTrack, applyArtist, applyAlbum, applyAlbumArtist, extractMode, extractSourceField, blockAction, caseSensitive, pkgFilter, fetchAlbum ->
                 val enabled = editingRegexRule?.enabled ?: true
                 if (onSaveRegexRuleExtended != null) {
                     onSaveRegexRuleExtended(
@@ -623,6 +624,7 @@ fun TagRulesScreen(
                         caseSensitive,
                         pkgFilter,
                         enabled,
+                        fetchAlbum,
                     )
                 } else {
                     onSaveRegexRule(
@@ -1132,6 +1134,22 @@ private fun RegexRuleCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        if (normalizedBlockAction == null && rule.fetchAlbum) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = FediColors.Accent.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, FediColors.Accent.copy(alpha = 0.4f)),
+                            ) {
+                                Text(
+                                    text = "Fetch album",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = FediColors.Accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1331,6 +1349,7 @@ internal fun RegexRuleEditorDialog(
         blockAction: String?,
         caseSensitive: Boolean,
         packageFilter: String?,
+        fetchAlbum: Boolean,
     ) -> Unit,
     useAlertDialog: Boolean = true,
 ) {
@@ -1356,6 +1375,7 @@ internal fun RegexRuleEditorDialog(
     var applyToAlbum by remember { mutableStateOf(existing?.applyToAlbum ?: preset?.applyToAlbum ?: false) }
     var applyToAlbumArtist by remember { mutableStateOf(existing?.applyToAlbumArtist ?: preset?.applyToAlbumArtist ?: false) }
     var caseSensitive by remember { mutableStateOf(existing?.caseSensitive ?: false) }
+    var fetchAlbum by remember { mutableStateOf(existing?.fetchAlbum ?: false) }
     var packageFilter by remember { mutableStateOf(existing?.packageFilter) }
     var playerMenuExpanded by remember { mutableStateOf(false) }
 
@@ -1657,6 +1677,42 @@ internal fun RegexRuleEditorDialog(
                     )
                 }
 
+                if (ruleMode != RegexRuleMode.BLOCK) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = fetchAlbum,
+                                role = Role.Checkbox,
+                                onValueChange = { fetchAlbum = it },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Checkbox(
+                            checked = fetchAlbum,
+                            onCheckedChange = null,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = FediColors.Accent,
+                                checkmarkColor = FediColors.AccentInk,
+                                uncheckedColor = FediColors.ControlBorder,
+                            ),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Fetch missing album",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = "Look up album metadata when album is blank after this rule matches",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FediColors.Muted,
+                            )
+                        }
+                    }
+                }
+
                 Box {
                     OutlinedButton(
                         onClick = { playerMenuExpanded = true },
@@ -1787,6 +1843,7 @@ internal fun RegexRuleEditorDialog(
                     effectiveBlockAction,
                     caseSensitive,
                     packageFilter,
+                    ruleMode != RegexRuleMode.BLOCK && fetchAlbum,
                 )
             },
             enabled = isValid,

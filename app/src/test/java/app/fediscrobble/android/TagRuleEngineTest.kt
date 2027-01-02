@@ -6,6 +6,7 @@ import app.fediscrobble.android.scrobble.RegexValidationResult
 import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.scrobble.TagRulesCodec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -278,6 +279,69 @@ class TagRuleEngineTest {
                 extractSourceField = TagRuleEngine.SOURCE_TRACK,
             )
         )
+    }
+
+    @Test
+    fun `applyPipelineDetailed tracks fetchAlbumRequested for matching extract and replace rules`() {
+        val splitRule = RegexTagRuleEntity(
+            id = 1,
+            name = "Split Artist - Track",
+            pattern = """^(?<artist>.+?)\s+-\s+(?<track>.+)$""",
+            replacement = "",
+            extractMode = true,
+            extractSourceField = TagRuleEngine.SOURCE_TRACK,
+            orderIndex = 0,
+            enabled = true,
+            fetchAlbum = true,
+        )
+        val clearJunkAlbumRule = RegexTagRuleEntity(
+            id = 2,
+            name = "Clear YouTube album",
+            pattern = """^YouTube$""",
+            replacement = "",
+            applyToTrack = false,
+            applyToArtist = false,
+            applyToAlbum = true,
+            orderIndex = 1,
+            enabled = true,
+            fetchAlbum = true,
+        )
+
+        val matchedExtract = TagRuleEngine.applyPipelineDetailed(
+            artist = "Radio Stream",
+            track = "Boards of Canada - Roygbiv",
+            album = "",
+            packageName = "org.videolan.vlc",
+            cleanYouTubeTags = false,
+            regexRules = listOf(splitRule),
+            simpleRules = emptyList(),
+        )
+        assertTrue(matchedExtract.fetchAlbumRequested)
+        assertEquals("Boards of Canada", matchedExtract.cleaned.artist)
+        assertEquals("Roygbiv", matchedExtract.cleaned.track)
+
+        val matchedReplace = TagRuleEngine.applyPipelineDetailed(
+            artist = "Radiohead",
+            track = "Let Down",
+            album = "YouTube",
+            packageName = "com.google.android.youtube",
+            cleanYouTubeTags = false,
+            regexRules = listOf(clearJunkAlbumRule),
+            simpleRules = emptyList(),
+        )
+        assertTrue(matchedReplace.fetchAlbumRequested)
+        assertEquals("", matchedReplace.cleaned.album)
+
+        val unmatched = TagRuleEngine.applyPipelineDetailed(
+            artist = "Radiohead",
+            track = "Let Down",
+            album = "OK Computer",
+            packageName = "com.spotify.music",
+            cleanYouTubeTags = false,
+            regexRules = listOf(splitRule, clearJunkAlbumRule),
+            simpleRules = emptyList(),
+        )
+        assertFalse(unmatched.fetchAlbumRequested)
     }
 
     @Test
