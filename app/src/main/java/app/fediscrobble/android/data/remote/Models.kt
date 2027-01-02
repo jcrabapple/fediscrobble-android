@@ -81,6 +81,7 @@ data class MobileRecentSpinDto(
 data class MobileHomeResponse(
     val account: MobileHomeAccountDto,
     @SerialName("now_playing") val nowPlaying: MobileNowPlayingDto? = null,
+    @SerialName("active_obsession") val activeObsession: ObsessionDto? = null,
     @SerialName("recent_spins") val recentSpins: List<MobileRecentSpinDto> = emptyList(),
 )
 
@@ -182,12 +183,50 @@ data class ShareSpinRequest(
     @SerialName("use_now_playing") val useNowPlaying: Boolean? = null,
     val comment: String? = null,
     @SerialName("post_to_mastodon") val postToMastodon: Boolean = false,
+    @SerialName("mastodon_mode") val mastodonMode: String? = null,
 )
 
 @Serializable
 data class ShareSpinResponse(
     val noteUri: String = "",
     val mastodonUrl: String? = null,
+    val mastodonWarning: String? = null,
+)
+
+@Serializable
+data class FollowTargetRequest(
+    val target: String,
+)
+
+@Serializable
+data class FollowActionResponse(
+    val targetHandle: String = "",
+    val state: String = "",
+)
+
+@Serializable
+data class FollowIdRequest(
+    @SerialName("follow_id") val followId: String,
+)
+
+@Serializable
+data class PostCollageRequest(
+    val size: Int,
+    val period: String,
+    @SerialName("show_labels") val showLabels: Boolean = true,
+    val caption: String? = null,
+    @SerialName("post_to_mastodon") val postToMastodon: Boolean = false,
+    @SerialName("mastodon_mode") val mastodonMode: String? = null,
+)
+
+@Serializable
+data class PostCollageResponse(
+    val noteUri: String = "",
+    val snapshotUrl: String = "",
+    val mastodonUrl: String? = null,
+    val mastodonWarning: String? = null,
+    @SerialName("alt_text") val altText: String = "",
+    @SerialName("album_count") val albumCount: Int = 0,
 )
 
 @Serializable
@@ -795,6 +834,7 @@ data class FriendsFeedResponse(
     @SerialName("listening_room") val listeningRoom: List<ListeningRoomItemDto> = emptyList(),
     val following: List<FollowingActorDto> = emptyList(),
     @SerialName("recent_plays") val recentPlays: List<FriendRecentPlayDto> = emptyList(),
+    @SerialName("pending_requests") val pendingRequests: List<FollowingActorDto> = emptyList(),
     @SerialName("pending_requests_count") val pendingRequestsCount: Int = 0,
 )
 

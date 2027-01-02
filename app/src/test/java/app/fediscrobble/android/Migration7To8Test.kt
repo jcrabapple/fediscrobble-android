@@ -5,11 +5,11 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.fediscrobble.android.data.local.AppDatabase
-import app.fediscrobble.android.data.local.RegexTagRuleEntity
-import app.fediscrobble.android.scrobble.BlocklistEngine
+import app.fediscrobble.android.data.local.PendingLoveEntity
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -19,7 +19,7 @@ import java.io.File
 class Migration7To8Test {
 
     @Test
-    fun `MIGRATION_7_8 adds nullable blockAction column to regex_tag_rules preserving existing v7 rows`() = runTest {
+    fun `MIGRATION_7_8 preserves v7 pending_loves rows and adds nullable visibilityOverride column`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "migration_7_8_${System.nanoTime()}.db"
         val dbFile: File = context.getDatabasePath(dbName)
@@ -75,14 +75,13 @@ class Migration7To8Test {
             "CREATE TABLE IF NOT EXISTS `pending_loves` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `normalizedArtist` TEXT NOT NULL, `normalizedTrack` TEXT NOT NULL, `artist` TEXT NOT NULL, `track` TEXT NOT NULL, `album` TEXT, `recordingMsid` TEXT, `loved` INTEGER NOT NULL, `attempts` INTEGER NOT NULL, `lastError` TEXT, `updatedAtMs` INTEGER NOT NULL)"
         )
         sqlite.execSQL(
-            "CREATE UNIQUE INDEX IF NOT EXISTS `index_pending_loves_normalizedArtist_normalizedTrack` ON `pending_loves` (`normalizedArtist`, `normalizedTrack`)"
+            "CREATE UNIQUE INDEX IF NOT EXISTS `${PendingLoveEntity.INDEX_UNIQUE_TRACK}` ON `pending_loves` (`normalizedArtist`, `normalizedTrack`)"
         )
         sqlite.execSQL(
-            "CREATE INDEX IF NOT EXISTS `index_pending_loves_attempts_updatedAtMs_id` ON `pending_loves` (`attempts`, `updatedAtMs`, `id`)"
+            "CREATE INDEX IF NOT EXISTS `${PendingLoveEntity.INDEX_ATTEMPTS_UPDATED_AT_ID}` ON `pending_loves` (`attempts`, `updatedAtMs`, `id`)"
         )
-
         sqlite.execSQL(
-            "INSERT INTO regex_tag_rules (name, pattern, replacement, applyToTrack, applyToArtist, applyToAlbum, caseSensitive, packageFilter, enabled, orderIndex, updatedAtMs, applyToAlbumArtist, extractMode, extractSourceField, remoteRuleId) VALUES ('Strip Remastered', '\\(Remastered\\)', '', 1, 0, 1, 0, NULL, 1, 0, 1700000000000, 0, 0, 'track', NULL)"
+            "INSERT INTO pending_loves (normalizedArtist, normalizedTrack, artist, track, album, recordingMsid, loved, attempts, lastError, updatedAtMs) VALUES ('boards of canada', 'roygbiv', 'Boards of Canada', 'Roygbiv', 'Music Has the Right to Children', 'msid-1', 1, 0, NULL, 1700000000000)"
         )
         sqlite.version = 7
         sqlite.close()
@@ -96,30 +95,31 @@ class Migration7To8Test {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
             )
             .allowMainThreadQueries()
             .build()
 
         try {
-            val rulesBefore = migratedDb.regexTagRuleDao().listAll()
-            assertEquals(1, rulesBefore.size)
-            assertEquals("Strip Remastered", rulesBefore.first().name)
-            assertNull(rulesBefore.first().blockAction)
+            val existing = migratedDb.pendingLoveDao().getByNormalizedKey("boards of canada", "roygbiv")
+            assertEquals("Roygbiv", existing?.track)
+            assertNull(existing?.visibilityOverride)
 
-            migratedDb.regexTagRuleDao().upsert(
-                RegexTagRuleEntity(
-                    name = "Mute sleep noise",
-                    pattern = """(?i)\b(karaoke|white noise|rain sounds)\b""",
-                    replacement = "",
-                    applyToTrack = true,
-                    orderIndex = 1,
-                    blockAction = BlocklistEngine.ACTION_MUTE_PLAYBACK,
-                )
+            migratedDb.pendingLoveDao().upsertPreservingMetadata(
+                normalizedArtist = "autechre",
+                normalizedTrack = "rae",
+                artist = "Autechre",
+                track = "Rae",
+                album = "LP5",
+                recordingMsid = "np-2",
+                loved = true,
+                lastError = "offline",
+                updatedAtMs = 1700000005000L,
+                visibilityOverride = "followers",
             )
-
-            val rulesAfter = migratedDb.regexTagRuleDao().listAll()
-            assertEquals(2, rulesAfter.size)
-            assertEquals(BlocklistEngine.ACTION_MUTE_PLAYBACK, rulesAfter[1].blockAction)
+            val inserted = migratedDb.pendingLoveDao().getByNormalizedKey("autechre", "rae")
+            assertEquals("followers", inserted?.visibilityOverride)
+            assertTrue(inserted?.loved == true)
         } finally {
             migratedDb.close()
             context.deleteDatabase(dbName)

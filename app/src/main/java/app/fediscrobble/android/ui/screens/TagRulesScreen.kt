@@ -860,7 +860,6 @@ private fun RegexRuleCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onEdit)
                 .padding(start = 8.dp, top = 12.dp, end = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1065,7 +1064,15 @@ private fun RegexRuleCard(
                                 )
                             }
                         }
-                        IconButton(onClick = onDelete) {
+                        IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Edit ${rule.name}",
+                                tint = FediColors.Muted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
                                 contentDescription = "Delete ${rule.name}",
@@ -1098,7 +1105,6 @@ private fun SimpleRuleCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onEdit)
                 .padding(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1183,7 +1189,7 @@ private fun SimpleRuleCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(onClick = onEdit) {
+                    IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = "Edit rule for ${rule.origTrack}",
@@ -1191,7 +1197,7 @@ private fun SimpleRuleCard(
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    IconButton(onClick = onDelete) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
                             contentDescription = "Delete rule for ${rule.origTrack}",

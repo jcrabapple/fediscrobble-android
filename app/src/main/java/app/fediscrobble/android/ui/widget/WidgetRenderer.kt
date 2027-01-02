@@ -211,6 +211,10 @@ object WidgetRenderer {
             "setColorFilter",
             if (state.loved) colors.accentArgb else colors.mutedArgb,
         )
+        views.setContentDescription(
+            R.id.widget_love_button,
+            if (state.loved) "Unlove current track" else "Love current track",
+        )
         views.setInt(R.id.widget_refresh_button, "setColorFilter", colors.mutedArgb)
 
         if (config.showAlbumArt) {
