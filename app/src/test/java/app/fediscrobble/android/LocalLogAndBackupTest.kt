@@ -111,7 +111,8 @@ class LocalLogAndBackupTest {
             scrobbleRemotePlayback = true,
             promptNewMediaApps = false,
             showOngoingNotification = true,
-            notificationShowBlockAction = true,
+            notificationThirdAction = AppSettings.NOTIF_THIRD_ACTION_SHARE,
+            notificationShowBlockAction = false,
             recognitionScrobblingEnabled = true,
             recognitionEnabledPackages = setOf("com.shazam.android", "com.mrsep.musicrecognizer"),
             recognitionCooldownMinutes = 45,
@@ -226,7 +227,8 @@ class LocalLogAndBackupTest {
         assertTrue(imported.settings.scrobbleRemotePlayback)
         assertFalse(imported.settings.promptNewMediaApps)
         assertTrue(imported.settings.showOngoingNotification)
-        assertTrue(imported.settings.notificationShowBlockAction)
+        assertEquals(AppSettings.NOTIF_THIRD_ACTION_SHARE, imported.settings.notificationThirdAction)
+        assertFalse(imported.settings.notificationShowBlockAction)
         assertTrue(imported.settings.recognitionScrobblingEnabled)
         assertEquals(setOf("com.shazam.android", "com.mrsep.musicrecognizer"), imported.settings.recognitionEnabledPackages)
         assertEquals(45, imported.settings.recognitionCooldownMinutes)
@@ -276,6 +278,44 @@ class LocalLogAndBackupTest {
         val imported = AppBackupCodec.importFromJson(exported)
         assertTrue(imported.settings.autoFetchMissingAlbum)
         assertEquals(AppSettings.ALBUM_SOURCE_MUSICBRAINZ_ITUNES, imported.settings.albumLookupSource)
+    }
+
+    @Test
+    fun `AppBackupCodec round-trips notification_third_action and migrates legacy notification_show_block_action`() {
+        for (mode in listOf(
+            AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
+            AppSettings.NOTIF_THIRD_ACTION_SHARE,
+            AppSettings.NOTIF_THIRD_ACTION_BLOCK,
+        )) {
+            val exported = AppBackupCodec.exportToJson(
+                settings = AppSettings(notificationThirdAction = mode),
+                playerRules = emptyList(),
+                simpleRules = emptyList(),
+                regexRules = emptyList(),
+                blocklistEntries = emptyList(),
+                nowMs = 1_700_000_000_000L,
+            )
+            assertTrue(exported.contains("\"notification_third_action\": \"$mode\""))
+            val imported = AppBackupCodec.importFromJson(exported)
+            assertEquals(mode, imported.settings.notificationThirdAction)
+            assertEquals(
+                mode == AppSettings.NOTIF_THIRD_ACTION_BLOCK,
+                imported.settings.notificationShowBlockAction,
+            )
+        }
+
+        val legacyBlockOnlyJson = """
+            {
+              "version": 1,
+              "settings": {
+                "show_ongoing_notification": true,
+                "notification_show_block_action": true
+              }
+            }
+        """.trimIndent()
+        val importedLegacy = AppBackupCodec.importFromJson(legacyBlockOnlyJson)
+        assertEquals(AppSettings.NOTIF_THIRD_ACTION_BLOCK, importedLegacy.settings.notificationThirdAction)
+        assertTrue(importedLegacy.settings.notificationShowBlockAction)
     }
 
     @Test

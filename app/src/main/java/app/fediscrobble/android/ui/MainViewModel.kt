@@ -115,6 +115,15 @@ data class NotificationBlockRequest(
     val packageName: String,
 )
 
+data class NotificationShareRequest(
+    val artist: String,
+    val track: String,
+    val album: String,
+    val packageName: String,
+    val scrobbled: Boolean,
+    val committedScrobbleId: String?,
+)
+
 data class ReauthAccountMismatch(
     val currentHandle: String,
     val currentServerOrigin: String,
@@ -264,6 +273,9 @@ class MainViewModel(
 
     private val _notificationBlockRequest = MutableStateFlow<NotificationBlockRequest?>(null)
     val notificationBlockRequest: StateFlow<NotificationBlockRequest?> = _notificationBlockRequest.asStateFlow()
+
+    private val _notificationShareRequest = MutableStateFlow<NotificationShareRequest?>(null)
+    val notificationShareRequest: StateFlow<NotificationShareRequest?> = _notificationShareRequest.asStateFlow()
 
     // Wave 2 UI States
     private val _entityInfoState = MutableStateFlow(EntityInfoUiState())
@@ -423,6 +435,14 @@ class MainViewModel(
 
     fun clearNotificationBlockRequest() {
         _notificationBlockRequest.value = null
+    }
+
+    fun requestNotificationShare(request: NotificationShareRequest) {
+        _notificationShareRequest.value = request
+    }
+
+    fun clearNotificationShareRequest() {
+        _notificationShareRequest.value = null
     }
 
     fun startOneTapSignIn(serverInput: String, handleInput: String) {
@@ -1736,16 +1756,27 @@ class MainViewModel(
                     enabled = true,
                     paused = cur.scrobblingPaused,
                     loved = container.nowPlayingLoved.value,
-                    showBlockAction = cur.notificationShowBlockAction,
+                    thirdAction = cur.notificationThirdAction,
                     pendingCount = pendingCount.value,
                 )
             }
         }
     }
 
-    fun setNotificationShowBlockAction(showBlock: Boolean) {
+    fun setNotificationThirdAction(mode: String) {
         viewModelScope.launch {
-            container.settingsRepository.setNotificationShowBlockAction(showBlock)
+            container.settingsRepository.setNotificationThirdAction(mode)
+            val cur = container.settingsRepository.current()
+            if (cur.showOngoingNotification) {
+                container.ongoingNotificationManager.updateOnBackground(
+                    active = container.tracker.activeState.value,
+                    enabled = true,
+                    paused = cur.scrobblingPaused,
+                    loved = container.nowPlayingLoved.value,
+                    thirdAction = cur.notificationThirdAction,
+                    pendingCount = pendingCount.value,
+                )
+            }
         }
     }
 

@@ -1,5 +1,7 @@
 package app.fediscrobble.android.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -93,6 +95,7 @@ import app.fediscrobble.android.scrobble.TrackLoveKey
 import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
+import app.fediscrobble.android.ui.NotificationShareRequest
 import app.fediscrobble.android.ui.TurntableUiState
 import app.fediscrobble.android.ui.components.EqualizerBars
 import app.fediscrobble.android.ui.components.FixTagDialog
@@ -134,6 +137,8 @@ fun TurntableScreen(
     onConsumeNotificationEdit: () -> Unit = {},
     pendingNotificationBlock: NotificationBlockRequest? = null,
     onConsumeNotificationBlock: () -> Unit = {},
+    pendingNotificationShare: NotificationShareRequest? = null,
+    onConsumeNotificationShare: () -> Unit = {},
     onShowStaleTrackNotice: (String) -> Unit = {},
     onOpenHistory: () -> Unit = {},
     onOpenEntityInfo: (EntityLookupTarget) -> Unit = {},
@@ -189,6 +194,52 @@ fun TurntableScreen(
             packageName = req.packageName,
         )
         onConsumeNotificationBlock()
+    }
+
+    LaunchedEffect(pendingNotificationShare) {
+        val req = pendingNotificationShare ?: return@LaunchedEffect
+        val current = activeTrack
+        if (current != null &&
+            current.artist == req.artist &&
+            current.track == req.track &&
+            current.packageName == req.packageName
+        ) {
+            val committedId = current.committedScrobbleId?.takeIf { it.isNotBlank() }
+                ?: req.committedScrobbleId?.takeIf { it.isNotBlank() }
+            shareTarget = if (committedId != null) {
+                ShareTarget.RecentSpin(
+                    id = committedId,
+                    artist = current.artist,
+                    track = current.track,
+                )
+            } else {
+                ShareTarget.NowPlaying(
+                    artist = current.artist,
+                    track = current.track,
+                )
+            }
+        } else if (!req.committedScrobbleId.isNullOrBlank()) {
+            shareTarget = ShareTarget.RecentSpin(
+                id = req.committedScrobbleId,
+                artist = req.artist,
+                track = req.track,
+            )
+        } else {
+            val matchingSpin = recentSpins.firstOrNull {
+                it.artist.equals(req.artist, ignoreCase = true) &&
+                    it.track.equals(req.track, ignoreCase = true)
+            }
+            if (matchingSpin != null) {
+                shareTarget = ShareTarget.RecentSpin(
+                    id = matchingSpin.id,
+                    artist = matchingSpin.artist,
+                    track = matchingSpin.track,
+                )
+            } else {
+                onShowStaleTrackNotice("\"${req.track}\" has ended. Share it from Recent spins if needed.")
+            }
+        }
+        onConsumeNotificationShare()
     }
 
     Box(
@@ -644,6 +695,29 @@ fun TurntableScreen(
                 when (target) {
                     is ShareTarget.NowPlaying -> onShareActive(comment, postToMastodon, mastodonMode)
                     is ShareTarget.RecentSpin -> onShareRecent(target.id, comment, postToMastodon, mastodonMode)
+                }
+                shareTarget = null
+            },
+            onSystemShare = {
+                val origin = settings.serverOrigin.trimEnd('/')
+                val user = settings.username.trim()
+                val shareText = buildString {
+                    append("Listening to \"${target.track}\" by ${target.artist}")
+                    if (origin.isNotBlank() && user.isNotBlank()) {
+                        val encodedUser = Uri.encode(user)
+                        val url = when (target) {
+                            is ShareTarget.RecentSpin -> "$origin/users/$encodedUser/listens/${Uri.encode(target.id)}"
+                            is ShareTarget.NowPlaying -> "$origin/users/$encodedUser"
+                        }
+                        append("\n$url")
+                    }
+                }
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, shareText)
+                }
+                runCatching {
+                    context.startActivity(Intent.createChooser(shareIntent, "Share spin"))
                 }
                 shareTarget = null
             },

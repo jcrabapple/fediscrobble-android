@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.fediscrobble.android.MainActivity
 import app.fediscrobble.android.R
+import app.fediscrobble.android.data.AppSettings
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +79,8 @@ class OngoingNotificationManager internal constructor(
     private var cachedBlockPending: PendingIntent? = null
     private var cachedCancelKey: CancelIntentKey? = null
     private var cachedCancelPending: PendingIntent? = null
+    private var cachedShareKey: ShareIntentKey? = null
+    private var cachedSharePending: PendingIntent? = null
 
     private data class RenderedState(
         val packageName: String,
@@ -93,7 +96,7 @@ class OngoingNotificationManager internal constructor(
         val scrobbled: Boolean,
         val skipped: Boolean,
         val committedScrobbleId: String?,
-        val showBlockAction: Boolean,
+        val thirdAction: String,
     )
 
     private data class EditIntentKey(
@@ -127,12 +130,21 @@ class OngoingNotificationManager internal constructor(
         val packageName: String,
     )
 
+    private data class ShareIntentKey(
+        val artist: String,
+        val track: String,
+        val album: String,
+        val packageName: String,
+        val scrobbled: Boolean,
+        val committedScrobbleId: String?,
+    )
+
     suspend fun updateOnBackground(
         active: ActiveTrackUiState?,
         enabled: Boolean,
         paused: Boolean,
         loved: Boolean,
-        showBlockAction: Boolean,
+        thirdAction: String = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         pendingCount: Int = 0,
         largeIcon: Bitmap? = null,
     ) = withContext(dispatcher) {
@@ -141,7 +153,7 @@ class OngoingNotificationManager internal constructor(
             enabled = enabled,
             paused = paused,
             loved = loved,
-            showBlockAction = showBlockAction,
+            thirdAction = thirdAction,
             pendingCount = pendingCount,
             largeIcon = largeIcon,
         )
@@ -162,10 +174,11 @@ class OngoingNotificationManager internal constructor(
         enabled: Boolean,
         paused: Boolean,
         loved: Boolean,
-        showBlockAction: Boolean,
+        thirdAction: String = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         pendingCount: Int = 0,
         largeIcon: Bitmap? = null,
     ) {
+        val normalizedThirdAction = AppSettings.normalizeNotificationThirdAction(thirdAction)
         synchronized(lock) {
             if (!enabled || active == null || !hasPostNotificationsPermission()) {
                 cancelLocked()
@@ -175,7 +188,7 @@ class OngoingNotificationManager internal constructor(
                 active = active,
                 paused = paused,
                 loved = loved,
-                showBlockAction = showBlockAction,
+                thirdAction = normalizedThirdAction,
                 pendingCount = pendingCount,
             )
             if (isShowing && lastRenderedState == renderedState && largeIcon == null) {
@@ -185,7 +198,7 @@ class OngoingNotificationManager internal constructor(
                 active = active,
                 paused = paused,
                 loved = loved,
-                showBlockAction = showBlockAction,
+                thirdAction = normalizedThirdAction,
                 statusText = renderedState.statusText,
                 largeIcon = largeIcon,
             )
@@ -229,14 +242,14 @@ class OngoingNotificationManager internal constructor(
         active: ActiveTrackUiState,
         paused: Boolean,
         loved: Boolean,
-        showBlockAction: Boolean,
+        thirdAction: String = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         pendingCount: Int = 0,
     ): Notification = synchronized(lock) {
         buildNotificationLocked(
             active = active,
             paused = paused,
             loved = loved,
-            showBlockAction = showBlockAction,
+            thirdAction = AppSettings.normalizeNotificationThirdAction(thirdAction),
             statusText = formatStatusText(active, paused, pendingCount),
         )
     }
@@ -245,7 +258,7 @@ class OngoingNotificationManager internal constructor(
         active: ActiveTrackUiState,
         paused: Boolean,
         loved: Boolean,
-        showBlockAction: Boolean,
+        thirdAction: String,
         pendingCount: Int,
     ): RenderedState {
         val statusText = formatStatusText(active, paused, pendingCount)
@@ -266,7 +279,7 @@ class OngoingNotificationManager internal constructor(
             scrobbled = active.scrobbled,
             skipped = active.skipped,
             committedScrobbleId = active.committedScrobbleId,
-            showBlockAction = showBlockAction,
+            thirdAction = thirdAction,
         )
     }
 
@@ -274,7 +287,7 @@ class OngoingNotificationManager internal constructor(
         active: ActiveTrackUiState,
         paused: Boolean,
         loved: Boolean,
-        showBlockAction: Boolean,
+        thirdAction: String,
         statusText: String,
         largeIcon: Bitmap? = null,
     ): Notification {
@@ -314,13 +327,29 @@ class OngoingNotificationManager internal constructor(
             builder.setProgress(0, 0, false)
         }
 
-        // 3rd action slot: Block (when enabled) OR Cancel (only while pending)
-        if (showBlockAction) {
-            val blockPending = getOrCreateBlockPending(active)
-            builder.addAction(0, "Block", blockPending)
-        } else if (!active.scrobbled && !active.skipped) {
-            val cancelPending = getOrCreateCancelPending(active)
-            builder.addAction(0, "Cancel", cancelPending)
+        // 3rd action slot: Block, Always Share, or Cancel -> Share (default)
+        when (thirdAction) {
+            AppSettings.NOTIF_THIRD_ACTION_BLOCK -> {
+                val blockPending = getOrCreateBlockPending(active)
+                builder.addAction(0, "Block", blockPending)
+            }
+
+            AppSettings.NOTIF_THIRD_ACTION_SHARE -> {
+                if (!active.skipped) {
+                    val sharePending = getOrCreateSharePending(active)
+                    builder.addAction(0, "Share", sharePending)
+                }
+            }
+
+            else -> {
+                if (!active.scrobbled && !active.skipped) {
+                    val cancelPending = getOrCreateCancelPending(active)
+                    builder.addAction(0, "Cancel", cancelPending)
+                } else if (active.scrobbled && !active.skipped) {
+                    val sharePending = getOrCreateSharePending(active)
+                    builder.addAction(0, "Share", sharePending)
+                }
+            }
         }
 
         return builder.build()
@@ -459,9 +488,43 @@ class OngoingNotificationManager internal constructor(
         }
     }
 
+    private fun getOrCreateSharePending(active: ActiveTrackUiState): PendingIntent {
+        val key = ShareIntentKey(
+            artist = active.artist,
+            track = active.track,
+            album = active.album,
+            packageName = active.packageName,
+            scrobbled = active.scrobbled,
+            committedScrobbleId = active.committedScrobbleId,
+        )
+        if (cachedShareKey == key) {
+            cachedSharePending?.let { return it }
+        }
+        val shareIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_ACTIVE_SHARE, true)
+            putExtra(EXTRA_TARGET_ARTIST, active.artist)
+            putExtra(EXTRA_TARGET_TRACK, active.track)
+            putExtra(EXTRA_TARGET_ALBUM, active.album)
+            putExtra(EXTRA_TARGET_PACKAGE, active.packageName)
+            putExtra(EXTRA_TARGET_SCROBBLED, active.scrobbled)
+            putExtra(EXTRA_TARGET_COMMITTED_ID, active.committedScrobbleId)
+        }
+        return pendingIntentProvider.getActivity(
+            context,
+            REQ_SHARE,
+            shareIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        ).also {
+            cachedShareKey = key
+            cachedSharePending = it
+        }
+    }
+
     companion object {
         const val EXTRA_OPEN_ACTIVE_EDIT = "extra_open_active_edit"
         const val EXTRA_OPEN_BLOCK_CONFIRM = "extra_open_block_confirm"
+        const val EXTRA_OPEN_ACTIVE_SHARE = "extra_open_active_share"
         const val EXTRA_TARGET_ARTIST = "extra_target_artist"
         const val EXTRA_TARGET_TRACK = "extra_target_track"
         const val EXTRA_TARGET_ALBUM = "extra_target_album"
@@ -475,6 +538,7 @@ class OngoingNotificationManager internal constructor(
         private const val REQ_LOVE = 102
         private const val REQ_BLOCK = 103
         private const val REQ_CANCEL = 104
+        private const val REQ_SHARE = 105
 
         fun formatStatusText(
             active: ActiveTrackUiState,

@@ -11,6 +11,7 @@ import android.os.Looper
 import androidx.core.app.NotificationManagerCompat
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.SecureTokenStore
 import app.fediscrobble.android.data.SettingsRepository
 import app.fediscrobble.android.data.local.AppDatabase
@@ -82,34 +83,90 @@ class OngoingNotificationTest {
     )
 
     @Test
-    fun `pending notification has Edit, Love, Cancel and committed notification removes Cancel`() {
-        val pendingNotif = manager.buildNotification(
+    fun `third notification action supports cancel_or_share, share, and block across playback states`() {
+        // Default cancel_or_share: pending -> Cancel, scrobbled -> Share, skipped -> no 3rd action
+        val pendingDefault = manager.buildNotification(
             active = sampleTrack(scrobbled = false),
             paused = false,
             loved = false,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         )
         assertEquals(
             listOf("Edit", "Love", "Cancel"),
-            pendingNotif.actions.map { it.title.toString() },
+            pendingDefault.actions.map { it.title.toString() },
         )
 
-        val committedNotif = manager.buildNotification(
+        val committedDefault = manager.buildNotification(
             active = sampleTrack(scrobbled = true),
             paused = false,
             loved = true,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         )
         assertEquals(
-            listOf("Edit", "Unlove"),
-            committedNotif.actions.map { it.title.toString() },
+            listOf("Edit", "Unlove", "Share"),
+            committedDefault.actions.map { it.title.toString() },
+        )
+        val shareIntent = Shadows.shadowOf(committedDefault.actions[2].actionIntent).savedIntent
+        assertEquals(MainActivity::class.java.name, shareIntent.component?.className)
+        assertTrue(shareIntent.getBooleanExtra(OngoingNotificationManager.EXTRA_OPEN_ACTIVE_SHARE, false))
+        assertEquals("Boards of Canada", shareIntent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_ARTIST))
+        assertEquals("Roygbiv", shareIntent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_TRACK))
+        assertEquals("scrobble-1", shareIntent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_COMMITTED_ID))
+        assertTrue(shareIntent.getBooleanExtra(OngoingNotificationManager.EXTRA_TARGET_SCROBBLED, false))
+
+        val skippedDefault = manager.buildNotification(
+            active = sampleTrack(scrobbled = false, skipped = true),
+            paused = false,
+            loved = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
+        )
+        assertEquals(
+            listOf("Edit", "Love"),
+            skippedDefault.actions.map { it.title.toString() },
         )
 
+        // Always Share: pending -> Share, scrobbled -> Share, skipped -> no 3rd action
+        val pendingShare = manager.buildNotification(
+            active = sampleTrack(scrobbled = false),
+            paused = false,
+            loved = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_SHARE,
+        )
+        assertEquals(
+            listOf("Edit", "Love", "Share"),
+            pendingShare.actions.map { it.title.toString() },
+        )
+        val pendingShareIntent = Shadows.shadowOf(pendingShare.actions[2].actionIntent).savedIntent
+        assertFalse(pendingShareIntent.getBooleanExtra(OngoingNotificationManager.EXTRA_TARGET_SCROBBLED, true))
+
+        val committedShare = manager.buildNotification(
+            active = sampleTrack(scrobbled = true),
+            paused = false,
+            loved = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_SHARE,
+        )
+        assertEquals(
+            listOf("Edit", "Love", "Share"),
+            committedShare.actions.map { it.title.toString() },
+        )
+
+        val skippedShare = manager.buildNotification(
+            active = sampleTrack(scrobbled = false, skipped = true),
+            paused = false,
+            loved = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_SHARE,
+        )
+        assertEquals(
+            listOf("Edit", "Love"),
+            skippedShare.actions.map { it.title.toString() },
+        )
+
+        // Block: always shows Block
         val blockNotif = manager.buildNotification(
             active = sampleTrack(scrobbled = true),
             paused = false,
             loved = false,
-            showBlockAction = true,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_BLOCK,
         )
         assertEquals(
             listOf("Edit", "Love", "Block"),
@@ -151,7 +208,7 @@ class OngoingNotificationTest {
             enabled = true,
             paused = false,
             loved = false,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         )
         assertEquals(0, shadowNotif.allNotifications.size)
 
@@ -163,7 +220,7 @@ class OngoingNotificationTest {
             enabled = true,
             paused = false,
             loved = false,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         )
         assertEquals(1, shadowNotif.allNotifications.size)
 
@@ -172,7 +229,7 @@ class OngoingNotificationTest {
             enabled = false,
             paused = false,
             loved = false,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         )
         assertEquals(0, shadowNotif.allNotifications.size)
         assertEquals(1001, NotificationChannels.ONGOING_NOTIFICATION_ID)
@@ -274,7 +331,7 @@ class OngoingNotificationTest {
                 enabled = false,
                 paused = false,
                 loved = false,
-                showBlockAction = false,
+                thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
             )
         }
         recordedManager.cancel()
@@ -289,7 +346,7 @@ class OngoingNotificationTest {
             enabled = true,
             paused = false,
             loved = false,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         )
         assertEquals(1, notifyCount.get())
         assertEquals(4, createdPendingRequests.size)
@@ -301,7 +358,7 @@ class OngoingNotificationTest {
             enabled = true,
             paused = false,
             loved = false,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         )
         assertEquals(1, notifyCount.get())
         assertTrue(createdPendingRequests.isEmpty())
@@ -313,7 +370,7 @@ class OngoingNotificationTest {
             enabled = true,
             paused = false,
             loved = false,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         )
         assertEquals(2, notifyCount.get())
         assertTrue("Countdown tick must reuse all cached PendingIntents", createdPendingRequests.isEmpty())
@@ -330,7 +387,7 @@ class OngoingNotificationTest {
             enabled = true,
             paused = false,
             loved = true,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         )
         assertEquals(3, notifyCount.get())
         assertEquals(1, createdPendingRequests.size)
@@ -348,12 +405,14 @@ class OngoingNotificationTest {
             enabled = true,
             paused = false,
             loved = true,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
             pendingCount = 1,
         )
         assertEquals(4, notifyCount.get())
-        // scrobbled + committedScrobbleId changed -> Edit and Love rebuilt (2 IPCs)
-        assertEquals(2, createdPendingRequests.size)
+        // scrobbled + committedScrobbleId changed -> Edit, Love, and Share (replacing Cancel) built (3 IPCs)
+        assertEquals(3, createdPendingRequests.size)
+        val n4 = postedNotifications[3]
+        assertEquals("Share", n4.actions[2].title.toString())
         createdPendingRequests.clear()
 
         recordedManager.update(
@@ -361,7 +420,7 @@ class OngoingNotificationTest {
             enabled = true,
             paused = false,
             loved = true,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
             pendingCount = 2, // still "Offline · queued"
         )
         assertEquals(4, notifyCount.get())
@@ -373,11 +432,12 @@ class OngoingNotificationTest {
             enabled = true,
             paused = false,
             loved = true,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
             pendingCount = 0,
         )
         assertEquals(5, notifyCount.get())
         assertTrue(createdPendingRequests.isEmpty())
+        assertSame(n4.actions[2].actionIntent, postedNotifications[4].actions[2].actionIntent) // Share reused
 
         // Disabling cancels exactly once; repeated disables do not emit extra cancel() IPCs
         recordedManager.update(
@@ -385,14 +445,14 @@ class OngoingNotificationTest {
             enabled = false,
             paused = false,
             loved = true,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         )
         recordedManager.update(
             active = settled,
             enabled = false,
             paused = false,
             loved = true,
-            showBlockAction = false,
+            thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
         )
         assertEquals(1, cancelCount.get())
     }
@@ -416,7 +476,7 @@ class OngoingNotificationTest {
                 enabled = true,
                 paused = false,
                 loved = false,
-                showBlockAction = false,
+                thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
             )
         }
         NotificationChannels.ensureCreated(context)
@@ -499,7 +559,7 @@ class OngoingNotificationTest {
                         enabled = true,
                         paused = false,
                         loved = false,
-                        showBlockAction = false,
+                        thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
                     )
                 }
             },
@@ -512,7 +572,7 @@ class OngoingNotificationTest {
                     enabled = true,
                     paused = false,
                     loved = true,
-                    showBlockAction = false,
+                    thirdAction = AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
                 )
             },
         )

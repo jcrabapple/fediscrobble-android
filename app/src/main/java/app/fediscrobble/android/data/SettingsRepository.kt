@@ -47,6 +47,7 @@ data class AppSettings(
     val pendingAuthOrigin: String? = null,
     // Wave 1 preferences
     val showOngoingNotification: Boolean = false,
+    val notificationThirdAction: String = NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
     val notificationShowBlockAction: Boolean = false,
     val promptNewMediaApps: Boolean = true,
     val recognitionScrobblingEnabled: Boolean = false,
@@ -94,6 +95,20 @@ data class AppSettings(
         const val ALBUM_SOURCE_LOCAL_ONLY = "local_only"
         const val ALBUM_SOURCE_MUSICBRAINZ = "local_musicbrainz"
         const val ALBUM_SOURCE_MUSICBRAINZ_ITUNES = "local_musicbrainz_itunes"
+        const val NOTIF_THIRD_ACTION_CANCEL_OR_SHARE = "cancel_or_share"
+        const val NOTIF_THIRD_ACTION_SHARE = "share"
+        const val NOTIF_THIRD_ACTION_BLOCK = "block"
+
+        fun normalizeNotificationThirdAction(
+            raw: String?,
+            legacyShowBlock: Boolean = false,
+        ): String = when (raw) {
+            NOTIF_THIRD_ACTION_CANCEL_OR_SHARE,
+            NOTIF_THIRD_ACTION_SHARE,
+            NOTIF_THIRD_ACTION_BLOCK,
+            -> raw
+            else -> if (legacyShowBlock) NOTIF_THIRD_ACTION_BLOCK else NOTIF_THIRD_ACTION_CANCEL_OR_SHARE
+        }
     }
 }
 
@@ -129,6 +144,7 @@ class SettingsRepository(private val context: Context) {
 
         // Wave 1
         val SHOW_ONGOING_NOTIFICATION = booleanPreferencesKey("show_ongoing_notification")
+        val NOTIFICATION_THIRD_ACTION = stringPreferencesKey("notification_third_action")
         val NOTIFICATION_SHOW_BLOCK_ACTION = booleanPreferencesKey("notification_show_block_action")
         val PROMPT_NEW_MEDIA_APPS = booleanPreferencesKey("prompt_new_media_apps")
         val RECOGNITION_SCROBBLING_ENABLED = booleanPreferencesKey("recognition_scrobbling_enabled")
@@ -160,6 +176,10 @@ class SettingsRepository(private val context: Context) {
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+        val notificationThirdAction = AppSettings.normalizeNotificationThirdAction(
+            raw = prefs[Keys.NOTIFICATION_THIRD_ACTION],
+            legacyShowBlock = prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] ?: false,
+        )
         AppSettings(
             serverOrigin = prefs[Keys.SERVER_ORIGIN] ?: AppSettings.DEFAULT_ORIGIN,
             username = prefs[Keys.USERNAME].orEmpty(),
@@ -191,7 +211,8 @@ class SettingsRepository(private val context: Context) {
             pendingPkceState = prefs[Keys.PENDING_PKCE_STATE],
             pendingAuthOrigin = prefs[Keys.PENDING_AUTH_ORIGIN],
             showOngoingNotification = prefs[Keys.SHOW_ONGOING_NOTIFICATION] ?: false,
-            notificationShowBlockAction = prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] ?: false,
+            notificationThirdAction = notificationThirdAction,
+            notificationShowBlockAction = notificationThirdAction == AppSettings.NOTIF_THIRD_ACTION_BLOCK,
             promptNewMediaApps = prefs[Keys.PROMPT_NEW_MEDIA_APPS] ?: true,
             recognitionScrobblingEnabled = prefs[Keys.RECOGNITION_SCROBBLING_ENABLED] ?: false,
             recognitionEnabledPackages = prefs[Keys.RECOGNITION_ENABLED_PACKAGES] ?: emptySet(),
@@ -408,10 +429,19 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun setNotificationShowBlockAction(showBlock: Boolean) {
+    suspend fun setNotificationThirdAction(mode: String) {
+        val normalized = AppSettings.normalizeNotificationThirdAction(mode)
         context.settingsDataStore.edit { prefs ->
-            prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] = showBlock
+            prefs[Keys.NOTIFICATION_THIRD_ACTION] = normalized
+            prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] = normalized == AppSettings.NOTIF_THIRD_ACTION_BLOCK
         }
+    }
+
+    suspend fun setNotificationShowBlockAction(showBlock: Boolean) {
+        setNotificationThirdAction(
+            if (showBlock) AppSettings.NOTIF_THIRD_ACTION_BLOCK
+            else AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE
+        )
     }
 
     suspend fun setPromptNewMediaApps(enabled: Boolean) {
@@ -583,7 +613,13 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.AUTO_FETCH_MISSING_ALBUM] = restored.autoFetchMissingAlbum
             prefs[Keys.ALBUM_LOOKUP_SOURCE] = normalizeAlbumLookupSource(restored.albumLookupSource)
             prefs[Keys.SHOW_ONGOING_NOTIFICATION] = restored.showOngoingNotification
-            prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] = restored.notificationShowBlockAction
+            val normalizedThirdAction = AppSettings.normalizeNotificationThirdAction(
+                raw = restored.notificationThirdAction,
+                legacyShowBlock = restored.notificationShowBlockAction,
+            )
+            prefs[Keys.NOTIFICATION_THIRD_ACTION] = normalizedThirdAction
+            prefs[Keys.NOTIFICATION_SHOW_BLOCK_ACTION] =
+                normalizedThirdAction == AppSettings.NOTIF_THIRD_ACTION_BLOCK
             prefs[Keys.PROMPT_NEW_MEDIA_APPS] = restored.promptNewMediaApps
             prefs[Keys.RECOGNITION_SCROBBLING_ENABLED] = restored.recognitionScrobblingEnabled
             prefs[Keys.RECOGNITION_ENABLED_PACKAGES] = restored.recognitionEnabledPackages
@@ -702,6 +738,7 @@ data class RestorableSettings(
     val autoFetchMissingAlbum: Boolean = false,
     val albumLookupSource: String = AppSettings.ALBUM_SOURCE_MUSICBRAINZ,
     val showOngoingNotification: Boolean = false,
+    val notificationThirdAction: String? = null,
     val notificationShowBlockAction: Boolean = false,
     val promptNewMediaApps: Boolean = true,
     val recognitionScrobblingEnabled: Boolean = false,

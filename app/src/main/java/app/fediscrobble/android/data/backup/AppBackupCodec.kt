@@ -59,6 +59,7 @@ data class BackupSettingsDto(
     @SerialName("auto_fetch_missing_album") val autoFetchMissingAlbum: Boolean = false,
     @SerialName("album_lookup_source") val albumLookupSource: String = AppSettings.ALBUM_SOURCE_MUSICBRAINZ,
     @SerialName("show_ongoing_notification") val showOngoingNotification: Boolean = false,
+    @SerialName("notification_third_action") val notificationThirdAction: String? = null,
     @SerialName("notification_show_block_action") val notificationShowBlockAction: Boolean = false,
     @SerialName("prompt_new_media_apps") val promptNewMediaApps: Boolean = true,
     @SerialName("recognition_scrobbling_enabled") val recognitionScrobblingEnabled: Boolean = false,
@@ -154,7 +155,14 @@ object AppBackupCodec {
                 autoFetchMissingAlbum = settings.autoFetchMissingAlbum,
                 albumLookupSource = SettingsRepository.normalizeAlbumLookupSource(settings.albumLookupSource),
                 showOngoingNotification = settings.showOngoingNotification,
-                notificationShowBlockAction = settings.notificationShowBlockAction,
+                notificationThirdAction = AppSettings.normalizeNotificationThirdAction(
+                    raw = settings.notificationThirdAction,
+                    legacyShowBlock = settings.notificationShowBlockAction,
+                ),
+                notificationShowBlockAction = AppSettings.normalizeNotificationThirdAction(
+                    raw = settings.notificationThirdAction,
+                    legacyShowBlock = settings.notificationShowBlockAction,
+                ) == AppSettings.NOTIF_THIRD_ACTION_BLOCK,
                 promptNewMediaApps = settings.promptNewMediaApps,
                 recognitionScrobblingEnabled = settings.recognitionScrobblingEnabled,
                 recognitionEnabledPackages = settings.recognitionEnabledPackages.sorted(),
@@ -328,7 +336,14 @@ object AppBackupCodec {
             autoFetchMissingAlbum = s.autoFetchMissingAlbum,
             albumLookupSource = SettingsRepository.normalizeAlbumLookupSource(s.albumLookupSource),
             showOngoingNotification = s.showOngoingNotification,
-            notificationShowBlockAction = s.notificationShowBlockAction,
+            notificationThirdAction = AppSettings.normalizeNotificationThirdAction(
+                raw = s.notificationThirdAction,
+                legacyShowBlock = s.notificationShowBlockAction,
+            ),
+            notificationShowBlockAction = AppSettings.normalizeNotificationThirdAction(
+                raw = s.notificationThirdAction,
+                legacyShowBlock = s.notificationShowBlockAction,
+            ) == AppSettings.NOTIF_THIRD_ACTION_BLOCK,
             promptNewMediaApps = s.promptNewMediaApps,
             recognitionScrobblingEnabled = s.recognitionScrobblingEnabled,
             recognitionEnabledPackages = s.recognitionEnabledPackages

@@ -758,7 +758,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             enabled = latestSettings.showOngoingNotification,
             paused = latestSettings.scrobblingPaused,
             loved = latestLoved,
-            showBlockAction = latestSettings.notificationShowBlockAction,
+            thirdAction = latestSettings.notificationThirdAction,
             pendingCount = latestPendingCount,
         )
     }

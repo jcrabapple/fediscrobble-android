@@ -60,7 +60,7 @@ class OngoingNotificationActionReceiver : BroadcastReceiver() {
                         enabled = settings.showOngoingNotification,
                         paused = settings.scrobblingPaused,
                         loved = container.nowPlayingLoved.value,
-                        showBlockAction = settings.notificationShowBlockAction,
+                        thirdAction = settings.notificationThirdAction,
                     )
                 }
             }
@@ -106,7 +106,7 @@ class OngoingNotificationActionReceiver : BroadcastReceiver() {
                             enabled = settings.showOngoingNotification,
                             paused = settings.scrobblingPaused,
                             loved = nextLoved,
-                            showBlockAction = settings.notificationShowBlockAction,
+                            thirdAction = settings.notificationThirdAction,
                         )
                     }
                 }

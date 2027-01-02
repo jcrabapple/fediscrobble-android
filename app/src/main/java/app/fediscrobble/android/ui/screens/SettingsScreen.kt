@@ -122,7 +122,7 @@ fun SettingsScreen(
     onOpenAutomation: () -> Unit = {},
     onOpenNetworkProxy: () -> Unit = {},
     onToggleOngoingNotification: (Boolean) -> Unit = {},
-    onToggleNotificationShowBlock: (Boolean) -> Unit = {},
+    onSelectNotificationThirdAction: (String) -> Unit = {},
     onTogglePromptNewMediaApps: (Boolean) -> Unit = {},
     onToggleSyncPlayerRating: (Boolean) -> Unit = {},
     onToggleSyncPlayerUnlove: (Boolean) -> Unit = {},
@@ -749,7 +749,7 @@ fun SettingsScreen(
                     ) {
                         SettingsSwitchRow(
                             title = "Ongoing scrobble notification",
-                            subtitle = "Show live track progress with Edit, Love, and Cancel/Block actions",
+                            subtitle = "Show live track progress with Edit, Love, and Share/Cancel/Block actions",
                             checked = settings.showOngoingNotification,
                             onCheckedChange = { onToggleOngoingNotification(!settings.showOngoingNotification) },
                         )
@@ -767,12 +767,44 @@ fun SettingsScreen(
                         }
                         if (settings.showOngoingNotification) {
                             HorizontalDivider(color = FediColors.Line)
-                            SettingsSwitchRow(
-                                title = "Show Block button instead of Cancel",
-                                subtitle = "Android caps notifications at 3 actions (Edit, Love, Cancel or Block)",
-                                checked = settings.notificationShowBlockAction,
-                                onCheckedChange = { onToggleNotificationShowBlock(!settings.notificationShowBlockAction) },
-                            )
+                            val thirdActionExplanation = when (settings.notificationThirdAction) {
+                                AppSettings.NOTIF_THIRD_ACTION_SHARE ->
+                                    "Always shows Share alongside Edit and Love"
+                                AppSettings.NOTIF_THIRD_ACTION_BLOCK ->
+                                    "Shows Block alongside Edit and Love"
+                                else ->
+                                    "Shows Cancel while pending, then Share once scrobbled"
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Third notification button",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    text = thirdActionExplanation,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Muted,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf(
+                                        AppSettings.NOTIF_THIRD_ACTION_CANCEL_OR_SHARE to "Cancel → Share",
+                                        AppSettings.NOTIF_THIRD_ACTION_SHARE to "Always Share",
+                                        AppSettings.NOTIF_THIRD_ACTION_BLOCK to "Block",
+                                    ).forEach { (mode, label) ->
+                                        FilterChip(
+                                            selected = settings.notificationThirdAction == mode,
+                                            onClick = { onSelectNotificationThirdAction(mode) },
+                                            label = { Text(label) },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                         HorizontalDivider(color = FediColors.Line)
                         SettingsSwitchRow(

@@ -90,6 +90,7 @@ import app.fediscrobble.android.ui.FeedbackSeverity
 import app.fediscrobble.android.ui.MainViewModel
 import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
+import app.fediscrobble.android.ui.NotificationShareRequest
 import app.fediscrobble.android.ui.components.FEEDBACK_AUTO_DISMISS_MS
 import app.fediscrobble.android.ui.components.FloatingFeedbackOverlay
 import app.fediscrobble.android.ui.components.ListenerFixItSheet
@@ -252,6 +253,19 @@ class MainActivity : ComponentActivity() {
                     packageName = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_PACKAGE).orEmpty(),
                 )
             )
+        } else if (intent.getBooleanExtra(OngoingNotificationManager.EXTRA_OPEN_ACTIVE_SHARE, false)) {
+            intent.removeExtra(OngoingNotificationManager.EXTRA_OPEN_ACTIVE_SHARE)
+            requestedTabFromIntent = MainTab.TURNTABLE
+            viewModel.requestNotificationShare(
+                NotificationShareRequest(
+                    artist = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_ARTIST).orEmpty(),
+                    track = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_TRACK).orEmpty(),
+                    album = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_ALBUM).orEmpty(),
+                    packageName = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_PACKAGE).orEmpty(),
+                    scrobbled = intent.getBooleanExtra(OngoingNotificationManager.EXTRA_TARGET_SCROBBLED, false),
+                    committedScrobbleId = intent.getStringExtra(OngoingNotificationManager.EXTRA_TARGET_COMMITTED_ID),
+                )
+            )
         } else if (intent.hasExtra(DigestSchedulePlanner.EXTRA_OPEN_CHARTS_REPORT)) {
             val reportPeriod = intent.getStringExtra(DigestSchedulePlanner.EXTRA_OPEN_CHARTS_REPORT) ?: "week"
             intent.removeExtra(DigestSchedulePlanner.EXTRA_OPEN_CHARTS_REPORT)
@@ -342,6 +356,7 @@ internal fun FediScrobbleRoot(
     val batteryUnrestricted by viewModel.batteryUnrestricted.collectAsState()
     val pendingNotifEdit by viewModel.notificationEditRequest.collectAsState()
     val pendingNotifBlock by viewModel.notificationBlockRequest.collectAsState()
+    val pendingNotifShare by viewModel.notificationShareRequest.collectAsState()
 
     val entityInfoState by viewModel.entityInfoState.collectAsState()
     val historyState by viewModel.historyState.collectAsState()
@@ -576,8 +591,8 @@ internal fun FediScrobbleRoot(
         }
     }
 
-    LaunchedEffect(pendingNotifEdit, pendingNotifBlock) {
-        if (pendingNotifEdit != null || pendingNotifBlock != null) {
+    LaunchedEffect(pendingNotifEdit, pendingNotifBlock, pendingNotifShare) {
+        if (pendingNotifEdit != null || pendingNotifBlock != null || pendingNotifShare != null) {
             showSettings = false
             showReauthSheet = false
             showSearch = false
@@ -924,7 +939,7 @@ internal fun FediScrobbleRoot(
                         ) { viewModel.setShowOngoingNotification(true) }
                     }
                 },
-                onToggleNotificationShowBlock = viewModel::setNotificationShowBlockAction,
+                onSelectNotificationThirdAction = viewModel::setNotificationThirdAction,
                 onTogglePromptNewMediaApps = { enable ->
                     if (!enable) {
                         viewModel.setPromptNewMediaApps(false)
@@ -1133,6 +1148,8 @@ internal fun FediScrobbleRoot(
                                 onConsumeNotificationEdit = viewModel::clearNotificationEditRequest,
                                 pendingNotificationBlock = pendingNotifBlock,
                                 onConsumeNotificationBlock = viewModel::clearNotificationBlockRequest,
+                                pendingNotificationShare = pendingNotifShare,
+                                onConsumeNotificationShare = viewModel::clearNotificationShareRequest,
                                 onShowStaleTrackNotice = { msg -> viewModel.emitFeedback(msg) },
                                 onOpenHistory = { showHistory = true },
                                 onOpenEntityInfo = viewModel::openEntityInfo,
