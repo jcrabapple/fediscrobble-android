@@ -25,6 +25,7 @@ import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.data.remote.ApiException
 import app.fediscrobble.android.data.remote.FollowingActorDto
 import app.fediscrobble.android.data.remote.MobileListenDto
+import app.fediscrobble.android.data.remote.ObsessionDto
 import app.fediscrobble.android.data.remote.ProxyClientFactory
 import app.fediscrobble.android.data.remote.ProxyValidationResult
 import app.fediscrobble.android.data.remote.UpsertRemoteEditRuleRequest
@@ -54,6 +55,7 @@ import app.fediscrobble.android.ui.widget.WidgetRefreshWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,6 +93,7 @@ data class TurntableUiState(
     val authBusy: Boolean = false,
     val nowPlayingCoverUrl: String? = null,
     val nowPlayingLoved: Boolean = false,
+    val activeObsession: ObsessionDto? = null,
 )
 
 data class NotificationEditRequest(
@@ -279,6 +282,7 @@ class MainViewModel(
     )
 
     private var collageJob: Job? = null
+    private var historySearchJob: Job? = null
     private var collageGeneration: Long = 0L
     private var chartsJob: Job? = null
     private var chartsGeneration: Long = 0L
@@ -415,9 +419,9 @@ class MainViewModel(
                 container.api.discoverServer(serverInput)
                 val normalizedOrigin = container.api.normalizeServerOrigin(serverInput)
                 val pkce = PkceHelper.startSession(normalizedOrigin)
-                container.settingsRepository.savePendingPkce(
+                container.tokenStore.savePendingPkceVerifier(pkce.verifier)
+                container.settingsRepository.savePendingPkceStateOnly(
                     origin = normalizedOrigin,
-                    verifier = pkce.verifier,
                     state = pkce.state,
                 )
                 val url = PkceHelper.buildAuthorizationUrl(pkce, handleInput)
@@ -439,7 +443,7 @@ class MainViewModel(
             clearFeedback()
             try {
                 val cur = container.settingsRepository.current()
-                val verifier = cur.pendingPkceVerifier
+                val verifier = container.tokenStore.getPendingPkceVerifier() ?: cur.pendingPkceVerifier
                 val expectedState = cur.pendingPkceState
                 val origin = cur.pendingAuthOrigin
 
@@ -453,6 +457,7 @@ class MainViewModel(
 
                 when (val parsed = PkceHelper.parseCallbackUri(uriString, expectedState)) {
                     is AuthCallbackResult.Failure -> {
+                        container.tokenStore.clearPendingPkceVerifier()
                         container.settingsRepository.clearPendingPkce()
                         emitFeedback(
                             message = parsed.reason,
@@ -467,6 +472,7 @@ class MainViewModel(
                             codeVerifier = verifier,
                             deviceName = deviceName,
                         )
+                        container.tokenStore.clearPendingPkceVerifier()
                         container.settingsRepository.clearPendingPkce()
                         completeAuthenticatedAccount(
                             previous = cur,
@@ -814,6 +820,7 @@ class MainViewModel(
                 _uiState.value = _uiState.value.copy(
                     nowPlayingCoverUrl = home.nowPlaying?.coverUrl,
                     nowPlayingLoved = npLoved,
+                    activeObsession = home.activeObsession,
                 )
                 cacheRecentSpins(home.recentSpins.mapIndexed { idx, spin ->
                     val pendingLove = pendingLovesByKey[TrackLoveKey.of(spin.artist, spin.track)]
@@ -858,8 +865,9 @@ class MainViewModel(
                     artist = active.artist,
                     track = active.track,
                     album = active.album,
-                    recordingMsid = active.committedScrobbleId,
+                    recordingMsid = active.committedScrobbleId ?: active.nowPlayingMsid,
                     loved = nextLoved,
+                    visibilityOverride = if (active.privateOverride) "followers" else null,
                 )
             ) {
                 is LoveSyncResult.Synced -> {
@@ -951,6 +959,28 @@ class MainViewModel(
 
             val scrobbleId = active.committedScrobbleId
             if (scrobbleId.isNullOrBlank()) {
+                val pending = container.database.pendingScrobbleDao().findByStartedAtAndPackage(
+                    listenedAtEpochSec = active.startedAtEpochSec,
+                    sourcePackage = active.packageName,
+                )
+                if (pending != null) {
+                    container.database.pendingScrobbleDao().updateMetadataAndReset(
+                        id = pending.id,
+                        artist = cleanArtist,
+                        track = cleanTrack,
+                        album = cleanAlbum,
+                    )
+                    container.tracker.editCurrent(cleanArtist, cleanTrack, cleanAlbum)
+                    container.enqueueSync()
+                    emitFeedback(
+                        if (rememberRule) {
+                            "Updated queued spin and saved rule for future plays"
+                        } else {
+                            "Updated queued spin before syncing"
+                        }
+                    )
+                    return@launch
+                }
                 emitFeedback(
                     message = if (rememberRule) {
                         "Saved rule for future plays. Wait for sync to edit this committed spin."
@@ -1226,6 +1256,9 @@ class MainViewModel(
                         val targetId = if (entity.id > 0L) entity.id else savedId
                         container.database.regexTagRuleDao().setRemoteRuleId(targetId, remote.id)
                     } catch (err: ApiException) {
+                        if (err.isAuthError) {
+                            container.settingsRepository.setAuthExpired(true)
+                        }
                         if (err.statusCode == 404) {
                             syncNote = " This server does not support synced rules. The rule is saved on this device only."
                         }
@@ -1329,6 +1362,9 @@ class MainViewModel(
                     }
                 )
             } catch (err: ApiException) {
+                if (err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 emitFeedback(
                     message = if (err.statusCode == 404) {
                         "This server does not support synced rules. Rules stay saved on this device only."
@@ -1504,6 +1540,11 @@ class MainViewModel(
                     AppBackupCodec.importFromJson(rawJson)
                 }
                 container.settingsRepository.applyRestoredPreferences(parsed.settings)
+                container.refreshProxyClientFromSettings()
+                DigestSchedulePlanner.syncSchedule(
+                    container.appContext,
+                    container.settingsRepository.current(),
+                )
                 if (replaceExisting) {
                     container.database.playerRuleDao().replaceAll(parsed.playerRules)
                     container.database.simpleTagRuleDao().replaceAll(parsed.simpleRules)
@@ -1833,6 +1874,7 @@ class MainViewModel(
                     visibility = cur.defaultVisibility,
                 )
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false, activeObsession = active)
+                _uiState.value = _uiState.value.copy(activeObsession = active)
             }.onFailure {
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
             }
@@ -1847,6 +1889,7 @@ class MainViewModel(
             runCatching {
                 container.api.clearObsession(cur.serverOrigin, token)
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false, activeObsession = null)
+                _uiState.value = _uiState.value.copy(activeObsession = null)
             }.onFailure {
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
             }
@@ -1948,9 +1991,10 @@ class MainViewModel(
                     token = token,
                     username = cur.username,
                     limit = 50,
-                    offset = if (isJumpMode) 0 else st.nextOffset,
-                    maxTs = if (isJumpMode) st.nextMaxTs else null,
-                    minTs = if (isJumpMode) st.jumpMinEpochSec else null,
+                    offset = st.nextOffset,
+                    maxTs = if (isJumpMode) st.jumpMaxExclusiveEpochSec else null,
+                    minTs = if (isJumpMode) (st.jumpMinEpochSec?.minus(1L)?.coerceAtLeast(1L)) else null,
+                    query = st.filterQuery,
                 )
                 if (historyGeneration == baseHistoryGeneration && historyLoadMoreGeneration == generation) {
                     val merged = (_historyState.value.items + page.items).distinctBy { "${it.id}_${it.listenedAt}" }
@@ -1966,6 +2010,9 @@ class MainViewModel(
                 throw ce
             } catch (err: Throwable) {
                 if (historyGeneration == baseHistoryGeneration && historyLoadMoreGeneration == generation) {
+                    if (err is ApiException && err.isAuthError) {
+                        container.settingsRepository.setAuthExpired(true)
+                    }
                     _historyState.value = _historyState.value.copy(
                         loadingMore = false,
                         error = err.message ?: "Could not load older plays.",
@@ -2016,15 +2063,19 @@ class MainViewModel(
                     token = token,
                     username = cur.username,
                     limit = 100,
+                    offset = 0,
                     maxTs = maxExclSec,
                     minTs = (minSec - 1L).coerceAtLeast(1L),
+                    query = _historyState.value.filterQuery,
                 )
                 if (historyGeneration == generation) {
                     _historyState.value = _historyState.value.copy(
                         items = page.items,
                         loading = false,
                         hasMore = page.hasMore,
+                        nextOffset = page.nextOffset,
                         nextMaxTs = page.nextMaxTs,
+                        total = page.total,
                         error = null,
                     )
                 }
@@ -2032,6 +2083,9 @@ class MainViewModel(
                 throw ce
             } catch (err: Throwable) {
                 if (historyGeneration == generation) {
+                    if (err is ApiException && err.isAuthError) {
+                        container.settingsRepository.setAuthExpired(true)
+                    }
                     _historyState.value = _historyState.value.copy(
                         loading = false,
                         error = err.message ?: "Date jump failed.",
@@ -2043,6 +2097,39 @@ class MainViewModel(
 
     fun setHistoryFilterQuery(q: String) {
         _historyState.value = _historyState.value.copy(filterQuery = q)
+        historySearchJob?.cancel()
+        historySearchJob = viewModelScope.launch {
+            delay(350L)
+            val st = _historyState.value
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            val isJumpMode = st.jumpMaxExclusiveEpochSec != null
+            runCatching {
+                val page = container.api.fetchListensPage(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    username = cur.username,
+                    limit = if (isJumpMode) 100 else 50,
+                    offset = 0,
+                    maxTs = if (isJumpMode) st.jumpMaxExclusiveEpochSec else null,
+                    minTs = if (isJumpMode) (st.jumpMinEpochSec?.minus(1L)?.coerceAtLeast(1L)) else null,
+                    query = q,
+                )
+                _historyState.value = _historyState.value.copy(
+                    items = page.items,
+                    loading = false,
+                    hasMore = page.hasMore,
+                    nextOffset = page.nextOffset,
+                    nextMaxTs = page.nextMaxTs,
+                    total = page.total,
+                    error = null,
+                )
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+            }
+        }
     }
 
     fun toggleHistorySpinLove(item: MobileListenDto) {
@@ -2092,16 +2179,39 @@ class MainViewModel(
         }
     }
 
-    fun editHistorySpin(item: MobileListenDto, artist: String, track: String, album: String) {
+    fun editHistorySpin(
+        item: MobileListenDto,
+        artist: String,
+        track: String,
+        album: String,
+        albumArtist: String? = null,
+        rememberRule: Boolean = false,
+        applyToMatching: Boolean = false,
+    ) {
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken() ?: return@launch
             runCatching {
-                val updated = container.api.updateScrobble(cur.serverOrigin, token, item.id, artist.trim(), track.trim(), album.trim())
+                val updated = container.api.updateScrobble(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    scrobbleId = item.id,
+                    artist = artist.trim(),
+                    track = track.trim(),
+                    album = album.trim(),
+                    albumArtist = albumArtist,
+                    rememberRule = rememberRule.takeIf { it },
+                    applyToMatching = applyToMatching.takeIf { it },
+                )
                 _historyState.value = _historyState.value.copy(
                     items = _historyState.value.items.map {
                         if (it.id == item.id) {
-                            it.copy(artist = updated.artist, track = updated.track, album = updated.album)
+                            it.copy(
+                                artist = updated.artist,
+                                track = updated.track,
+                                album = updated.album,
+                                albumArtist = updated.albumArtist,
+                            )
                         } else {
                             it
                         }
@@ -2116,7 +2226,7 @@ class MainViewModel(
                     message = err.message ?: "Could not update scrobble",
                     severity = FeedbackSeverity.ERROR,
                     actionLabel = "Retry",
-                    onAction = { editHistorySpin(item, artist, track, album) },
+                    onAction = { editHistorySpin(item, artist, track, album, albumArtist, rememberRule, applyToMatching) },
                 )
             }
         }
@@ -2449,6 +2559,128 @@ class MainViewModel(
         }
     }
 
+    fun followActor(target: String) {
+        val cleaned = target.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.followActor(cur.serverOrigin, token, cleaned)
+            }.onSuccess { res ->
+                val stateMsg = if (res.state == "pending") "Follow request sent to ${res.targetHandle.ifBlank { cleaned }}" else "Now following ${res.targetHandle.ifBlank { cleaned }}"
+                emitFeedback(stateMsg)
+                loadFriends()
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                emitFeedback(err.message ?: "Could not follow listener", FeedbackSeverity.ERROR)
+            }
+        }
+    }
+
+    fun unfollowActor(followId: String) {
+        if (followId.isBlank()) return
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.unfollowActor(cur.serverOrigin, token, followId)
+            }.onSuccess {
+                emitFeedback("Unfollowed listener")
+                loadFriends()
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                emitFeedback(err.message ?: "Could not unfollow listener", FeedbackSeverity.ERROR)
+            }
+        }
+    }
+
+    fun approveFollowRequest(followId: String) {
+        if (followId.isBlank()) return
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.approveFollowRequest(cur.serverOrigin, token, followId)
+            }.onSuccess {
+                emitFeedback("Follow request approved")
+                loadFriends()
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                emitFeedback(err.message ?: "Could not approve request", FeedbackSeverity.ERROR)
+            }
+        }
+    }
+
+    fun rejectFollowRequest(followId: String) {
+        if (followId.isBlank()) return
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.rejectFollowRequest(cur.serverOrigin, token, followId)
+            }.onSuccess {
+                emitFeedback("Follow request declined")
+                loadFriends()
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                emitFeedback(err.message ?: "Could not decline request", FeedbackSeverity.ERROR)
+            }
+        }
+    }
+
+    fun postCollageToFediverse(caption: String, postToMastodon: Boolean, mastodonMode: String) {
+        val spec = _collageState.value.spec
+        if (spec.category != "albums") {
+            emitFeedback("Server Fediverse posting supports album collages only.", FeedbackSeverity.INFO)
+            return
+        }
+        _collageState.value = _collageState.value.copy(posting = true)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: run {
+                _collageState.value = _collageState.value.copy(posting = false)
+                return@launch
+            }
+            runCatching {
+                container.api.postCollage(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    size = spec.clampedGridSize,
+                    period = spec.period,
+                    showLabels = spec.showLabels,
+                    caption = caption,
+                    postToMastodon = postToMastodon,
+                    mastodonMode = mastodonMode,
+                )
+            }.onSuccess { res ->
+                _collageState.value = _collageState.value.copy(posting = false)
+                val msg = when {
+                    res.mastodonUrl != null ->
+                        if (mastodonMode == "boost") "Posted collage & boosted on ${cur.instanceDomain}"
+                        else "Posted collage to Fediverse & ${cur.instanceDomain}"
+                    !res.mastodonWarning.isNullOrBlank() -> "Posted collage. ${res.mastodonWarning}"
+                    else -> "Posted collage to your followers"
+                }
+                emitFeedback(msg)
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                _collageState.value = _collageState.value.copy(posting = false)
+                emitFeedback(err.message ?: "Could not post collage", FeedbackSeverity.ERROR)
+            }
+        }
+    }
+
     // ==================== Wave 2: Collage Generator ====================
 
     fun generateCollage(spec: CollageSpec, forceRefresh: Boolean = false) {
@@ -2737,7 +2969,7 @@ class MainViewModel(
         }
     }
 
-    fun shareActiveSpin(comment: String, postToMastodon: Boolean) {
+    fun shareActiveSpin(comment: String, postToMastodon: Boolean, mastodonMode: String = "boost") {
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken() ?: return@launch
@@ -2748,11 +2980,20 @@ class MainViewModel(
                     useNowPlaying = true,
                     comment = comment,
                     postToMastodon = postToMastodon,
+                    mastodonMode = mastodonMode,
                 )
-                emitFeedback(
-                    if (res.mastodonUrl != null) "Shared spin & posted to ${cur.instanceDomain}" else "Shared spin to followers"
-                )
+                val msg = when {
+                    res.mastodonUrl != null ->
+                        if (mastodonMode == "boost") "Shared spin & boosted on ${cur.instanceDomain}"
+                        else "Shared spin & posted to ${cur.instanceDomain}"
+                    !res.mastodonWarning.isNullOrBlank() -> "Shared spin. ${res.mastodonWarning}"
+                    else -> "Shared spin to followers"
+                }
+                emitFeedback(msg)
             } catch (err: Exception) {
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 emitFeedback(
                     message = err.message ?: "Could not share spin",
                     severity = FeedbackSeverity.ERROR,
@@ -2761,7 +3002,7 @@ class MainViewModel(
         }
     }
 
-    fun shareRecentSpin(spinId: String, comment: String, postToMastodon: Boolean) {
+    fun shareRecentSpin(spinId: String, comment: String, postToMastodon: Boolean, mastodonMode: String = "boost") {
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken() ?: return@launch
@@ -2772,11 +3013,20 @@ class MainViewModel(
                     scrobbleId = spinId,
                     comment = comment,
                     postToMastodon = postToMastodon,
+                    mastodonMode = mastodonMode,
                 )
-                emitFeedback(
-                    if (res.mastodonUrl != null) "Shared spin & posted to ${cur.instanceDomain}" else "Shared spin to followers"
-                )
+                val msg = when {
+                    res.mastodonUrl != null ->
+                        if (mastodonMode == "boost") "Shared spin & boosted on ${cur.instanceDomain}"
+                        else "Shared spin & posted to ${cur.instanceDomain}"
+                    !res.mastodonWarning.isNullOrBlank() -> "Shared spin. ${res.mastodonWarning}"
+                    else -> "Shared spin to followers"
+                }
+                emitFeedback(msg)
             } catch (err: Exception) {
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 emitFeedback(
                     message = err.message ?: "Could not share spin",
                     severity = FeedbackSeverity.ERROR,
@@ -2970,6 +3220,20 @@ class MainViewModel(
         }
     }
 
+    fun retryPendingLove(id: Long) {
+        viewModelScope.launch {
+            container.database.pendingLoveDao().resetAttempts(id)
+            container.enqueueSync()
+            emitFeedback("Retrying queued love")
+        }
+    }
+
+    fun deletePendingLove(id: Long) {
+        viewModelScope.launch {
+            container.database.pendingLoveDao().deleteById(id)
+        }
+    }
+
     fun clearFailedQueue() {
         viewModelScope.launch {
             container.database.pendingScrobbleDao().clearFailed()
@@ -3048,6 +3312,8 @@ class MainViewModel(
         collageJob?.cancel()
         collageJob = null
         cancelChartsAndHistoryJobs()
+        historySearchJob?.cancel()
+        historySearchJob = null
         clearCollageCache()
         container.setNowPlayingLoved(false)
         clearFeedback()
@@ -3150,6 +3416,8 @@ class MainViewModel(
         collageJob?.cancel()
         collageJob = null
         cancelChartsAndHistoryJobs()
+        historySearchJob?.cancel()
+        historySearchJob = null
         clearCollageCache()
         super.onCleared()
     }

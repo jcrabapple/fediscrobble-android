@@ -69,6 +69,8 @@ class NewAppPromptTest {
             requireFollowApproval = false,
         )
         settingsRepo.setOnboardingCompleted(true)
+        settingsRepo.setShowOngoingNotification(false)
+        settingsRepo.saveActiveTrackCheckpointJson(null)
         promptManager = NewAppPromptNotificationManager(context)
         container = AppContainer(
             context = context,
@@ -154,24 +156,24 @@ class NewAppPromptTest {
             assertEquals(0, shadowNotif.allNotifications.size)
 
             // 3. Unlisted package -> disabled, unreviewed, posts ONE notification with Scrobble & Ignore
-            listener.ensurePlayerRuleRecorded("org.oxycblt.auxio")
-            val auxio = database.playerRuleDao().getByPackage("org.oxycblt.auxio")!!
-            assertFalse(auxio.enabled)
-            assertFalse(auxio.reviewed)
-            assertTrue(auxio.prompted)
+            listener.ensurePlayerRuleRecorded("org.example.customplayer")
+            val customPlayer = database.playerRuleDao().getByPackage("org.example.customplayer")!!
+            assertFalse(customPlayer.enabled)
+            assertFalse(customPlayer.reviewed)
+            assertTrue(customPlayer.prompted)
             assertEquals(1, shadowNotif.allNotifications.size)
 
             val notif = shadowNotif.allNotifications.first()
             assertEquals(NotificationChannels.CHANNEL_NEW_APP, notif.channelId)
             assertEquals("New media app detected", notif.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
             assertTrue(
-                notif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().contains("org.oxycblt.auxio")
+                notif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().contains("org.example.customplayer")
             )
             assertEquals(listOf("Scrobble", "Ignore"), notif.actions.map { it.title.toString() })
 
             // 4. Subsequent sessions for the same package do NOT re-prompt
             notifMgr.cancelAll()
-            listener.ensurePlayerRuleRecorded("org.oxycblt.auxio")
+            listener.ensurePlayerRuleRecorded("org.example.customplayer")
             assertEquals(0, shadowNotif.allNotifications.size)
         } finally {
             controller.destroy()
@@ -191,8 +193,8 @@ class NewAppPromptTest {
             val notifMgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val shadowNotif = Shadows.shadowOf(notifMgr)
 
-            listener.ensurePlayerRuleRecorded("org.oxycblt.auxio")
-            val auxio = database.playerRuleDao().getByPackage("org.oxycblt.auxio")!!
+            listener.ensurePlayerRuleRecorded("org.example.customplayer")
+            val auxio = database.playerRuleDao().getByPackage("org.example.customplayer")!!
             assertFalse(auxio.enabled)
             assertFalse(auxio.reviewed)
             assertFalse(auxio.prompted)
@@ -215,8 +217,8 @@ class NewAppPromptTest {
             val notifMgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val shadowNotif = Shadows.shadowOf(notifMgr)
 
-            listener.ensurePlayerRuleRecorded("com.dd3boh.outertune")
-            val rule = database.playerRuleDao().getByPackage("com.dd3boh.outertune")!!
+            listener.ensurePlayerRuleRecorded("com.example.custommusic2")
+            val rule = database.playerRuleDao().getByPackage("com.example.custommusic2")!!
             assertFalse(rule.enabled)
             assertFalse(rule.reviewed)
             assertFalse(rule.prompted)

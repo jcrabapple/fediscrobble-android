@@ -283,8 +283,8 @@ class MainViewModelChartsAndHistoryTest {
     fun `rapid history month jumps cancel stale requests and retryHistoryLoad preserves active jump bounds`() = runBlocking {
         val (janMin, janMax) = HistoryFilterHelper.monthBoundsEpochSec(2025, 1)
         val (febMin, febMax) = HistoryFilterHelper.monthBoundsEpochSec(2025, 2)
-        val janTs = Instant.ofEpochSecond(janMin + 3600).epochSecond
-        val febTs = Instant.ofEpochSecond(febMin + 3600).epochSecond
+        val janIso = Instant.ofEpochSecond(janMin + 3600).toString()
+        val febIso = Instant.ofEpochSecond(febMin + 3600).toString()
 
         val janStarted = CountDownLatch(1)
         val releaseJan = CountDownLatch(1)
@@ -298,7 +298,7 @@ class MainViewModelChartsAndHistoryTest {
                         janStarted.countDown()
                         releaseJan.await(10, TimeUnit.SECONDS)
                         MockResponse().setResponseCode(200).setBody(
-                            """{"payload":{"listens":[{"listened_at":$janTs,"track_metadata":{"artist_name":"Jan Artist","track_name":"Jan Track"}}]}}"""
+                            """{"listens":[{"id":"jan-1","artist":"Jan Artist","track":"Jan Track","listened_at":"$janIso"}],"total":1,"offset":0}"""
                         )
                     }
                     path.contains("max_ts=$febMax") -> {
@@ -306,7 +306,7 @@ class MainViewModelChartsAndHistoryTest {
                             MockResponse().setResponseCode(503).setBody("""{"error":"temporary outage"}""")
                         } else {
                             MockResponse().setResponseCode(200).setBody(
-                                """{"payload":{"listens":[{"listened_at":$febTs,"track_metadata":{"artist_name":"Feb Artist","track_name":"Feb Track"}}]}}"""
+                                """{"listens":[{"id":"feb-1","artist":"Feb Artist","track":"Feb Track","listened_at":"$febIso"}],"total":1,"offset":0}"""
                             )
                         }
                     }

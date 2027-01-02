@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,6 +44,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -110,6 +116,7 @@ fun ChartsScreen(
     onSelectTag: (String) -> Unit,
     onClearSelectedTag: () -> Unit,
     onRefreshCurrent: () -> Unit,
+    listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(Unit) {
@@ -150,6 +157,7 @@ fun ChartsScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp),
@@ -453,8 +461,11 @@ fun ChartsScreen(
 
                             if (act.timeline.isNotEmpty()) {
                                 item("act_timeline") {
+                                    var showTimelineValues by remember { mutableStateOf(false) }
                                     val accentColor = FediColors.Accent
                                     val maxCount = act.timeline.maxOfOrNull { it.count }?.coerceAtLeast(1) ?: 1
+                                    val bars = act.timeline.takeLast(31)
+                                    val timelineDescription = "Listening timeline from ${act.timeline.first().label} to ${act.timeline.last().label}, peak $maxCount plays, ${act.totalScrobbles} total scrobbles"
                                     Surface(
                                         shape = FediColors.PanelShape,
                                         color = FediColors.Surface,
@@ -462,9 +473,25 @@ fun ChartsScreen(
                                         modifier = Modifier.alpha(activityAlpha),
                                     ) {
                                         Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            Text("Listening timeline", style = MaterialTheme.typography.titleMedium)
-                                            Canvas(modifier = Modifier.fillMaxWidth().height(110.dp)) {
-                                                val bars = act.timeline.takeLast(31)
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text("Listening timeline", style = MaterialTheme.typography.titleMedium)
+                                                TextButton(
+                                                    onClick = { showTimelineValues = !showTimelineValues },
+                                                    modifier = Modifier.heightIn(min = 48.dp),
+                                                ) {
+                                                    Text(if (showTimelineValues) "Hide values" else "Show values")
+                                                }
+                                            }
+                                            Canvas(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(110.dp)
+                                                    .semantics { contentDescription = timelineDescription }
+                                            ) {
                                                 val slotW = size.width / bars.size.coerceAtLeast(1)
                                                 val barW = (slotW * 0.68f).coerceAtLeast(2f)
                                                 bars.forEachIndexed { idx, bucket ->
@@ -480,6 +507,19 @@ fun ChartsScreen(
                                                 Text(act.timeline.first().label, style = MaterialTheme.typography.labelMedium, color = FediColors.Muted)
                                                 Text("Peak ${maxCount} plays", style = MaterialTheme.typography.labelMedium, color = FediColors.Accent)
                                                 Text(act.timeline.last().label, style = MaterialTheme.typography.labelMedium, color = FediColors.Muted)
+                                            }
+                                            if (showTimelineValues) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    bars.forEach { bucket ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                        ) {
+                                                            Text(bucket.label, style = MaterialTheme.typography.bodySmall, color = FediColors.Muted)
+                                                            Text("${bucket.count} plays", style = MaterialTheme.typography.bodySmall, color = FediColors.Ink)
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
