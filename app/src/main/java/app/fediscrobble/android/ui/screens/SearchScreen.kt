@@ -60,6 +60,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.remote.RandomPickDto
+import app.fediscrobble.android.data.remote.SearchActorDto
 import app.fediscrobble.android.data.remote.SearchResultsDto
 import app.fediscrobble.android.scrobble.PlayerLauncher
 import app.fediscrobble.android.ui.components.VinylSleeveArt
@@ -92,6 +93,7 @@ fun SearchScreen(
     onOpenEntity: (EntityLookupTarget) -> Unit,
     onOpenTag: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenListener: ((SearchActorDto) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -442,7 +444,13 @@ fun SearchScreen(
                                 subtitle = "Listener · ${act.handle}",
                                 coverUrl = act.avatarUrl,
                                 seed = act.handle,
-                                onClick = { if (act.url.isNotBlank()) onOpenUrl(act.url) },
+                                onClick = {
+                                    if (onOpenListener != null) {
+                                        onOpenListener(act)
+                                    } else if (act.url.isNotBlank()) {
+                                        onOpenUrl(act.url)
+                                    }
+                                },
                             )
                         }
                     }

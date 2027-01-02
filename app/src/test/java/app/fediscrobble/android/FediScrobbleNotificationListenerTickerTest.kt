@@ -70,6 +70,10 @@ class FediScrobbleNotificationListenerTickerTest {
 
     @After
     fun tearDown() {
+        kotlinx.coroutines.runBlocking {
+            SettingsRepository(context).saveActiveTrackCheckpointJson(null)
+            SettingsRepository(context).setShowOngoingNotification(false)
+        }
         NotificationChannels.resetForTest()
         database.close()
     }
@@ -133,24 +137,26 @@ class FediScrobbleNotificationListenerTickerTest {
             runCurrent()
             assertTrue("Ticker should arm for active unsettled track", listener.isTickerActive)
 
-            // Advance 31 seconds so the track commits its scrobble
+            // Advance 31 seconds so the track commits its scrobble; settled repeat-watch continues at 5s interval
             advanceTimeBy(31_000L)
             runCurrent()
             assertTrue(tracker.activeState.value!!.scrobbled)
-            assertFalse("Ticker must suspend once track is scrobbled", listener.isTickerActive)
+            assertTrue("Ticker should stay active at 5s settled repeat-watch interval", listener.isTickerActive)
             val ticksAtScrobble = tickCount.get()
             assertTrue(ticksAtScrobble in 30..31)
 
-            // Advancing another 60s must produce ZERO additional ticks
+            // Advancing 60s on a settled playing track ticks roughly every 5s (~12 ticks, far below 60)
             advanceTimeBy(60_000L)
             runCurrent()
-            assertEquals(ticksAtScrobble, tickCount.get())
+            val settledTicks = tickCount.get() - ticksAtScrobble
+            assertTrue("Expected ~12 settled repeat-watch ticks in 60s, got $settledTicks", settledTicks in 10..13)
+            val ticksAfterSettled = tickCount.get()
 
-            // 2. Same-track repeat restart re-arms the ticker
+            // 2. Same-track repeat restart re-arms the 1s ticker
             nowMs += 25_000L
             tracker.updatePlayback(song(durationMs = 60_000L), isPlaying = true, positionMs = 58_000L, config = config)
             runCurrent()
-            assertFalse(listener.isTickerActive)
+            assertTrue(listener.isTickerActive)
 
             nowMs += 2_000L
             tracker.updatePlayback(song(durationMs = 60_000L), isPlaying = true, positionMs = 1_000L, config = config)
@@ -160,7 +166,7 @@ class FediScrobbleNotificationListenerTickerTest {
 
             advanceTimeBy(2_000L)
             runCurrent()
-            assertTrue(tickCount.get() > ticksAtScrobble)
+            assertTrue(tickCount.get() > ticksAfterSettled)
 
             // 3. Skipping the current track suspends the ticker
             tracker.skipCurrent()
@@ -285,7 +291,7 @@ class FediScrobbleNotificationListenerTickerTest {
             val effects = tracker.tick(config)
             val commit = effects.filterIsInstance<app.fediscrobble.android.scrobble.TrackerEffect.CommitScrobble>().single()
             awaitCondition(pump = { runCurrent() }) { posted.isNotEmpty() }
-            assertFalse("Ticker should be suspended on settled track", listener.isTickerActive)
+            assertTrue("Ticker should stay active at 5s settled repeat-watch interval", listener.isTickerActive)
 
             // Insert a pending scrobble so pendingCount becomes 1 -> notification updates to "Offline · queued"
             val rowId = database.pendingScrobbleDao().insert(

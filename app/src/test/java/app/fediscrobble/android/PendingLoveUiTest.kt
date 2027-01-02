@@ -8,14 +8,18 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.local.CachedSpinEntity
+import app.fediscrobble.android.data.local.PendingLoveEntity
 import app.fediscrobble.android.scrobble.ActiveTrackUiState
 import app.fediscrobble.android.scrobble.TrackLoveKey
 import app.fediscrobble.android.ui.TurntableUiState
+import app.fediscrobble.android.ui.components.PendingQueueSheetContent
 import app.fediscrobble.android.ui.screens.TurntableScreen
 import app.fediscrobble.android.ui.theme.FediScrobbleTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -99,8 +103,8 @@ class PendingLoveUiTest {
                     onSkipActive = {},
                     onEditActive = { _, _, _, _ -> },
                     onEditRecentSpin = { _, _, _, _, _ -> },
-                    onShareActive = { _, _ -> },
-                    onShareRecent = { _, _, _ -> },
+                    onShareActive = { _, _, _ -> },
+                    onShareRecent = { _, _, _, _ -> },
                     onToggleSpinLove = {},
                     onDeleteSpin = {},
                     onOpenSettingsForReauth = {},
@@ -160,8 +164,8 @@ class PendingLoveUiTest {
                     onSkipActive = {},
                     onEditActive = { _, _, _, _ -> },
                     onEditRecentSpin = { _, _, _, _, _ -> },
-                    onShareActive = { _, _ -> },
-                    onShareRecent = { _, _, _ -> },
+                    onShareActive = { _, _, _ -> },
+                    onShareRecent = { _, _, _, _ -> },
                     onToggleSpinLove = {},
                     onDeleteSpin = {},
                     onOpenSettingsForReauth = {},
@@ -172,5 +176,50 @@ class PendingLoveUiTest {
         composeRule.onNodeWithText("1 love queued offline").assertIsDisplayed()
         composeRule.onNodeWithText("Auto-syncs on reconnect").assertIsDisplayed()
         composeRule.onAllNodesWithText("Queued").assertCountEquals(0)
+    }
+
+    @Test
+    fun `PendingQueueSheetContent renders retry and delete controls for queued loves`() {
+        var retriedId: Long? = null
+        var deletedId: Long? = null
+        val love = PendingLoveEntity(
+            id = 42L,
+            normalizedArtist = "burial",
+            normalizedTrack = "archangel",
+            artist = "Burial",
+            track = "Archangel",
+            album = "Untrue",
+            recordingMsid = "msid-burial",
+            loved = true,
+            attempts = 2,
+            lastError = "Timeout",
+            updatedAtMs = 1_700_000_000_000L,
+        )
+
+        composeRule.setContent {
+            FediScrobbleTheme {
+                PendingQueueSheetContent(
+                    items = emptyList(),
+                    onSyncNow = {},
+                    onRetryAll = {},
+                    onRetryItem = {},
+                    onEditAndRetry = { _, _, _, _ -> },
+                    onDeleteItem = {},
+                    pendingLoves = listOf(love),
+                    onRetryLove = { retriedId = it },
+                    onDeleteLove = { deletedId = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Retry love for Archangel")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.onNodeWithContentDescription("Delete queued love for Archangel")
+            .assertIsDisplayed()
+            .performClick()
+
+        assertEquals(42L, retriedId)
+        assertEquals(42L, deletedId)
     }
 }

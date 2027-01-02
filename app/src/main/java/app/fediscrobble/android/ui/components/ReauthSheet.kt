@@ -1,6 +1,12 @@
 package app.fediscrobble.android.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -118,6 +124,7 @@ internal fun ReauthSheetContent(
     }
     var manualExpanded by rememberSaveable { mutableStateOf(false) }
     var manualToken by remember { mutableStateOf("") }
+    val reducedMotion = rememberReducedMotion()
 
     Column(
         modifier = modifier
@@ -300,7 +307,11 @@ internal fun ReauthSheetContent(
                     }
                 }
 
-                AnimatedVisibility(visible = manualExpanded) {
+                AnimatedVisibility(
+                    visible = manualExpanded,
+                    enter = if (reducedMotion) EnterTransition.None else expandVertically() + fadeIn(),
+                    exit = if (reducedMotion) ExitTransition.None else shrinkVertically() + fadeOut(),
+                ) {
                     Column(
                         modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),

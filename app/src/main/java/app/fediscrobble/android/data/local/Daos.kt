@@ -79,6 +79,16 @@ interface PendingScrobbleDao {
     )
     suspend fun updateMetadataAndReset(id: Long, artist: String, track: String, album: String)
 
+    @Query(
+        "SELECT * FROM pending_scrobbles " +
+            "WHERE listenedAtEpochSec = :listenedAtEpochSec AND sourcePackage = :sourcePackage " +
+            "ORDER BY id DESC LIMIT 1"
+    )
+    suspend fun findByStartedAtAndPackage(
+        listenedAtEpochSec: Long,
+        sourcePackage: String,
+    ): PendingScrobbleEntity?
+
     @Query("DELETE FROM pending_scrobbles WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -341,6 +351,7 @@ interface PendingLoveDao {
         loved: Boolean,
         lastError: String?,
         updatedAtMs: Long,
+        visibilityOverride: String? = null,
     ): Long {
         val existing = getByNormalizedKey(normalizedArtist, normalizedTrack)
         return upsert(
@@ -355,6 +366,7 @@ interface PendingLoveDao {
                 attempts = 0,
                 lastError = lastError,
                 updatedAtMs = updatedAtMs,
+                visibilityOverride = visibilityOverride ?: existing?.visibilityOverride,
             )
         )
     }

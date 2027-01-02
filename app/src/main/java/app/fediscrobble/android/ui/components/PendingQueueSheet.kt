@@ -40,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.local.PendingLoveEntity
@@ -469,7 +471,8 @@ private fun PendingLoveItemCard(
     val isFailed = love.attempts >= ScrobbleSyncWorker.MAX_ATTEMPTS
     val hasError = isFailed || love.attempts > 0 || !love.lastError.isNullOrBlank()
     val actionTitle = "${if (love.loved) "Love" else "Unlove"}: ${love.track}"
-    val deleteDescription = "Delete ${if (love.loved) "love" else "unlove"} for ${love.track}"
+    val retryDescription = "Retry ${if (love.loved) "love" else "unlove"} for ${love.track}"
+    val deleteDescription = "Delete queued ${if (love.loved) "love" else "unlove"} for ${love.track}"
     val metadataLine = listOfNotNull(
         love.artist.takeIf { it.isNotBlank() },
         love.album?.takeIf { it.isNotBlank() },
@@ -549,7 +552,9 @@ private fun PendingLoveItemCard(
                 ) {
                     TextButton(
                         onClick = onRetry,
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { contentDescription = retryDescription },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     ) {
                         Icon(

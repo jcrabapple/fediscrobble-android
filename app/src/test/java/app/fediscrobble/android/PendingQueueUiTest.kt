@@ -138,8 +138,8 @@ class PendingQueueUiTest {
                     onSkipActive = {},
                     onEditActive = { _, _, _, _ -> },
                     onEditRecentSpin = { _, _, _, _, _ -> },
-                    onShareActive = { _, _ -> },
-                    onShareRecent = { _, _, _ -> },
+                    onShareActive = { _, _, _ -> },
+                    onShareRecent = { _, _, _, _ -> },
                     onToggleSpinLove = {},
                     onDeleteSpin = {},
                     onOpenSettingsForReauth = {},
@@ -254,10 +254,10 @@ class PendingQueueUiTest {
         composeRule.onNodeWithText("Retry").performClick()
         assertEquals(10L, retriedLoveId)
 
-        composeRule.onNodeWithContentDescription("Delete unlove for Digital Love").performClick()
+        composeRule.onNodeWithContentDescription("Delete queued unlove for Digital Love").performClick()
         assertEquals(11L, deletedLoveId)
 
-        composeRule.onNodeWithContentDescription("Delete love for Midnight City").performClick()
+        composeRule.onNodeWithContentDescription("Delete queued love for Midnight City").performClick()
         assertEquals(10L, deletedLoveId)
     }
 
