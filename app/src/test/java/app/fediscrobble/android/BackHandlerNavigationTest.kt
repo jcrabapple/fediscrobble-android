@@ -15,6 +15,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.fediscrobble.android.data.SecureTokenStore
@@ -27,6 +31,7 @@ import app.fediscrobble.android.ui.MainViewModel
 import app.fediscrobble.android.ui.screens.FriendsScreen
 import app.fediscrobble.android.ui.screens.FriendsUiState
 import app.fediscrobble.android.ui.theme.FediScrobbleTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -41,6 +46,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w411dp-h891dp")
@@ -53,6 +59,8 @@ class BackHandlerNavigationTest {
     private lateinit var database: AppDatabase
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var tokenStore: SecureTokenStore
+    private val viewModelStores = mutableListOf<ViewModelStore>()
+    private val createdViewModels = mutableListOf<MainViewModel>()
 
     @Before
     fun setUp() {
@@ -71,6 +79,16 @@ class BackHandlerNavigationTest {
 
     @After
     fun tearDown() {
+        val jobs = createdViewModels.mapNotNull { it.viewModelScope.coroutineContext[Job] }
+        viewModelStores.forEach { it.clear() }
+        viewModelStores.clear()
+        createdViewModels.clear()
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (jobs.any { !it.isCompleted } && System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(5)
+        }
+        ShadowLooper.idleMainLooper()
         database.close()
     }
 
@@ -99,12 +117,22 @@ class BackHandlerNavigationTest {
             api = FediScrobbleApi(allowCleartextLocalhost = true),
             enqueueSyncOverride = {},
         )
-        return MainViewModel(
-            container = container,
-            isNotificationAccessGranted = { true },
-            isBatteryUnrestrictedProvider = { true },
-            requestRebindAction = { true },
-        )
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return MainViewModel(
+                    container = container,
+                    isNotificationAccessGranted = { true },
+                    isBatteryUnrestrictedProvider = { true },
+                    requestRebindAction = { true },
+                ) as T
+            }
+        }
+        val vm = ViewModelProvider(store, factory)[MainViewModel::class.java]
+        viewModelStores.add(store)
+        createdViewModels.add(vm)
+        return vm
     }
 
     private fun dispatchSystemBack() {
