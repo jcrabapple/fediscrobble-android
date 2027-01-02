@@ -84,8 +84,8 @@ class BackHandlerNavigationTest {
         viewModelStores.forEach { it.clear() }
         viewModelStores.clear()
         createdViewModels.clear()
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        while (jobs.any { !it.isCompleted } && System.nanoTime() < deadline) {
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (jobs.any { !it.isCompleted } && System.nanoTime() < deadlineNanos) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(10)
         }
@@ -121,17 +121,18 @@ class BackHandlerNavigationTest {
         val store = ViewModelStore()
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                MainViewModel(
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return MainViewModel(
                     container = container,
                     isNotificationAccessGranted = { true },
                     isBatteryUnrestrictedProvider = { true },
                     requestRebindAction = { true },
                 ) as T
+            }
         }
         val vm = ViewModelProvider(store, factory)[MainViewModel::class.java]
-        viewModelStores += store
-        createdViewModels += vm
+        viewModelStores.add(store)
+        createdViewModels.add(vm)
         return vm
     }
 

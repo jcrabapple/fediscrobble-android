@@ -2,9 +2,6 @@ package app.fediscrobble.android
 
 import android.content.Context
 import android.content.Intent
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -29,6 +26,7 @@ import app.fediscrobble.android.ui.widget.FediScrobbleWidgetActionReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -373,23 +371,17 @@ class PendingLoveSyncAndEntryPointsTest {
     fun `MainViewModel toggleNowPlayingLove and toggleSpinLove keep optimistic state offline and expose pendingLoveKeys`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
-        val store = ViewModelStore()
-        var vmJob: Job? = null
+        var vm: MainViewModel? = null
         try {
             val container = buildContainer()
             // Enqueue error for initial refreshHome launched in MainViewModel init
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
-            val factory = object : ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                    MainViewModel(
-                        container = container,
-                        isNotificationAccessGranted = { true },
-                        isBatteryUnrestrictedProvider = { true },
-                    ) as T
-            }
-            val vm = ViewModelProvider(store, factory)[MainViewModel::class.java]
-            vmJob = vm.viewModelScope.coroutineContext[Job]
+            val createdVm = MainViewModel(
+                container = container,
+                isNotificationAccessGranted = { true },
+                isBatteryUnrestrictedProvider = { true },
+            )
+            vm = createdVm
             advanceUntilIdle()
 
             // Set active track & cached spin
@@ -422,26 +414,26 @@ class PendingLoveSyncAndEntryPointsTest {
             database.cachedSpinDao().replaceAll(listOf(spin))
 
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
-            vm.toggleNowPlayingLove()
+            createdVm.toggleNowPlayingLove()
             advanceUntilIdle()
             withContext(Dispatchers.Default) {
                 withTimeout(5_000L) {
-                    while (TrackLoveKey.of("Neon Harbor", "Midnight Drive") !in vm.pendingLoveKeys.value) {
+                    while (TrackLoveKey.of("Neon Harbor", "Midnight Drive") !in createdVm.pendingLoveKeys.value) {
                         delay(10)
                         advanceUntilIdle()
                     }
                 }
             }
-            assertTrue(vm.uiState.value.nowPlayingLoved)
-            assertTrue(TrackLoveKey.of("Neon Harbor", "Midnight Drive") in vm.pendingLoveKeys.value)
+            assertTrue(createdVm.uiState.value.nowPlayingLoved)
+            assertTrue(TrackLoveKey.of("Neon Harbor", "Midnight Drive") in createdVm.pendingLoveKeys.value)
 
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
-            vm.toggleSpinLove(spin)
+            createdVm.toggleSpinLove(spin)
             advanceUntilIdle()
             withContext(Dispatchers.Default) {
                 withTimeout(5_000L) {
-                    while (vm.pendingLoveCount.value < 2 ||
-                        TrackLoveKey.of("Velvet Static", "Glass Coastline") !in vm.pendingLoveKeys.value
+                    while (createdVm.pendingLoveCount.value < 2 ||
+                        TrackLoveKey.of("Velvet Static", "Glass Coastline") !in createdVm.pendingLoveKeys.value
                     ) {
                         delay(10)
                         advanceUntilIdle()
@@ -449,10 +441,11 @@ class PendingLoveSyncAndEntryPointsTest {
                 }
             }
             assertTrue(database.cachedSpinDao().listAllOnce().first().loved)
-            assertEquals(2, vm.pendingLoveCount.value)
-            assertTrue(TrackLoveKey.of("Velvet Static", "Glass Coastline") in vm.pendingLoveKeys.value)
+            assertEquals(2, createdVm.pendingLoveCount.value)
+            assertTrue(TrackLoveKey.of("Velvet Static", "Glass Coastline") in createdVm.pendingLoveKeys.value)
         } finally {
-            store.clear()
+            val vmJob = vm?.viewModelScope?.coroutineContext?.get(Job)
+            vm?.viewModelScope?.cancel()
             advanceUntilIdle()
             if (vmJob != null) {
                 withContext(Dispatchers.Default) {

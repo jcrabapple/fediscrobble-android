@@ -62,8 +62,8 @@ class ListenerRecoveryTest {
         viewModelStores.forEach { it.clear() }
         viewModelStores.clear()
         createdViewModels.clear()
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        while (jobs.any { !it.isCompleted } && System.nanoTime() < deadline) {
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (jobs.any { !it.isCompleted } && System.nanoTime() < deadlineNanos) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(10)
         }
@@ -72,7 +72,7 @@ class ListenerRecoveryTest {
         database.close()
     }
 
-    private fun createViewModel(
+    private fun newViewModel(
         isNotificationAccessGranted: () -> Boolean,
         isBatteryUnrestrictedProvider: () -> Boolean,
         requestRebindAction: () -> Boolean,
@@ -81,18 +81,19 @@ class ListenerRecoveryTest {
         val store = ViewModelStore()
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                MainViewModel(
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return MainViewModel(
                     container = newContainer(),
                     isNotificationAccessGranted = isNotificationAccessGranted,
                     isBatteryUnrestrictedProvider = isBatteryUnrestrictedProvider,
                     requestRebindAction = requestRebindAction,
                     clockMs = clockMs,
                 ) as T
+            }
         }
         val vm = ViewModelProvider(store, factory)[MainViewModel::class.java]
-        viewModelStores += store
-        createdViewModels += vm
+        viewModelStores.add(store)
+        createdViewModels.add(vm)
         return vm
     }
 
@@ -171,7 +172,7 @@ class ListenerRecoveryTest {
         var granted = false
         var batteryOk = false
 
-        val vm = createViewModel(
+        val vm = newViewModel(
             isNotificationAccessGranted = { granted },
             isBatteryUnrestrictedProvider = { batteryOk },
             requestRebindAction = { true },
@@ -195,7 +196,7 @@ class ListenerRecoveryTest {
         var nowMs = 10_000L
         var rebindCalls = 0
 
-        val vm = createViewModel(
+        val vm = newViewModel(
             isNotificationAccessGranted = { granted },
             isBatteryUnrestrictedProvider = { false },
             requestRebindAction = {
@@ -241,7 +242,7 @@ class ListenerRecoveryTest {
     fun `MainViewModel manual requestListenerRebind sets success and error banner feedback`() = runBlocking {
         var shouldSucceed = true
         var rebindCalls = 0
-        val vm = createViewModel(
+        val vm = newViewModel(
             isNotificationAccessGranted = { true },
             isBatteryUnrestrictedProvider = { false },
             requestRebindAction = {

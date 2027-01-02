@@ -333,6 +333,7 @@ class ReauthAndSignOutViewModelTest {
         viewModel.confirmAccountSwitchDiscardQueue()
 
         withTimeout(5_000) {
+            viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { it.username == "bob" && !it.authExpired }
         }
         assertEquals("bob-token", tokenStore.currentToken)
