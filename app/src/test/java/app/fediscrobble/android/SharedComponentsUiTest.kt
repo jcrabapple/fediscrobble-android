@@ -21,6 +21,9 @@ import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.ui.components.FeedbackBanner
 import app.fediscrobble.android.ui.components.FixTagDialog
+import app.fediscrobble.android.ui.components.MASTODON_MODE_BOOST
+import app.fediscrobble.android.ui.components.MASTODON_MODE_NATIVE
+import app.fediscrobble.android.ui.components.ShareSpinDialog
 import app.fediscrobble.android.ui.theme.FediScrobbleTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -213,5 +216,33 @@ class SharedComponentsUiTest {
 
         composeRule.onNodeWithText("Save").performClick()
         assertEquals("User Edited Track", savedTrack)
+    }
+
+    @Test
+    fun `ShareSpinDialog toggles boost vs native Mastodon mode with concise explanations`() {
+        var captured: Triple<String, Boolean, String>? = null
+
+        composeRule.setContent {
+            FediScrobbleTheme {
+                ShareSpinDialog(
+                    artist = "Burial",
+                    track = "Archangel",
+                    instanceDomain = "mastodon.social",
+                    onDismiss = {},
+                    onConfirm = { comment, crossPost, mode ->
+                        captured = Triple(comment, crossPost, mode)
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Boost FediScrobble post").assertDoesNotExist()
+        composeRule.onNodeWithText("Also cross-post to mastodon.social").performClick()
+        composeRule.onNodeWithText("Boost FediScrobble post").assertIsDisplayed()
+        composeRule.onNodeWithText("Post natively to Mastodon").assertIsDisplayed().performClick()
+        // Click confirm button (title also says "Share spin")
+        composeRule.onNode(hasText("Share spin") and androidx.compose.ui.test.hasClickAction()).performClick()
+        assertEquals(Triple("", true, MASTODON_MODE_NATIVE), captured)
+        assertEquals("boost", MASTODON_MODE_BOOST)
     }
 }

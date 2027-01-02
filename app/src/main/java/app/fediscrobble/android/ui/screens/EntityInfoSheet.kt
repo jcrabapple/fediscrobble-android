@@ -67,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.remote.EntityInfoDto
 import app.fediscrobble.android.data.remote.ObsessionDto
 import app.fediscrobble.android.scrobble.PlayerLauncher
+import app.fediscrobble.android.ui.FeedbackEvent
+import app.fediscrobble.android.ui.components.FeedbackBanner
 import app.fediscrobble.android.ui.components.VinylSleeveArt
 import app.fediscrobble.android.ui.theme.FediColors
 
@@ -106,6 +108,8 @@ fun EntityInfoSheet(
     onClearObsession: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onClearPlayerError: () -> Unit,
+    feedback: FeedbackEvent? = null,
+    onDismissFeedback: () -> Unit = {},
 ) {
     val target = state.target ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -115,6 +119,8 @@ fun EntityInfoSheet(
     var selectedTagVis by remember(state.tagVisibility) { mutableStateOf(state.tagVisibility) }
     var bioExpanded by remember(target) { mutableStateOf(false) }
     var showMetadataDisclosure by remember(target) { mutableStateOf(false) }
+    var showObsessionDialog by remember(target) { mutableStateOf(false) }
+    var obsessionReason by remember(target) { mutableStateOf("") }
     var localPlayerError by remember(target) { mutableStateOf<String?>(null) }
 
     val preferredAppLabel = remember(target.preferredPackage) {
@@ -163,6 +169,22 @@ fun EntityInfoSheet(
                 }
             }
 
+            if (feedback != null) {
+                FeedbackBanner(
+                    message = feedback.message,
+                    isError = feedback.isError,
+                    onDismiss = onDismissFeedback,
+                    dismissLabel = feedback.dismissLabel,
+                    actionLabel = feedback.actionLabel,
+                    onAction = feedback.onAction,
+                    elevated = true,
+                    verticalPadding = 6.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                )
+            }
+
             Column(
                 modifier = Modifier
                     .weight(1f, fill = false)
@@ -200,13 +222,10 @@ fun EntityInfoSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (target.entityType != "artist") {
-                            Text(
-                                text = target.artist,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = FediColors.Accent,
-                                textDecoration = TextDecoration.Underline,
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
                                 modifier = Modifier
-                                    .heightIn(min = 32.dp)
+                                    .heightIn(min = 48.dp)
                                     .clickable(role = Role.Button) {
                                         onNavigateEntity(
                                             EntityLookupTarget(
@@ -216,15 +235,20 @@ fun EntityInfoSheet(
                                             )
                                         )
                                     },
-                            )
+                            ) {
+                                Text(
+                                    text = target.artist,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = FediColors.Accent,
+                                    textDecoration = TextDecoration.Underline,
+                                )
+                            }
                         }
                         if (target.entityType == "track" && !target.album.isNullOrBlank()) {
-                            Text(
-                                text = target.album,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = FediColors.Muted,
-                                textDecoration = TextDecoration.Underline,
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clickable(role = Role.Button) {
                                         onNavigateEntity(
                                             EntityLookupTarget(
@@ -235,24 +259,37 @@ fun EntityInfoSheet(
                                             )
                                         )
                                     },
-                            )
+                            ) {
+                                Text(
+                                    text = target.album,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Muted,
+                                    textDecoration = TextDecoration.Underline,
+                                )
+                            }
                         }
                         if (!target.albumArtist.isNullOrBlank() && target.albumArtist != target.artist) {
-                            Text(
-                                text = "Album artist: ${target.albumArtist}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = FediColors.Muted,
-                                textDecoration = TextDecoration.Underline,
-                                modifier = Modifier.clickable(role = Role.Button) {
-                                    onNavigateEntity(
-                                        EntityLookupTarget(
-                                            entityType = "artist",
-                                            artist = target.albumArtist,
-                                            preferredPackage = target.preferredPackage,
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clickable(role = Role.Button) {
+                                        onNavigateEntity(
+                                            EntityLookupTarget(
+                                                entityType = "artist",
+                                                artist = target.albumArtist,
+                                                preferredPackage = target.preferredPackage,
+                                            )
                                         )
-                                    )
-                                },
-                            )
+                                    },
+                            ) {
+                                Text(
+                                    text = "Album artist: ${target.albumArtist}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = FediColors.Muted,
+                                    textDecoration = TextDecoration.Underline,
+                                )
+                            }
                         }
                     }
                 }
@@ -345,7 +382,12 @@ fun EntityInfoSheet(
 
                             OutlinedButton(
                                 onClick = {
-                                    if (isCurrentObsession) onClearObsession() else onSetObsession("")
+                                    if (isCurrentObsession) {
+                                        onClearObsession()
+                                    } else {
+                                        obsessionReason = ""
+                                        showObsessionDialog = true
+                                    }
                                 },
                                 enabled = !state.obsessionBusy,
                                 shape = FediColors.ControlShape,
@@ -701,6 +743,55 @@ fun EntityInfoSheet(
                 }
 
                 Spacer(Modifier.height(12.dp))
+            }
+
+            if (showObsessionDialog) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showObsessionDialog = false },
+                    containerColor = FediColors.Surface,
+                    title = { Text("Pin current obsession") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "${target.artist} — ${target.track.orEmpty()}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = FediColors.Accent,
+                            )
+                            OutlinedTextField(
+                                value = obsessionReason,
+                                onValueChange = { obsessionReason = it.take(280) },
+                                label = { Text("Why is it stuck on repeat? (optional)") },
+                                placeholder = { Text("Optional sleeve note...") },
+                                maxLines = 3,
+                                colors = fediTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                onSetObsession(obsessionReason.trim())
+                                showObsessionDialog = false
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = FediColors.Accent,
+                                contentColor = FediColors.AccentInk,
+                            ),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("Pin obsession")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { showObsessionDialog = false },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("Cancel")
+                        }
+                    },
+                )
             }
 
             // Sticky bottom action bar with top divider & opaque background

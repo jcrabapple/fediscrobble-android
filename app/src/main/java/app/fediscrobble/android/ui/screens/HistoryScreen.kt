@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -44,6 +45,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,13 +64,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.remote.CalendarMonthDto
 import app.fediscrobble.android.data.remote.MobileListenDto
 import app.fediscrobble.android.ui.HistoryFilterHelper
+import app.fediscrobble.android.ui.components.ShareSpinDialog
 import app.fediscrobble.android.ui.components.VinylSleeveArt
 import app.fediscrobble.android.ui.theme.FediColors
 import java.time.Instant
@@ -111,10 +117,15 @@ fun HistoryScreen(
     onEditSpin: (MobileListenDto, artist: String, track: String, album: String) -> Unit,
     onShareSpin: (MobileListenDto) -> Unit,
     onDeleteSpin: (MobileListenDto) -> Unit,
+    instanceDomain: String = "",
+    onShareSpinWithOptions: ((MobileListenDto, comment: String, postToMastodon: Boolean, mastodonMode: String) -> Unit)? = null,
+    onEditSpinExtended: ((MobileListenDto, artist: String, track: String, album: String, albumArtist: String, rememberRule: Boolean, applyToMatching: Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onRetry: () -> Unit = onLoadInitial,
 ) {
     var showDatePicker by remember { mutableStateOf(false) }
     var editCandidate by remember { mutableStateOf<MobileListenDto?>(null) }
+    var shareCandidate by remember { mutableStateOf<MobileListenDto?>(null) }
     var deleteCandidate by remember { mutableStateOf<MobileListenDto?>(null) }
 
     LaunchedEffect(Unit) {
@@ -182,7 +193,7 @@ fun HistoryScreen(
                         OutlinedTextField(
                             value = state.filterQuery,
                             onValueChange = onQueryChanged,
-                            placeholder = { Text("Filter loaded plays by track, artist, or album…") },
+                            placeholder = { Text("Search history by track, artist, or album…") },
                             singleLine = true,
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = FediColors.Muted) },
                             trailingIcon = {
@@ -243,6 +254,19 @@ fun HistoryScreen(
                     }
                 }
 
+                if (state.loading && visibleItems.isNotEmpty()) {
+                    item("history_refresh_progress") {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .semantics { contentDescription = "Loading scrobble history" },
+                            color = FediColors.Accent,
+                            trackColor = FediColors.SurfaceRaised,
+                        )
+                    }
+                }
+
                 if (!state.error.isNullOrBlank()) {
                     item("history_err") {
                         Surface(
@@ -256,7 +280,7 @@ fun HistoryScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(state.error, style = MaterialTheme.typography.bodySmall, color = FediColors.Danger, modifier = Modifier.weight(1f))
-                                TextButton(onClick = onLoadInitial, modifier = Modifier.heightIn(min = 48.dp)) {
+                                TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
                                     Text("Retry")
                                 }
                             }
@@ -289,10 +313,17 @@ fun HistoryScreen(
                     items(visibleItems, key = { "${it.id}_${it.listenedAt}" }) { item ->
                         HistoryRowCard(
                             item = item,
+                            enabled = !state.loading,
                             onInfo = { onOpenInfo(item) },
                             onToggleLove = { onToggleLove(item) },
                             onEdit = { editCandidate = item },
-                            onShare = { onShareSpin(item) },
+                            onShare = {
+                                if (onShareSpinWithOptions != null) {
+                                    shareCandidate = item
+                                } else {
+                                    onShareSpin(item)
+                                }
+                            },
                             onDelete = { deleteCandidate = item },
                         )
                     }
@@ -301,7 +332,7 @@ fun HistoryScreen(
                         item("load_more") {
                             OutlinedButton(
                                 onClick = onLoadMore,
-                                enabled = !state.loadingMore,
+                                enabled = !state.loading && !state.loadingMore,
                                 border = BorderStroke(1.dp, FediColors.ControlBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -353,12 +384,39 @@ fun HistoryScreen(
             initialArtist = cand.artist,
             initialTrack = cand.track,
             initialAlbum = cand.album.orEmpty(),
+            initialAlbumArtist = if (onEditSpinExtended != null) cand.albumArtist.orEmpty() else null,
             title = "Edit scrobble tags",
             subtitle = "Updates this scrobble on your FediScrobble server.",
+            maxFieldLength = app.fediscrobble.android.scrobble.TagRuleEngine.MAX_FIELD_LENGTH,
+            showRememberOption = onEditSpinExtended != null,
+            showApplyToMatchingOption = onEditSpinExtended != null,
             onDismiss = { editCandidate = null },
-            onSave = { artist, track, album ->
+            onSave = { artist, track, album, _ ->
                 onEditSpin(cand, artist, track, album)
                 editCandidate = null
+            },
+            onSaveExtended = if (onEditSpinExtended != null) {
+                { artist, track, album, albumArtist, rememberRule, applyToMatching ->
+                    onEditSpinExtended(cand, artist, track, album, albumArtist, rememberRule, applyToMatching)
+                    editCandidate = null
+                }
+            } else null,
+        )
+    }
+
+    shareCandidate?.let { cand ->
+        ShareSpinDialog(
+            artist = cand.artist,
+            track = cand.track,
+            instanceDomain = instanceDomain,
+            onDismiss = { shareCandidate = null },
+            onConfirm = { comment, postToMastodon, mastodonMode ->
+                if (onShareSpinWithOptions != null) {
+                    onShareSpinWithOptions(cand, comment, postToMastodon, mastodonMode)
+                } else {
+                    onShareSpin(cand)
+                }
+                shareCandidate = null
             },
         )
     }
@@ -395,6 +453,7 @@ fun HistoryScreen(
 @Composable
 private fun HistoryRowCard(
     item: MobileListenDto,
+    enabled: Boolean,
     onInfo: () -> Unit,
     onToggleLove: () -> Unit,
     onEdit: () -> Unit,
@@ -413,7 +472,9 @@ private fun HistoryRowCard(
         shape = FediColors.PanelShape,
         color = FediColors.Surface,
         border = FediColors.PanelBorder,
-        modifier = Modifier.clickable(onClick = onInfo),
+        modifier = Modifier
+            .alpha(if (enabled) 1f else 0.5f)
+            .clickable(enabled = enabled, onClick = onInfo),
     ) {
         Row(
             modifier = Modifier
@@ -454,7 +515,7 @@ private fun HistoryRowCard(
                     color = FediColors.Muted,
                 )
             }
-            IconButton(onClick = onToggleLove, modifier = Modifier.size(48.dp)) {
+            IconButton(onClick = onToggleLove, enabled = enabled, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = if (item.loved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = if (item.loved) "Unlove ${item.track}" else "Love ${item.track}",
@@ -462,7 +523,7 @@ private fun HistoryRowCard(
                 )
             }
             Box {
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
+                IconButton(onClick = { menuOpen = true }, enabled = enabled, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.MoreVert, contentDescription = "More actions for ${item.track}", tint = FediColors.Muted)
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = FediColors.SurfaceRaised) {

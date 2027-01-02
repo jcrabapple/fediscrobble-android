@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,6 +93,7 @@ import app.fediscrobble.android.scrobble.BlocklistEngine
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.scrobble.TrackLoveKey
+import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
 import app.fediscrobble.android.ui.TurntableUiState
@@ -98,6 +101,7 @@ import app.fediscrobble.android.ui.components.EqualizerBars
 import app.fediscrobble.android.ui.components.FixTagDialog
 import app.fediscrobble.android.ui.components.ListenerFixItSheet
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
+import app.fediscrobble.android.ui.components.ShareSpinDialog
 import app.fediscrobble.android.ui.components.VinylSleeveArt
 import app.fediscrobble.android.ui.theme.FediColors
 import java.time.Instant
@@ -122,8 +126,8 @@ fun TurntableScreen(
     onSkipActive: () -> Unit,
     onEditActive: (artist: String, track: String, album: String, rememberRule: Boolean) -> Unit,
     onEditRecentSpin: (spin: CachedSpinEntity, artist: String, track: String, album: String, rememberRule: Boolean) -> Unit,
-    onShareActive: (comment: String, postToMastodon: Boolean) -> Unit,
-    onShareRecent: (spinId: String, comment: String, postToMastodon: Boolean) -> Unit,
+    onShareActive: (comment: String, postToMastodon: Boolean, mastodonMode: String) -> Unit,
+    onShareRecent: (spinId: String, comment: String, postToMastodon: Boolean, mastodonMode: String) -> Unit,
     onToggleSpinLove: (CachedSpinEntity) -> Unit,
     onDeleteSpin: (CachedSpinEntity) -> Unit,
     onOpenSettingsForReauth: () -> Unit = {},
@@ -140,8 +144,12 @@ fun TurntableScreen(
     batteryUnrestricted: Boolean = true,
     onRequestRebind: () -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
+    onOpenFixItSheet: (() -> Unit)? = null,
+    feedback: FeedbackEvent? = null,
+    onDismissFeedback: () -> Unit = {},
     pendingLoveCount: Int = 0,
     pendingLoveKeys: Set<TrackLoveKey> = emptySet(),
+    listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -198,6 +206,7 @@ fun TurntableScreen(
                 .widthIn(max = 720.dp),
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -219,7 +228,13 @@ fun TurntableScreen(
                             subtitle = "Android stopped background scrobbling. Tap Fix it to reconnect.",
                             actionLabel = "Fix it",
                             isWarning = true,
-                            onAction = { showFixItSheet = true },
+                            onAction = {
+                                if (onOpenFixItSheet != null) {
+                                    onOpenFixItSheet()
+                                } else {
+                                    showFixItSheet = true
+                                }
+                            },
                         )
                     }
                 }
@@ -303,6 +318,65 @@ fun TurntableScreen(
                             }
                         },
                     )
+                }
+
+                uiState.activeObsession?.takeIf { it.active }?.let { obs ->
+                    item("active_obsession_card") {
+                        Surface(
+                            shape = FediColors.PanelShape,
+                            color = FediColors.Surface,
+                            border = BorderStroke(1.dp, FediColors.Gold.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onOpenEntityInfo(
+                                        EntityLookupTarget(
+                                            entityType = "track",
+                                            artist = obs.artist,
+                                            album = obs.album.takeIf { it.isNotBlank() },
+                                            track = obs.track,
+                                        )
+                                    )
+                                },
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "CURRENT OBSESSION",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = FediColors.Gold,
+                                )
+                                Text(
+                                    text = obs.track,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = obs.artist + if (obs.album.isNotBlank()) " · ${obs.album}" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FediColors.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (obs.reason.isNotBlank()) {
+                                    Text(
+                                        text = obs.reason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FediColors.Ink,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 item("quick_controls") {
@@ -488,14 +562,19 @@ fun TurntableScreen(
         }
     }
 
-    if (showFixItSheet) {
+    if (onOpenFixItSheet == null && showFixItSheet) {
         ListenerFixItSheet(
             listenerGranted = listenerGranted,
             diagnostics = diagnostics,
             batteryUnrestricted = batteryUnrestricted,
-            onDismiss = { showFixItSheet = false },
+            onDismiss = {
+                showFixItSheet = false
+                onDismissFeedback()
+            },
             onRequestRebind = onRequestRebind,
             onOpenUrl = onOpenUrl,
+            feedback = feedback,
+            onDismissFeedback = onDismissFeedback,
         )
     }
 
@@ -564,10 +643,10 @@ fun TurntableScreen(
             track = target.track,
             instanceDomain = settings.instanceDomain,
             onDismiss = { shareTarget = null },
-            onConfirm = { comment, postToMastodon ->
+            onConfirm = { comment, postToMastodon, mastodonMode ->
                 when (target) {
-                    is ShareTarget.NowPlaying -> onShareActive(comment, postToMastodon)
-                    is ShareTarget.RecentSpin -> onShareRecent(target.id, comment, postToMastodon)
+                    is ShareTarget.NowPlaying -> onShareActive(comment, postToMastodon, mastodonMode)
+                    is ShareTarget.RecentSpin -> onShareRecent(target.id, comment, postToMastodon, mastodonMode)
                 }
                 shareTarget = null
             },
@@ -1380,90 +1459,6 @@ private fun BlockConfirmationDialog(
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text("Confirm block")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Cancel")
-            }
-        },
-    )
-}
-
-@Composable
-private fun ShareSpinDialog(
-    artist: String,
-    track: String,
-    instanceDomain: String,
-    onDismiss: () -> Unit,
-    onConfirm: (comment: String, postToMastodon: Boolean) -> Unit,
-) {
-    var comment by remember { mutableStateOf("") }
-    var postToMastodon by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = FediColors.Surface,
-        title = { Text("Share spin") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "$artist — $track",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = FediColors.Accent,
-                )
-                OutlinedTextField(
-                    value = comment,
-                    onValueChange = { comment = it.take(280) },
-                    label = { Text("Optional note") },
-                    placeholder = { Text("Loving this pressing...") },
-                    maxLines = 3,
-                    colors = fediTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(
-                            role = Role.Switch,
-                            onClick = { postToMastodon = !postToMastodon },
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = if (instanceDomain.isNotBlank()) "Also cross-post to $instanceDomain" else "Also cross-post to Fediverse",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FediColors.Ink,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp),
-                    )
-                    Switch(
-                        checked = postToMastodon,
-                        onCheckedChange = null,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = FediColors.AccentInk,
-                            checkedTrackColor = FediColors.Accent,
-                        ),
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(comment, postToMastodon) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = FediColors.Accent,
-                    contentColor = FediColors.AccentInk,
-                ),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Share spin")
             }
         },
         dismissButton = {

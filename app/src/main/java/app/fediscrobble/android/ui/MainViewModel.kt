@@ -25,6 +25,7 @@ import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.data.remote.ApiException
 import app.fediscrobble.android.data.remote.FollowingActorDto
 import app.fediscrobble.android.data.remote.MobileListenDto
+import app.fediscrobble.android.data.remote.ObsessionDto
 import app.fediscrobble.android.data.remote.ProxyClientFactory
 import app.fediscrobble.android.data.remote.ProxyValidationResult
 import app.fediscrobble.android.data.remote.UpsertRemoteEditRuleRequest
@@ -54,6 +55,7 @@ import app.fediscrobble.android.ui.widget.WidgetRefreshWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,6 +93,7 @@ data class TurntableUiState(
     val authBusy: Boolean = false,
     val nowPlayingCoverUrl: String? = null,
     val nowPlayingLoved: Boolean = false,
+    val activeObsession: ObsessionDto? = null,
 )
 
 data class NotificationEditRequest(
@@ -279,7 +282,22 @@ class MainViewModel(
     )
 
     private var collageJob: Job? = null
+    private var historySearchJob: Job? = null
     private var collageGeneration: Long = 0L
+    private var chartsJob: Job? = null
+    private var chartsGeneration: Long = 0L
+    private var activityJob: Job? = null
+    private var activityGeneration: Long = 0L
+    private var reportJob: Job? = null
+    private var reportGeneration: Long = 0L
+    private var tagCloudJob: Job? = null
+    private var tagCloudGeneration: Long = 0L
+    private var tagDetailJob: Job? = null
+    private var tagDetailGeneration: Long = 0L
+    private var historyJob: Job? = null
+    private var historyGeneration: Long = 0L
+    private var historyLoadMoreJob: Job? = null
+    private var historyLoadMoreGeneration: Long = 0L
     private var cachedCollageKey: CollageDataKey? = null
     private var cachedCollageTiles: List<CollageTileData>? = null
     private var cachedCollageBitmaps: Map<String, Bitmap>? = null
@@ -401,9 +419,9 @@ class MainViewModel(
                 container.api.discoverServer(serverInput)
                 val normalizedOrigin = container.api.normalizeServerOrigin(serverInput)
                 val pkce = PkceHelper.startSession(normalizedOrigin)
-                container.settingsRepository.savePendingPkce(
+                container.tokenStore.savePendingPkceVerifier(pkce.verifier)
+                container.settingsRepository.savePendingPkceStateOnly(
                     origin = normalizedOrigin,
-                    verifier = pkce.verifier,
                     state = pkce.state,
                 )
                 val url = PkceHelper.buildAuthorizationUrl(pkce, handleInput)
@@ -425,7 +443,7 @@ class MainViewModel(
             clearFeedback()
             try {
                 val cur = container.settingsRepository.current()
-                val verifier = cur.pendingPkceVerifier
+                val verifier = container.tokenStore.getPendingPkceVerifier() ?: cur.pendingPkceVerifier
                 val expectedState = cur.pendingPkceState
                 val origin = cur.pendingAuthOrigin
 
@@ -439,6 +457,7 @@ class MainViewModel(
 
                 when (val parsed = PkceHelper.parseCallbackUri(uriString, expectedState)) {
                     is AuthCallbackResult.Failure -> {
+                        container.tokenStore.clearPendingPkceVerifier()
                         container.settingsRepository.clearPendingPkce()
                         emitFeedback(
                             message = parsed.reason,
@@ -453,6 +472,7 @@ class MainViewModel(
                             codeVerifier = verifier,
                             deviceName = deviceName,
                         )
+                        container.tokenStore.clearPendingPkceVerifier()
                         container.settingsRepository.clearPendingPkce()
                         completeAuthenticatedAccount(
                             previous = cur,
@@ -800,6 +820,7 @@ class MainViewModel(
                 _uiState.value = _uiState.value.copy(
                     nowPlayingCoverUrl = home.nowPlaying?.coverUrl,
                     nowPlayingLoved = npLoved,
+                    activeObsession = home.activeObsession,
                 )
                 cacheRecentSpins(home.recentSpins.mapIndexed { idx, spin ->
                     val pendingLove = pendingLovesByKey[TrackLoveKey.of(spin.artist, spin.track)]
@@ -844,8 +865,9 @@ class MainViewModel(
                     artist = active.artist,
                     track = active.track,
                     album = active.album,
-                    recordingMsid = active.committedScrobbleId,
+                    recordingMsid = active.committedScrobbleId ?: active.nowPlayingMsid,
                     loved = nextLoved,
+                    visibilityOverride = if (active.privateOverride) "followers" else null,
                 )
             ) {
                 is LoveSyncResult.Synced -> {
@@ -937,6 +959,28 @@ class MainViewModel(
 
             val scrobbleId = active.committedScrobbleId
             if (scrobbleId.isNullOrBlank()) {
+                val pending = container.database.pendingScrobbleDao().findByStartedAtAndPackage(
+                    listenedAtEpochSec = active.startedAtEpochSec,
+                    sourcePackage = active.packageName,
+                )
+                if (pending != null) {
+                    container.database.pendingScrobbleDao().updateMetadataAndReset(
+                        id = pending.id,
+                        artist = cleanArtist,
+                        track = cleanTrack,
+                        album = cleanAlbum,
+                    )
+                    container.tracker.editCurrent(cleanArtist, cleanTrack, cleanAlbum)
+                    container.enqueueSync()
+                    emitFeedback(
+                        if (rememberRule) {
+                            "Updated queued spin and saved rule for future plays"
+                        } else {
+                            "Updated queued spin before syncing"
+                        }
+                    )
+                    return@launch
+                }
                 emitFeedback(
                     message = if (rememberRule) {
                         "Saved rule for future plays. Wait for sync to edit this committed spin."
@@ -1212,6 +1256,9 @@ class MainViewModel(
                         val targetId = if (entity.id > 0L) entity.id else savedId
                         container.database.regexTagRuleDao().setRemoteRuleId(targetId, remote.id)
                     } catch (err: ApiException) {
+                        if (err.isAuthError) {
+                            container.settingsRepository.setAuthExpired(true)
+                        }
                         if (err.statusCode == 404) {
                             syncNote = " This server does not support synced rules. The rule is saved on this device only."
                         }
@@ -1315,6 +1362,9 @@ class MainViewModel(
                     }
                 )
             } catch (err: ApiException) {
+                if (err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 emitFeedback(
                     message = if (err.statusCode == 404) {
                         "This server does not support synced rules. Rules stay saved on this device only."
@@ -1490,6 +1540,11 @@ class MainViewModel(
                     AppBackupCodec.importFromJson(rawJson)
                 }
                 container.settingsRepository.applyRestoredPreferences(parsed.settings)
+                container.refreshProxyClientFromSettings()
+                DigestSchedulePlanner.syncSchedule(
+                    container.appContext,
+                    container.settingsRepository.current(),
+                )
                 if (replaceExisting) {
                     container.database.playerRuleDao().replaceAll(parsed.playerRules)
                     container.database.simpleTagRuleDao().replaceAll(parsed.simpleRules)
@@ -1806,7 +1861,15 @@ class MainViewModel(
         _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = true)
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
+            val token = container.tokenStore.getToken()
+            if (token.isNullOrBlank()) {
+                _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = "Sign in to pin an obsession.",
+                    severity = FeedbackSeverity.ERROR,
+                )
+                return@launch
+            }
             runCatching {
                 val active = container.api.setObsession(
                     origin = cur.serverOrigin,
@@ -1819,8 +1882,18 @@ class MainViewModel(
                     visibility = cur.defaultVisibility,
                 )
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false, activeObsession = active)
-            }.onFailure {
+                _uiState.value = _uiState.value.copy(activeObsession = active)
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = err.message?.takeIf { it.isNotBlank() } ?: "Could not pin obsession. Check your connection.",
+                    severity = FeedbackSeverity.ERROR,
+                    actionLabel = "Retry",
+                    onAction = { setObsessionFromInfo(reason) },
+                )
             }
         }
     }
@@ -1829,12 +1902,30 @@ class MainViewModel(
         _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = true)
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
+            val token = container.tokenStore.getToken()
+            if (token.isNullOrBlank()) {
+                _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = "Sign in to clear your obsession.",
+                    severity = FeedbackSeverity.ERROR,
+                )
+                return@launch
+            }
             runCatching {
                 container.api.clearObsession(cur.serverOrigin, token)
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false, activeObsession = null)
-            }.onFailure {
+                _uiState.value = _uiState.value.copy(activeObsession = null)
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 _entityInfoState.value = _entityInfoState.value.copy(obsessionBusy = false)
+                emitFeedback(
+                    message = err.message?.takeIf { it.isNotBlank() } ?: "Could not clear obsession. Check your connection.",
+                    severity = FeedbackSeverity.ERROR,
+                    actionLabel = "Retry",
+                    onAction = { clearObsessionFromInfo() },
+                )
             }
         }
     }
@@ -1842,73 +1933,125 @@ class MainViewModel(
     // ==================== Wave 2: History Browser ====================
 
     fun loadHistoryInitial() {
+        val generation = ++historyGeneration
+        historyJob?.cancel()
+        ++historyLoadMoreGeneration
+        historyLoadMoreJob?.cancel()
         _historyState.value = _historyState.value.copy(
             loading = true,
+            loadingMore = false,
             error = null,
             jumpLabel = null,
             jumpMinEpochSec = null,
             jumpMaxExclusiveEpochSec = null,
         )
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            val handle = cur.handle.ifBlank { cur.username }
-            val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
-            runCatching {
+        historyJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                if (token == null) {
+                    if (historyGeneration == generation) {
+                        _historyState.value = _historyState.value.copy(loading = false)
+                    }
+                    return@launch
+                }
+                val handle = cur.handle.ifBlank { cur.username }
+                val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
                 val page = container.api.fetchListensPage(cur.serverOrigin, token, cur.username, limit = 50, offset = 0)
-                val months = runCatching {
+                val months = try {
                     container.api.fetchActorActivity(cur.serverOrigin, token, handle, period = "all", tzOffsetMinutes = tz).calendarMonths
-                }.getOrDefault(emptyList())
-                _historyState.value = _historyState.value.copy(
-                    items = page.items,
-                    loading = false,
-                    hasMore = page.hasMore,
-                    nextOffset = page.nextOffset,
-                    nextMaxTs = page.nextMaxTs,
-                    total = page.total,
-                    calendarMonths = months,
-                    error = null,
-                )
-            }.onFailure { err ->
-                _historyState.value = _historyState.value.copy(
-                    loading = false,
-                    error = err.message ?: "Could not load scrobble history.",
-                )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                if (historyGeneration == generation) {
+                    _historyState.value = _historyState.value.copy(
+                        items = page.items,
+                        loading = false,
+                        hasMore = page.hasMore,
+                        nextOffset = page.nextOffset,
+                        nextMaxTs = page.nextMaxTs,
+                        total = page.total,
+                        calendarMonths = months,
+                        error = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (historyGeneration == generation) {
+                    _historyState.value = _historyState.value.copy(
+                        loading = false,
+                        error = err.message ?: "Could not load scrobble history.",
+                    )
+                }
             }
+        }
+    }
+
+    fun retryHistoryLoad() {
+        val st = _historyState.value
+        val label = st.jumpLabel
+        val minSec = st.jumpMinEpochSec
+        val maxExclSec = st.jumpMaxExclusiveEpochSec
+        if (label != null && minSec != null && maxExclSec != null) {
+            fetchHistoryBounds(label, minSec, maxExclSec)
+        } else {
+            loadHistoryInitial()
         }
     }
 
     fun loadMoreHistory() {
         val st = _historyState.value
-        if (st.loadingMore || !st.hasMore) return
+        if (st.loading || st.loadingMore || !st.hasMore) return
+        val baseHistoryGeneration = historyGeneration
+        val generation = ++historyLoadMoreGeneration
+        historyLoadMoreJob?.cancel()
         _historyState.value = st.copy(loadingMore = true)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            val isJumpMode = st.jumpMaxExclusiveEpochSec != null
-            runCatching {
+        historyLoadMoreJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                if (token == null) {
+                    if (historyGeneration == baseHistoryGeneration && historyLoadMoreGeneration == generation) {
+                        _historyState.value = _historyState.value.copy(loadingMore = false)
+                    }
+                    return@launch
+                }
+                val isJumpMode = st.jumpMaxExclusiveEpochSec != null
                 val page = container.api.fetchListensPage(
                     origin = cur.serverOrigin,
                     token = token,
                     username = cur.username,
                     limit = 50,
-                    offset = if (isJumpMode) 0 else st.nextOffset,
-                    maxTs = if (isJumpMode) st.nextMaxTs else null,
-                    minTs = if (isJumpMode) st.jumpMinEpochSec else null,
+                    offset = st.nextOffset,
+                    maxTs = if (isJumpMode) st.jumpMaxExclusiveEpochSec else null,
+                    minTs = if (isJumpMode) (st.jumpMinEpochSec?.minus(1L)?.coerceAtLeast(1L)) else null,
+                    query = st.filterQuery,
                 )
-                val merged = (st.items + page.items).distinctBy { "${it.id}_${it.listenedAt}" }
-                _historyState.value = _historyState.value.copy(
-                    items = merged,
-                    loadingMore = false,
-                    hasMore = page.hasMore,
-                    nextOffset = page.nextOffset,
-                    nextMaxTs = page.nextMaxTs,
-                )
-            }.onFailure { err ->
-                _historyState.value = _historyState.value.copy(
-                    loadingMore = false,
-                    error = err.message ?: "Could not load older plays.",
-                )
+                if (historyGeneration == baseHistoryGeneration && historyLoadMoreGeneration == generation) {
+                    val merged = (_historyState.value.items + page.items).distinctBy { "${it.id}_${it.listenedAt}" }
+                    _historyState.value = _historyState.value.copy(
+                        items = merged,
+                        loadingMore = false,
+                        hasMore = page.hasMore,
+                        nextOffset = page.nextOffset,
+                        nextMaxTs = page.nextMaxTs,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (historyGeneration == baseHistoryGeneration && historyLoadMoreGeneration == generation) {
+                    if (err is ApiException && err.isAuthError) {
+                        container.settingsRepository.setAuthExpired(true)
+                    }
+                    _historyState.value = _historyState.value.copy(
+                        loadingMore = false,
+                        error = err.message ?: "Could not load older plays.",
+                    )
+                }
             }
         }
     }
@@ -1927,42 +2070,100 @@ class MainViewModel(
     }
 
     private fun fetchHistoryBounds(label: String, minSec: Long, maxExclSec: Long) {
+        val generation = ++historyGeneration
+        historyJob?.cancel()
+        ++historyLoadMoreGeneration
+        historyLoadMoreJob?.cancel()
         _historyState.value = _historyState.value.copy(
             loading = true,
+            loadingMore = false,
             error = null,
             jumpLabel = label,
             jumpMinEpochSec = minSec,
             jumpMaxExclusiveEpochSec = maxExclSec,
         )
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            runCatching {
+        historyJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                if (token == null) {
+                    if (historyGeneration == generation) {
+                        _historyState.value = _historyState.value.copy(loading = false)
+                    }
+                    return@launch
+                }
                 val page = container.api.fetchListensPage(
                     origin = cur.serverOrigin,
                     token = token,
                     username = cur.username,
                     limit = 100,
+                    offset = 0,
                     maxTs = maxExclSec,
                     minTs = (minSec - 1L).coerceAtLeast(1L),
+                    query = _historyState.value.filterQuery,
                 )
-                _historyState.value = _historyState.value.copy(
-                    items = page.items,
-                    loading = false,
-                    hasMore = page.hasMore,
-                    nextMaxTs = page.nextMaxTs,
-                )
-            }.onFailure { err ->
-                _historyState.value = _historyState.value.copy(
-                    loading = false,
-                    error = err.message ?: "Date jump failed.",
-                )
+                if (historyGeneration == generation) {
+                    _historyState.value = _historyState.value.copy(
+                        items = page.items,
+                        loading = false,
+                        hasMore = page.hasMore,
+                        nextOffset = page.nextOffset,
+                        nextMaxTs = page.nextMaxTs,
+                        total = page.total,
+                        error = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (historyGeneration == generation) {
+                    if (err is ApiException && err.isAuthError) {
+                        container.settingsRepository.setAuthExpired(true)
+                    }
+                    _historyState.value = _historyState.value.copy(
+                        loading = false,
+                        error = err.message ?: "Date jump failed.",
+                    )
+                }
             }
         }
     }
 
     fun setHistoryFilterQuery(q: String) {
         _historyState.value = _historyState.value.copy(filterQuery = q)
+        historySearchJob?.cancel()
+        historySearchJob = viewModelScope.launch {
+            delay(350L)
+            val st = _historyState.value
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            val isJumpMode = st.jumpMaxExclusiveEpochSec != null
+            runCatching {
+                val page = container.api.fetchListensPage(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    username = cur.username,
+                    limit = if (isJumpMode) 100 else 50,
+                    offset = 0,
+                    maxTs = if (isJumpMode) st.jumpMaxExclusiveEpochSec else null,
+                    minTs = if (isJumpMode) (st.jumpMinEpochSec?.minus(1L)?.coerceAtLeast(1L)) else null,
+                    query = q,
+                )
+                _historyState.value = _historyState.value.copy(
+                    items = page.items,
+                    loading = false,
+                    hasMore = page.hasMore,
+                    nextOffset = page.nextOffset,
+                    nextMaxTs = page.nextMaxTs,
+                    total = page.total,
+                    error = null,
+                )
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+            }
+        }
     }
 
     fun toggleHistorySpinLove(item: MobileListenDto) {
@@ -2012,16 +2213,39 @@ class MainViewModel(
         }
     }
 
-    fun editHistorySpin(item: MobileListenDto, artist: String, track: String, album: String) {
+    fun editHistorySpin(
+        item: MobileListenDto,
+        artist: String,
+        track: String,
+        album: String,
+        albumArtist: String? = null,
+        rememberRule: Boolean = false,
+        applyToMatching: Boolean = false,
+    ) {
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken() ?: return@launch
             runCatching {
-                val updated = container.api.updateScrobble(cur.serverOrigin, token, item.id, artist.trim(), track.trim(), album.trim())
+                val updated = container.api.updateScrobble(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    scrobbleId = item.id,
+                    artist = artist.trim(),
+                    track = track.trim(),
+                    album = album.trim(),
+                    albumArtist = albumArtist,
+                    rememberRule = rememberRule.takeIf { it },
+                    applyToMatching = applyToMatching.takeIf { it },
+                )
                 _historyState.value = _historyState.value.copy(
                     items = _historyState.value.items.map {
                         if (it.id == item.id) {
-                            it.copy(artist = updated.artist, track = updated.track, album = updated.album)
+                            it.copy(
+                                artist = updated.artist,
+                                track = updated.track,
+                                album = updated.album,
+                                albumArtist = updated.albumArtist,
+                            )
                         } else {
                             it
                         }
@@ -2036,7 +2260,7 @@ class MainViewModel(
                     message = err.message ?: "Could not update scrobble",
                     severity = FeedbackSeverity.ERROR,
                     actionLabel = "Retry",
-                    onAction = { editHistorySpin(item, artist, track, album) },
+                    onAction = { editHistorySpin(item, artist, track, album, albumArtist, rememberRule, applyToMatching) },
                 )
             }
         }
@@ -2167,97 +2391,137 @@ class MainViewModel(
     }
 
     fun loadChartsPage(page: Int) {
+        val generation = ++chartsGeneration
+        chartsJob?.cancel()
+        val category = _chartsState.value.category
+        val period = _chartsState.value.period
         _chartsState.value = _chartsState.value.copy(chartsLoading = true, chartsError = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            val handle = cur.handle.ifBlank { cur.username }
-            runCatching {
-                container.api.fetchActorCharts(
+        chartsJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                val handle = cur.handle.ifBlank { cur.username }
+                val resp = container.api.fetchActorCharts(
                     origin = cur.serverOrigin,
                     token = token,
                     handle = handle,
-                    category = _chartsState.value.category,
-                    period = _chartsState.value.period,
+                    category = category,
+                    period = period,
                     page = page,
                     limit = 25,
                     includeDeltas = true,
                 )
-            }.onSuccess { resp ->
-                _chartsState.value = _chartsState.value.copy(chartsLoading = false, charts = resp, chartsError = null)
-            }.onFailure { err ->
-                _chartsState.value = _chartsState.value.copy(chartsLoading = false, chartsError = err.message ?: "Could not load charts.")
+                if (chartsGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(chartsLoading = false, charts = resp, chartsError = null)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (chartsGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(chartsLoading = false, chartsError = err.message ?: "Could not load charts.")
+                }
             }
         }
     }
 
     fun loadActivity() {
+        val generation = ++activityGeneration
+        activityJob?.cancel()
+        val period = _chartsState.value.period
         _chartsState.value = _chartsState.value.copy(activityLoading = true, activityError = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            val handle = cur.handle.ifBlank { cur.username }
-            val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
-            runCatching {
-                container.api.fetchActorActivity(cur.serverOrigin, token, handle, period = _chartsState.value.period, tzOffsetMinutes = tz)
-            }.onSuccess { resp ->
-                _chartsState.value = _chartsState.value.copy(activityLoading = false, activity = resp, activityError = null)
-            }.onFailure { err ->
-                _chartsState.value = _chartsState.value.copy(activityLoading = false, activityError = err.message ?: "Could not load activity.")
+        activityJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                val handle = cur.handle.ifBlank { cur.username }
+                val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+                val resp = container.api.fetchActorActivity(cur.serverOrigin, token, handle, period = period, tzOffsetMinutes = tz)
+                if (activityGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(activityLoading = false, activity = resp, activityError = null)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (activityGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(activityLoading = false, activityError = err.message ?: "Could not load activity.")
+                }
             }
         }
     }
 
     fun loadReport(period: String) {
+        val generation = ++reportGeneration
+        reportJob?.cancel()
         _chartsState.value = _chartsState.value.copy(reportPeriod = period, reportLoading = true, reportError = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            val handle = cur.handle.ifBlank { cur.username }
-            val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
-            runCatching {
-                container.api.fetchActorReport(cur.serverOrigin, token, handle, period = period, tzOffsetMinutes = tz)
-            }.onSuccess { resp ->
-                _chartsState.value = _chartsState.value.copy(reportLoading = false, report = resp, reportError = null)
-            }.onFailure { err ->
-                _chartsState.value = _chartsState.value.copy(reportLoading = false, reportError = err.message ?: "Report unavailable.")
+        reportJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                val handle = cur.handle.ifBlank { cur.username }
+                val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+                val resp = container.api.fetchActorReport(cur.serverOrigin, token, handle, period = period, tzOffsetMinutes = tz)
+                if (reportGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(reportLoading = false, report = resp, reportError = null)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (reportGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(reportLoading = false, reportError = err.message ?: "Report unavailable.")
+                }
             }
         }
     }
 
     fun loadTagCloud() {
+        val generation = ++tagCloudGeneration
+        tagCloudJob?.cancel()
         _chartsState.value = _chartsState.value.copy(tagCloudLoading = true, tagError = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            val handle = cur.handle.ifBlank { cur.username }
-            runCatching {
-                container.api.fetchActorTagCloud(cur.serverOrigin, token, handle, limit = 60)
-            }.onSuccess { resp ->
-                _chartsState.value = _chartsState.value.copy(tagCloudLoading = false, tagCloud = resp, tagError = null)
-            }.onFailure { err ->
-                _chartsState.value = _chartsState.value.copy(tagCloudLoading = false, tagError = err.message ?: "Could not load tags.")
+        tagCloudJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                val handle = cur.handle.ifBlank { cur.username }
+                val resp = container.api.fetchActorTagCloud(cur.serverOrigin, token, handle, limit = 60)
+                if (tagCloudGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(tagCloudLoading = false, tagCloud = resp, tagError = null)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (tagCloudGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(tagCloudLoading = false, tagError = err.message ?: "Could not load tags.")
+                }
             }
         }
     }
 
     fun selectTagForDetail(tag: String) {
-        _chartsState.value = _chartsState.value.copy(selectedTag = tag, tagDetailLoading = true)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            runCatching {
-                container.api.fetchTagDetail(cur.serverOrigin, token, tag)
-            }.onSuccess { detail ->
-                _chartsState.value = _chartsState.value.copy(tagDetailLoading = false, tagDetail = detail)
-            }.onFailure { err ->
-                _chartsState.value = _chartsState.value.copy(tagDetailLoading = false, tagError = err.message ?: "Could not load tag details.")
+        val generation = ++tagDetailGeneration
+        tagDetailJob?.cancel()
+        _chartsState.value = _chartsState.value.copy(selectedTag = tag, tagDetailLoading = true, tagError = null)
+        tagDetailJob = viewModelScope.launch {
+            try {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                val detail = container.api.fetchTagDetail(cur.serverOrigin, token, tag)
+                if (tagDetailGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(tagDetailLoading = false, tagDetail = detail)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (tagDetailGeneration == generation) {
+                    _chartsState.value = _chartsState.value.copy(tagDetailLoading = false, tagError = err.message ?: "Could not load tag details.")
+                }
             }
         }
     }
 
     fun clearSelectedTag() {
-        _chartsState.value = _chartsState.value.copy(selectedTag = null, tagDetail = null)
+        ++tagDetailGeneration
+        tagDetailJob?.cancel()
+        _chartsState.value = _chartsState.value.copy(selectedTag = null, tagDetail = null, tagDetailLoading = false)
     }
 
     // ==================== Wave 2: Friends & Taste Compare ====================
@@ -2325,6 +2589,128 @@ class MainViewModel(
                 _friendsState.value = _friendsState.value.copy(compareLoading = false, comparison = cmp, compareError = null)
             }.onFailure { err ->
                 _friendsState.value = _friendsState.value.copy(compareLoading = false, compareError = err.message ?: "Could not compare taste.")
+            }
+        }
+    }
+
+    fun followActor(target: String) {
+        val cleaned = target.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.followActor(cur.serverOrigin, token, cleaned)
+            }.onSuccess { res ->
+                val stateMsg = if (res.state == "pending") "Follow request sent to ${res.targetHandle.ifBlank { cleaned }}" else "Now following ${res.targetHandle.ifBlank { cleaned }}"
+                emitFeedback(stateMsg)
+                loadFriends()
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                emitFeedback(err.message ?: "Could not follow listener", FeedbackSeverity.ERROR)
+            }
+        }
+    }
+
+    fun unfollowActor(followId: String) {
+        if (followId.isBlank()) return
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.unfollowActor(cur.serverOrigin, token, followId)
+            }.onSuccess {
+                emitFeedback("Unfollowed listener")
+                loadFriends()
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                emitFeedback(err.message ?: "Could not unfollow listener", FeedbackSeverity.ERROR)
+            }
+        }
+    }
+
+    fun approveFollowRequest(followId: String) {
+        if (followId.isBlank()) return
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.approveFollowRequest(cur.serverOrigin, token, followId)
+            }.onSuccess {
+                emitFeedback("Follow request approved")
+                loadFriends()
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                emitFeedback(err.message ?: "Could not approve request", FeedbackSeverity.ERROR)
+            }
+        }
+    }
+
+    fun rejectFollowRequest(followId: String) {
+        if (followId.isBlank()) return
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: return@launch
+            runCatching {
+                container.api.rejectFollowRequest(cur.serverOrigin, token, followId)
+            }.onSuccess {
+                emitFeedback("Follow request declined")
+                loadFriends()
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                emitFeedback(err.message ?: "Could not decline request", FeedbackSeverity.ERROR)
+            }
+        }
+    }
+
+    fun postCollageToFediverse(caption: String, postToMastodon: Boolean, mastodonMode: String) {
+        val spec = _collageState.value.spec
+        if (spec.category != "albums") {
+            emitFeedback("Server Fediverse posting supports album collages only.", FeedbackSeverity.INFO)
+            return
+        }
+        _collageState.value = _collageState.value.copy(posting = true)
+        viewModelScope.launch {
+            val cur = container.settingsRepository.current()
+            val token = container.tokenStore.getToken() ?: run {
+                _collageState.value = _collageState.value.copy(posting = false)
+                return@launch
+            }
+            runCatching {
+                container.api.postCollage(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    size = spec.clampedGridSize,
+                    period = spec.period,
+                    showLabels = spec.showLabels,
+                    caption = caption,
+                    postToMastodon = postToMastodon,
+                    mastodonMode = mastodonMode,
+                )
+            }.onSuccess { res ->
+                _collageState.value = _collageState.value.copy(posting = false)
+                val msg = when {
+                    res.mastodonUrl != null ->
+                        if (mastodonMode == "boost") "Posted collage & boosted on ${cur.instanceDomain}"
+                        else "Posted collage to Fediverse & ${cur.instanceDomain}"
+                    !res.mastodonWarning.isNullOrBlank() -> "Posted collage. ${res.mastodonWarning}"
+                    else -> "Posted collage to your followers"
+                }
+                emitFeedback(msg)
+            }.onFailure { err ->
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
+                _collageState.value = _collageState.value.copy(posting = false)
+                emitFeedback(err.message ?: "Could not post collage", FeedbackSeverity.ERROR)
             }
         }
     }
@@ -2617,7 +3003,7 @@ class MainViewModel(
         }
     }
 
-    fun shareActiveSpin(comment: String, postToMastodon: Boolean) {
+    fun shareActiveSpin(comment: String, postToMastodon: Boolean, mastodonMode: String = "boost") {
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken() ?: return@launch
@@ -2628,11 +3014,20 @@ class MainViewModel(
                     useNowPlaying = true,
                     comment = comment,
                     postToMastodon = postToMastodon,
+                    mastodonMode = mastodonMode,
                 )
-                emitFeedback(
-                    if (res.mastodonUrl != null) "Shared spin & posted to ${cur.instanceDomain}" else "Shared spin to followers"
-                )
+                val msg = when {
+                    res.mastodonUrl != null ->
+                        if (mastodonMode == "boost") "Shared spin & boosted on ${cur.instanceDomain}"
+                        else "Shared spin & posted to ${cur.instanceDomain}"
+                    !res.mastodonWarning.isNullOrBlank() -> "Shared spin. ${res.mastodonWarning}"
+                    else -> "Shared spin to followers"
+                }
+                emitFeedback(msg)
             } catch (err: Exception) {
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 emitFeedback(
                     message = err.message ?: "Could not share spin",
                     severity = FeedbackSeverity.ERROR,
@@ -2641,7 +3036,7 @@ class MainViewModel(
         }
     }
 
-    fun shareRecentSpin(spinId: String, comment: String, postToMastodon: Boolean) {
+    fun shareRecentSpin(spinId: String, comment: String, postToMastodon: Boolean, mastodonMode: String = "boost") {
         viewModelScope.launch {
             val cur = container.settingsRepository.current()
             val token = container.tokenStore.getToken() ?: return@launch
@@ -2652,11 +3047,20 @@ class MainViewModel(
                     scrobbleId = spinId,
                     comment = comment,
                     postToMastodon = postToMastodon,
+                    mastodonMode = mastodonMode,
                 )
-                emitFeedback(
-                    if (res.mastodonUrl != null) "Shared spin & posted to ${cur.instanceDomain}" else "Shared spin to followers"
-                )
+                val msg = when {
+                    res.mastodonUrl != null ->
+                        if (mastodonMode == "boost") "Shared spin & boosted on ${cur.instanceDomain}"
+                        else "Shared spin & posted to ${cur.instanceDomain}"
+                    !res.mastodonWarning.isNullOrBlank() -> "Shared spin. ${res.mastodonWarning}"
+                    else -> "Shared spin to followers"
+                }
+                emitFeedback(msg)
             } catch (err: Exception) {
+                if (err is ApiException && err.isAuthError) {
+                    container.settingsRepository.setAuthExpired(true)
+                }
                 emitFeedback(
                     message = err.message ?: "Could not share spin",
                     severity = FeedbackSeverity.ERROR,
@@ -2850,6 +3254,20 @@ class MainViewModel(
         }
     }
 
+    fun retryPendingLove(id: Long) {
+        viewModelScope.launch {
+            container.database.pendingLoveDao().resetAttempts(id)
+            container.enqueueSync()
+            emitFeedback("Retrying queued love")
+        }
+    }
+
+    fun deletePendingLove(id: Long) {
+        viewModelScope.launch {
+            container.database.pendingLoveDao().deleteById(id)
+        }
+    }
+
     fun clearFailedQueue() {
         viewModelScope.launch {
             container.database.pendingScrobbleDao().clearFailed()
@@ -2900,9 +3318,36 @@ class MainViewModel(
         }
     }
 
+    private fun cancelChartsAndHistoryJobs() {
+        ++chartsGeneration
+        chartsJob?.cancel()
+        chartsJob = null
+        ++activityGeneration
+        activityJob?.cancel()
+        activityJob = null
+        ++reportGeneration
+        reportJob?.cancel()
+        reportJob = null
+        ++tagCloudGeneration
+        tagCloudJob?.cancel()
+        tagCloudJob = null
+        ++tagDetailGeneration
+        tagDetailJob?.cancel()
+        tagDetailJob = null
+        ++historyGeneration
+        historyJob?.cancel()
+        historyJob = null
+        ++historyLoadMoreGeneration
+        historyLoadMoreJob?.cancel()
+        historyLoadMoreJob = null
+    }
+
     private fun resetInMemoryAccountState() {
         collageJob?.cancel()
         collageJob = null
+        cancelChartsAndHistoryJobs()
+        historySearchJob?.cancel()
+        historySearchJob = null
         clearCollageCache()
         container.setNowPlayingLoved(false)
         clearFeedback()
@@ -3004,6 +3449,9 @@ class MainViewModel(
         pendingAccountSwitch = null
         collageJob?.cancel()
         collageJob = null
+        cancelChartsAndHistoryJobs()
+        historySearchJob?.cancel()
+        historySearchJob = null
         clearCollageCache()
         super.onCleared()
     }

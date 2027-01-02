@@ -61,6 +61,9 @@ class ReauthAndSignOutViewModelTest {
         @Volatile
         var currentToken: String? = "expired-token"
 
+        @Volatile
+        var currentPkceVerifier: String? = null
+
         override suspend fun getToken(): String? = currentToken
 
         override suspend fun saveToken(token: String) {
@@ -69,6 +72,16 @@ class ReauthAndSignOutViewModelTest {
 
         override suspend fun clearToken() {
             currentToken = null
+        }
+
+        override suspend fun getPendingPkceVerifier(): String? = currentPkceVerifier
+
+        override suspend fun savePendingPkceVerifier(verifier: String) {
+            currentPkceVerifier = verifier
+        }
+
+        override suspend fun clearPendingPkceVerifier() {
+            currentPkceVerifier = null
         }
 
         override suspend fun getProxyUsername(): String? = null
@@ -247,11 +260,14 @@ class ReauthAndSignOutViewModelTest {
         }
         syncCalls.set(0)
 
-        settingsRepository.savePendingPkce(origin = origin, verifier = "ver-123", state = "state-abc")
+        tokenStore.savePendingPkceVerifier("ver-123")
+        settingsRepository.savePendingPkceStateOnly(origin = origin, state = "state-abc")
         viewModel.handleAuthCallbackUri("fediscrobble://auth/callback?code=code-1&state=state-abc")
 
         withTimeout(5_000) {
+            viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { !it.authExpired }
+            viewModel.reauthCompletedEvents.first()
         }
         assertEquals("refreshed-pkce-token", tokenStore.currentToken)
         assertEquals(2, database.pendingScrobbleDao().observeCount().first())
@@ -275,7 +291,9 @@ class ReauthAndSignOutViewModelTest {
         viewModel.connectWithManualToken(origin, "refreshed-manual-token")
 
         withTimeout(5_000) {
+            viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { !it.authExpired }
+            viewModel.reauthCompletedEvents.first()
         }
         assertEquals("refreshed-manual-token", tokenStore.currentToken)
         assertEquals(1, database.pendingScrobbleDao().observeCount().first())
@@ -317,6 +335,7 @@ class ReauthAndSignOutViewModelTest {
         viewModel.confirmAccountSwitchDiscardQueue()
 
         withTimeout(5_000) {
+            viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { it.username == "bob" && !it.authExpired }
         }
         assertEquals("bob-token", tokenStore.currentToken)
@@ -372,7 +391,9 @@ class ReauthAndSignOutViewModelTest {
         viewModel.confirmAccountSwitchKeepQueue()
 
         withTimeout(5_000) {
+            viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { it.username == "bob" && !it.authExpired }
+            viewModel.reauthCompletedEvents.first()
         }
         assertEquals("bob-token", tokenStore.currentToken)
         assertEquals(1, database.pendingScrobbleDao().observeCount().first())

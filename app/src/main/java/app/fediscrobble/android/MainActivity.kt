@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,6 +39,8 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -80,6 +83,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.fediscrobble.android.data.remote.FollowingActorDto
 import app.fediscrobble.android.scrobble.DigestSchedulePlanner
 import app.fediscrobble.android.scrobble.OngoingNotificationManager
 import app.fediscrobble.android.ui.FeedbackEvent
@@ -89,6 +93,7 @@ import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
 import app.fediscrobble.android.ui.components.FEEDBACK_AUTO_DISMISS_MS
 import app.fediscrobble.android.ui.components.FloatingFeedbackOverlay
+import app.fediscrobble.android.ui.components.ListenerFixItSheet
 import app.fediscrobble.android.ui.components.PendingQueueSheet
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.components.ReauthSheet
@@ -247,6 +252,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openInCustomTab(url: String, barColorArgb: Int) {
+        val resolved = resolveServerUrl(viewModel.settings.value.serverOrigin, url) ?: return
         val colors = CustomTabColorSchemeParams.Builder()
             .setToolbarColor(barColorArgb)
             .setNavigationBarColor(barColorArgb)
@@ -256,13 +262,32 @@ class MainActivity : ComponentActivity() {
             .setShowTitle(true)
             .build()
         runCatching {
-            customTabs.launchUrl(this, Uri.parse(url))
+            customTabs.launchUrl(this, Uri.parse(resolved))
         }.onFailure {
             runCatching {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(resolved)))
             }
         }
     }
+}
+
+internal fun resolveServerUrl(serverOrigin: String, rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+    ) {
+        return trimmed
+    }
+    if (trimmed.startsWith("/")) {
+        val base = serverOrigin.trim().trimEnd('/')
+        if (base.startsWith("http://", ignoreCase = true) ||
+            base.startsWith("https://", ignoreCase = true)
+        ) {
+            return "$base$trimmed"
+        }
+    }
+    return null
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -311,12 +336,17 @@ internal fun FediScrobbleRoot(
     val coroutineScope = rememberCoroutineScope()
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.TURNTABLE) }
+    val turntableListState = rememberLazyListState()
+    val chartsListState = rememberLazyListState()
+    val friendsListState = rememberLazyListState()
+    val playersListState = rememberLazyListState()
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
     var showCollage by rememberSaveable { mutableStateOf(false) }
     var showPendingQueueSheet by rememberSaveable { mutableStateOf(false) }
     var showReauthSheet by rememberSaveable { mutableStateOf(false) }
+    var showFixItSheet by rememberSaveable { mutableStateOf(false) }
     var showTagRules by rememberSaveable { mutableStateOf(false) }
     var showBlocklist by rememberSaveable { mutableStateOf(false) }
     var showLocalLogBackup by rememberSaveable { mutableStateOf(false) }
@@ -723,6 +753,9 @@ internal fun FediScrobbleRoot(
                 onGenerate = { spec -> viewModel.generateCollage(spec) },
                 onShareError = { msg -> viewModel.emitFeedback(msg, FeedbackSeverity.ERROR) },
                 onRefresh = { viewModel.generateCollage(collageState.spec, forceRefresh = true) },
+                instanceDomain = settings.instanceDomain,
+                onPostToFediverse = viewModel::postCollageToFediverse,
+                onAltTextCopied = { viewModel.emitFeedback("Collage alt text copied to clipboard") },
             )
         }
 
@@ -750,10 +783,26 @@ internal fun FediScrobbleRoot(
                 },
                 onToggleLove = viewModel::toggleHistorySpinLove,
                 onEditSpin = viewModel::editHistorySpin,
+                onEditSpinExtended = { item, artist, track, album, albumArtist, rememberRule, applyToMatching ->
+                    viewModel.editHistorySpin(
+                        item = item,
+                        artist = artist,
+                        track = track,
+                        album = album,
+                        albumArtist = albumArtist,
+                        rememberRule = rememberRule,
+                        applyToMatching = applyToMatching,
+                    )
+                },
                 onShareSpin = { item ->
                     viewModel.shareRecentSpin(item.id, comment = "", postToMastodon = false)
                 },
                 onDeleteSpin = viewModel::deleteHistorySpin,
+                onRetry = viewModel::retryHistoryLoad,
+                instanceDomain = settings.instanceDomain,
+                onShareSpinWithOptions = { item, comment, postToMastodon, mastodonMode ->
+                    viewModel.shareRecentSpin(item.id, comment, postToMastodon, mastodonMode)
+                },
             )
         }
 
@@ -776,6 +825,18 @@ internal fun FediScrobbleRoot(
                     viewModel.selectTagForDetail(tag)
                 },
                 onOpenUrl = onOpenUrl,
+                onOpenListener = { act ->
+                    showSearch = false
+                    currentTab = MainTab.FRIENDS
+                    viewModel.openFriendDetail(
+                        FollowingActorDto(
+                            handle = act.handle,
+                            displayName = act.displayName,
+                            avatarUrl = act.avatarUrl,
+                            uri = resolveServerUrl(settings.serverOrigin, act.url).orEmpty(),
+                        )
+                    )
+                },
             )
         }
 
@@ -804,6 +865,7 @@ internal fun FediScrobbleRoot(
                     showSettings = false
                     showPendingQueueSheet = false
                     showReauthSheet = false
+                    showFixItSheet = false
                     closeAllSettingsSubScreens()
                     showHistory = false
                     showSearch = false
@@ -867,6 +929,7 @@ internal fun FediScrobbleRoot(
 
         else -> {
             Row(modifier = Modifier.fillMaxSize()) {
+                    val unreviewedPlayersCount = players.count { it.needsDecision }
                     if (useRail) {
                         NavigationRail(
                             containerColor = FediColors.Surface.copy(alpha = 0.96f),
@@ -876,7 +939,24 @@ internal fun FediScrobbleRoot(
                                 NavigationRailItem(
                                     selected = currentTab == tab,
                                     onClick = { currentTab = tab },
-                                    icon = { Icon(icon, contentDescription = null) },
+                                    icon = {
+                                        if (tab == MainTab.PLAYERS && unreviewedPlayersCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(
+                                                        containerColor = FediColors.Warm,
+                                                        contentColor = FediColors.Bg,
+                                                    ) {
+                                                        Text(unreviewedPlayersCount.toString())
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(icon, contentDescription = null)
+                                            }
+                                        } else {
+                                            Icon(icon, contentDescription = null)
+                                        }
+                                    },
                                     label = { Text(label) },
                                     colors = NavigationRailItemDefaults.colors(
                                         selectedIconColor = FediColors.Accent,
@@ -960,7 +1040,24 @@ internal fun FediScrobbleRoot(
                                             NavigationBarItem(
                                                 selected = currentTab == tab,
                                                 onClick = { currentTab = tab },
-                                                icon = { Icon(icon, contentDescription = null) },
+                                                icon = {
+                                                    if (tab == MainTab.PLAYERS && unreviewedPlayersCount > 0) {
+                                                        BadgedBox(
+                                                            badge = {
+                                                                Badge(
+                                                                    containerColor = FediColors.Warm,
+                                                                    contentColor = FediColors.Bg,
+                                                                ) {
+                                                                    Text(unreviewedPlayersCount.toString())
+                                                                }
+                                                            }
+                                                        ) {
+                                                            Icon(icon, contentDescription = null)
+                                                        }
+                                                    } else {
+                                                        Icon(icon, contentDescription = null)
+                                                    }
+                                                },
                                                 label = { Text(label, maxLines = 1) },
                                                 colors = fediNavItemColors(),
                                             )
@@ -1009,6 +1106,8 @@ internal fun FediScrobbleRoot(
                                 batteryUnrestricted = batteryUnrestricted,
                                 onRequestRebind = viewModel::requestListenerRebind,
                                 onOpenUrl = onOpenUrl,
+                                onOpenFixItSheet = { showFixItSheet = true },
+                                listState = turntableListState,
                                 modifier = Modifier.padding(innerPadding),
                             )
 
@@ -1024,6 +1123,7 @@ internal fun FediScrobbleRoot(
                                 onSelectTag = viewModel::selectTagForDetail,
                                 onClearSelectedTag = viewModel::clearSelectedTag,
                                 onRefreshCurrent = viewModel::refreshActiveChartsTab,
+                                listState = chartsListState,
                                 modifier = Modifier.padding(innerPadding),
                             )
 
@@ -1036,6 +1136,11 @@ internal fun FediScrobbleRoot(
                                 onCompareTaste = viewModel::compareTasteWith,
                                 onOpenEntity = viewModel::openEntityInfo,
                                 onOpenUrl = onOpenUrl,
+                                onFollowActor = viewModel::followActor,
+                                onUnfollowActor = viewModel::unfollowActor,
+                                onApproveFollowRequest = viewModel::approveFollowRequest,
+                                onRejectFollowRequest = viewModel::rejectFollowRequest,
+                                listState = friendsListState,
                                 modifier = Modifier.padding(innerPadding),
                             )
 
@@ -1046,6 +1151,7 @@ internal fun FediScrobbleRoot(
                                 onTogglePlayer = viewModel::togglePlayerEnabled,
                                 batteryUnrestricted = batteryUnrestricted,
                                 onRequestRebind = viewModel::requestListenerRebind,
+                                listState = playersListState,
                                 modifier = Modifier.padding(innerPadding),
                             )
                         }
@@ -1062,7 +1168,14 @@ internal fun FediScrobbleRoot(
             else -> 16.dp
         }
 
-        if (!showPendingQueueSheet && !showReauthSheet) {
+        if (
+            shouldShowFloatingFeedbackOverlay(
+                entityInfoOpen = entityInfoState.target != null,
+                showPendingQueueSheet = showPendingQueueSheet,
+                showReauthSheet = showReauthSheet,
+                showFixItSheet = showFixItSheet,
+            )
+        ) {
             FloatingFeedbackOverlay(
                 event = activeFeedback,
                 onDismiss = viewModel::clearFeedback,
@@ -1075,7 +1188,10 @@ internal fun FediScrobbleRoot(
     if (entityInfoState.target != null) {
         EntityInfoSheet(
             state = entityInfoState,
-            onDismiss = viewModel::closeEntityInfo,
+            onDismiss = {
+                viewModel.closeEntityInfo()
+                viewModel.clearFeedback()
+            },
             onNavigateEntity = viewModel::openEntityInfo,
             onAddTags = viewModel::addPersonalTags,
             onRemoveTag = viewModel::removePersonalTag,
@@ -1084,6 +1200,8 @@ internal fun FediScrobbleRoot(
             onClearObsession = viewModel::clearObsessionFromInfo,
             onOpenUrl = onOpenUrl,
             onClearPlayerError = viewModel::clearEntityPlayerError,
+            feedback = activeFeedback,
+            onDismissFeedback = viewModel::clearFeedback,
         )
     }
 
@@ -1102,6 +1220,8 @@ internal fun FediScrobbleRoot(
             feedback = activeFeedback,
             onDismissFeedback = viewModel::clearFeedback,
             pendingLoves = pendingLoves,
+            onRetryLove = viewModel::retryPendingLove,
+            onDeleteLove = viewModel::deletePendingLove,
         )
     }
 
@@ -1119,6 +1239,22 @@ internal fun FediScrobbleRoot(
             feedback = activeFeedback,
             onDismissFeedback = viewModel::clearFeedback,
             pendingLoveCount = pendingLoveCount,
+        )
+    }
+
+    if (showFixItSheet) {
+        ListenerFixItSheet(
+            listenerGranted = listenerGranted,
+            diagnostics = diagnostics,
+            batteryUnrestricted = batteryUnrestricted,
+            onDismiss = {
+                showFixItSheet = false
+                viewModel.clearFeedback()
+            },
+            onRequestRebind = viewModel::requestListenerRebind,
+            onOpenUrl = onOpenUrl,
+            feedback = activeFeedback,
+            onDismissFeedback = viewModel::clearFeedback,
         )
     }
 
@@ -1257,3 +1393,10 @@ private fun fediNavItemColors() = NavigationBarItemDefaults.colors(
     unselectedIconColor = FediColors.Muted,
     unselectedTextColor = FediColors.Muted,
 )
+
+internal fun shouldShowFloatingFeedbackOverlay(
+    entityInfoOpen: Boolean,
+    showPendingQueueSheet: Boolean,
+    showReauthSheet: Boolean,
+    showFixItSheet: Boolean,
+): Boolean = !entityInfoOpen && !showPendingQueueSheet && !showReauthSheet && !showFixItSheet
