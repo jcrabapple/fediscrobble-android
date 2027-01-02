@@ -1,5 +1,6 @@
 package app.fediscrobble.android.data.remote
 
+import app.fediscrobble.android.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,12 @@ class FediScrobbleApi(
     @Volatile private var client: OkHttpClient = defaultOkHttpClient(),
     private val allowCleartextLocalhost: Boolean = false,
 ) {
+    @Volatile
+    private var awaitReadyFn: suspend () -> Unit = {}
+
+    internal fun setAwaitReady(fn: suspend () -> Unit) {
+        awaitReadyFn = fn
+    }
     fun updateClient(newClient: OkHttpClient) {
         client = newClient
     }
@@ -65,7 +72,8 @@ class FediScrobbleApi(
 
         val scheme = uri.scheme?.lowercase()
         val host = uri.host?.lowercase() ?: throw ApiException(null, "Invalid server host.")
-        val isLocalDebugHost = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host == "::1"
+        val isLocalDebugHost =
+            host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host == "::1" || host == "[::1]"
 
         when (scheme) {
             "https" -> Unit
@@ -197,7 +205,7 @@ class FediScrobbleApi(
         artistMbids: List<String>? = null,
         isrc: String? = null,
         originUrl: String? = null,
-    ) {
+    ): SubmitListensResponse? {
         val cleanOrigin = normalizeServerOrigin(origin)
         val body = json.encodeToString(
             SubmitListensRequest.serializer(),
@@ -227,7 +235,10 @@ class FediScrobbleApi(
                 )
             )
         )
-        executeJsonMutation("POST", "$cleanOrigin/1/submit-listens", token, body)
+        val respText = executeJsonMutation("POST", "$cleanOrigin/1/submit-listens", token, body)
+        return runCatching {
+            json.decodeFromString(SubmitListensResponse.serializer(), respText)
+        }.getOrNull()
     }
 
     suspend fun submitSingleScrobble(
@@ -328,6 +339,7 @@ class FediScrobbleApi(
         artist: String,
         track: String,
         album: String?,
+        visibilityOverride: String? = null,
     ) {
         val cleanOrigin = normalizeServerOrigin(origin)
         val msid = recordingMsid?.takeIf { it.isNotBlank() } ?: "np-${artist.hashCode()}-${track.hashCode()}"
@@ -340,6 +352,9 @@ class FediScrobbleApi(
                     artistName = artist,
                     trackName = track,
                     releaseName = album?.takeIf { it.isNotBlank() },
+                    additionalInfo = visibilityOverride?.takeIf { it.isNotBlank() }?.let {
+                        AdditionalInfoDto(fediscrobbleVisibility = it)
+                    },
                 )
             )
         )
@@ -384,6 +399,7 @@ class FediScrobbleApi(
         useNowPlaying: Boolean? = null,
         comment: String? = null,
         postToMastodon: Boolean = false,
+        mastodonMode: String? = null,
     ): ShareSpinResponse {
         val cleanOrigin = normalizeServerOrigin(origin)
         val body = json.encodeToString(
@@ -393,10 +409,62 @@ class FediScrobbleApi(
                 useNowPlaying = useNowPlaying,
                 comment = comment?.trim()?.takeIf { it.isNotEmpty() },
                 postToMastodon = postToMastodon,
+                mastodonMode = mastodonMode?.takeIf { postToMastodon && (it == "boost" || it == "native") },
             )
         )
         val respText = executeJsonMutation("POST", "$cleanOrigin/api/v1/mobile/share-spin", token, body)
         return json.decodeFromString(ShareSpinResponse.serializer(), respText)
+    }
+
+    suspend fun postCollage(
+        origin: String,
+        token: String,
+        size: Int,
+        period: String,
+        showLabels: Boolean = true,
+        caption: String? = null,
+        postToMastodon: Boolean = false,
+        mastodonMode: String? = null,
+    ): PostCollageResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val body = json.encodeToString(
+            PostCollageRequest.serializer(),
+            PostCollageRequest(
+                size = size.coerceIn(3, 5),
+                period = period,
+                showLabels = showLabels,
+                caption = caption?.trim()?.takeIf { it.isNotEmpty() },
+                postToMastodon = postToMastodon,
+                mastodonMode = mastodonMode?.takeIf { postToMastodon && (it == "boost" || it == "native") },
+            )
+        )
+        val respText = executeJsonMutation("POST", "$cleanOrigin/api/v1/mobile/collage/post", token, body)
+        return json.decodeFromString(PostCollageResponse.serializer(), respText)
+    }
+
+    suspend fun followActor(origin: String, token: String, target: String): FollowActionResponse {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val body = json.encodeToString(FollowTargetRequest.serializer(), FollowTargetRequest(target.trim()))
+        val respText = executeJsonMutation("POST", "$cleanOrigin/api/v1/mobile/follows", token, body)
+        return json.decodeFromString(FollowActionResponse.serializer(), respText)
+    }
+
+    suspend fun unfollowActor(origin: String, token: String, followId: String) {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val body = json.encodeToString(FollowIdRequest.serializer(), FollowIdRequest(followId.trim()))
+        executeJsonMutation("DELETE", "$cleanOrigin/api/v1/mobile/follows", token, body)
+    }
+
+    suspend fun approveFollowRequest(origin: String, token: String, followId: String) {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val body = json.encodeToString(FollowIdRequest.serializer(), FollowIdRequest(followId.trim()))
+        executeJsonMutation("POST", "$cleanOrigin/api/v1/mobile/follows/requests", token, body)
+    }
+
+    suspend fun rejectFollowRequest(origin: String, token: String, followId: String) {
+        val cleanOrigin = normalizeServerOrigin(origin)
+        val body = json.encodeToString(FollowIdRequest.serializer(), FollowIdRequest(followId.trim()))
+        executeJsonMutation("DELETE", "$cleanOrigin/api/v1/mobile/follows/requests", token, body)
     }
 
     suspend fun updateScrobble(
@@ -662,13 +730,19 @@ class FediScrobbleApi(
         offset: Int = 0,
         maxTs: Long? = null,
         minTs: Long? = null,
+        query: String? = null,
     ): HistoryPageResult {
         val cleanOrigin = normalizeServerOrigin(origin)
-        if (maxTs != null || minTs != null) {
-            return fetchListensViaListenBrainz(cleanOrigin, token, username, limit, maxTs, minTs)
-        }
+        val params = buildList {
+            add("limit=$limit")
+            add("offset=$offset")
+            if (maxTs != null && maxTs > 0) add("max_ts=$maxTs")
+            if (minTs != null && minTs > 0) add("min_ts=$minTs")
+            val trimmedQ = query?.trim().orEmpty()
+            if (trimmedQ.isNotEmpty()) add("q=${encodeQueryParam(trimmedQ)}")
+        }.joinToString("&")
         return try {
-            val body = executeGet("$cleanOrigin/api/v1/mobile/listens?limit=$limit&offset=$offset", token)
+            val body = executeGet("$cleanOrigin/api/v1/mobile/listens?$params", token)
             val parsed = json.decodeFromString(MobileListensResponse.serializer(), body)
             val nextOffset = parsed.offset + parsed.listens.size
             val oldestSec = parsed.listens.lastOrNull()?.listenedAt?.let {
@@ -683,7 +757,7 @@ class FediScrobbleApi(
             )
         } catch (err: ApiException) {
             if (err.statusCode != 404) throw err
-            fetchListensViaListenBrainz(cleanOrigin, token, username, limit, null, null)
+            fetchListensViaListenBrainz(cleanOrigin, token, username, limit, maxTs, minTs)
         }
     }
 
@@ -878,6 +952,7 @@ class FediScrobbleApi(
     }
 
     private suspend fun executeCall(request: Request): String = coroutineScope {
+        awaitReadyFn()
         val call = client.newCall(request)
         val completed = AtomicBoolean(false)
         val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -927,7 +1002,7 @@ class FediScrobbleApi(
             .writeTimeout(10, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val req = chain.request().newBuilder()
-                    .header("User-Agent", "FediScrobble-Android/0.1.0")
+                    .header("User-Agent", "FediScrobble-Android/${BuildConfig.VERSION_NAME}")
                     .build()
                 chain.proceed(req)
             }

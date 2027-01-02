@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -133,6 +134,7 @@ class OngoingNotificationManager internal constructor(
         loved: Boolean,
         showBlockAction: Boolean,
         pendingCount: Int = 0,
+        largeIcon: Bitmap? = null,
     ) = withContext(dispatcher) {
         update(
             active = active,
@@ -141,6 +143,7 @@ class OngoingNotificationManager internal constructor(
             loved = loved,
             showBlockAction = showBlockAction,
             pendingCount = pendingCount,
+            largeIcon = largeIcon,
         )
     }
 
@@ -161,6 +164,7 @@ class OngoingNotificationManager internal constructor(
         loved: Boolean,
         showBlockAction: Boolean,
         pendingCount: Int = 0,
+        largeIcon: Bitmap? = null,
     ) {
         synchronized(lock) {
             if (!enabled || active == null || !hasPostNotificationsPermission()) {
@@ -174,7 +178,7 @@ class OngoingNotificationManager internal constructor(
                 showBlockAction = showBlockAction,
                 pendingCount = pendingCount,
             )
-            if (isShowing && lastRenderedState == renderedState) {
+            if (isShowing && lastRenderedState == renderedState && largeIcon == null) {
                 return
             }
             val notification = buildNotificationLocked(
@@ -183,6 +187,7 @@ class OngoingNotificationManager internal constructor(
                 loved = loved,
                 showBlockAction = showBlockAction,
                 statusText = renderedState.statusText,
+                largeIcon = largeIcon,
             )
             val posted = runCatching {
                 backend.notify(
@@ -271,6 +276,7 @@ class OngoingNotificationManager internal constructor(
         loved: Boolean,
         showBlockAction: Boolean,
         statusText: String,
+        largeIcon: Bitmap? = null,
     ): Notification {
         NotificationChannels.ensureCreated(context)
 
@@ -295,6 +301,10 @@ class OngoingNotificationManager internal constructor(
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .addAction(0, "Edit", editPending)
             .addAction(0, if (loved) "Unlove" else "Love", lovePending)
+
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon)
+        }
 
         if (!active.scrobbled && !active.skipped && !active.tooShort && active.targetScrobbleMs > 0L) {
             val max = active.targetScrobbleMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()

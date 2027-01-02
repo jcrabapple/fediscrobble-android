@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
@@ -107,6 +108,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     private val callbacksLock = Any()
     private val callbacks = LinkedHashMap<MediaSession.Token, RegisteredController>()
     private var tickerJob: Job? = null
+    private var currentTickerIntervalMs: Long? = null
 
     internal val isTickerActive: Boolean
         get() = tickerJob?.isActive == true
@@ -166,6 +168,15 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             }
         }
         scope.launch {
+            runCatching {
+                val raw = container.settingsRepository.getActiveTrackCheckpointJson()
+                if (!raw.isNullOrBlank()) {
+                    val cp = Json.decodeFromString<ActiveTrackCheckpoint>(raw)
+                    container.tracker.restoreCheckpoint(cp)
+                }
+            }
+        }
+        scope.launch {
             ListenerStateBus.sessionEvaluationRequests.collect {
                 evaluateActiveSessions()
             }
@@ -213,6 +224,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             it.copy(listenerBound = false, activePackage = null, activeAppName = null)
         }
         if (::container.isInitialized) {
+            container.tracker.onListenerDisconnected()
+            persistCheckpointAsync()
             container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
             container.ongoingNotificationManager.cancelAsync()
         }
@@ -310,18 +323,36 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) = Unit
 
     override fun onDestroy() {
+        if (::container.isInitialized) {
+            container.tracker.onListenerDisconnected()
+            val cpJson = container.tracker.exportCheckpoint()
+                ?.let { runCatching { Json.encodeToString(it) }.getOrNull() }
+            if (cpJson != null) {
+                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                    runCatching { container.settingsRepository.saveActiveTrackCheckpointJson(cpJson) }
+                }
+            }
+            container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
+            container.ongoingNotificationManager.cancelAsync()
+        }
         if (::scope.isInitialized) {
             scope.cancel()
         }
         tickerJob?.cancel()
         tickerJob = null
-        if (::container.isInitialized) {
-            container.playbackMuteGuard.onListenerDisconnectedOrDestroyed()
-            container.ongoingNotificationManager.cancelAsync()
-        }
         clearControllers()
         sessionManager?.removeOnActiveSessionsChangedListener(sessionsListener)
         super.onDestroy()
+    }
+
+    private fun persistCheckpointAsync() {
+        if (!::container.isInitialized) return
+        val cpJson = container.tracker.exportCheckpoint()
+            ?.let { runCatching { Json.encodeToString(it) }.getOrNull() }
+        val targetScope = if (::scope.isInitialized) scope else CoroutineScope(Dispatchers.IO)
+        targetScope.launch(Dispatchers.IO) {
+            runCatching { container.settingsRepository.saveActiveTrackCheckpointJson(cpJson) }
+        }
     }
 
     private fun clearControllers() {
@@ -383,8 +414,28 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             }
         }
 
+        // Only record/prompt after verifying music metadata passes MediaSessionFilter
         for ((pkg, ctrlPlaying) in addedPackages) {
-            ensurePlayerRuleRecorded(pkg, isPlaying = ctrlPlaying)
+            val ctrl = synchronized(callbacksLock) {
+                callbacks.values.firstOrNull { it.controller.packageName == pkg }?.controller
+            }
+            val hasValidMusicMeta = ctrl != null && buildSnapshotIfAllowed(
+                packageName = pkg,
+                appName = resolveAppLabel(pkg),
+                metadata = runCatching { ctrl.metadata }.getOrNull(),
+                controllerExtras = runCatching { ctrl.extras }.getOrNull(),
+                playbackStateExtras = runCatching { ctrl.playbackState?.extras }.getOrNull(),
+                controllerTag = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    runCatching { ctrl.tag }.getOrNull()
+                } else {
+                    null
+                },
+                playbackType = runCatching { ctrl.playbackInfo?.playbackType }.getOrNull(),
+                settings = latestSettings,
+            ) != null
+            if (hasValidMusicMeta) {
+                ensurePlayerRuleRecorded(pkg, isPlaying = ctrlPlaying)
+            }
         }
 
         evaluateActiveSessions()
@@ -491,7 +542,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         val chosenExtras = runCatching { chosen.extras }.getOrNull()
         val isPlaying = isPlayingState(state?.state)
         val extras = MetadataExtrasExtractor.extract(meta, chosenExtras)
-        val positionMs = (state?.position ?: 0L).coerceAtLeast(0L)
+        val positionMs = extrapolatePositionMs(state)
         val snapshot = buildSnapshotIfAllowed(
             packageName = chosen.packageName,
             appName = appLabel,
@@ -566,9 +617,10 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         loved: Boolean,
     ) {
         val previousLoved = container.nowPlayingLoved.value
-        val committedScrobbleId = container.tracker.activeState.value
+        val activeMatch = container.tracker.activeState.value
             ?.takeIf { it.artist == artist && it.track == track }
-            ?.committedScrobbleId
+        val committedScrobbleId = activeMatch?.committedScrobbleId ?: activeMatch?.nowPlayingMsid
+        val visOverride = if (activeMatch?.privateOverride == true || latestSettings.privateSession) "followers" else null
         val candidate = trackIdentity to loved
         inFlightSyncedRating = candidate
         container.setNowPlayingLoved(loved)
@@ -580,6 +632,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                     album = album.takeIf { it.isNotBlank() },
                     recordingMsid = committedScrobbleId,
                     loved = loved,
+                    visibilityOverride = visOverride,
                 )
                 if (result is LoveSyncResult.Synced || result is LoveSyncResult.Queued) {
                     lastSyncedRating = candidate
@@ -601,10 +654,12 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     }
 
     internal fun syncTickerState(active: ActiveTrackUiState? = container.tracker.activeState.value) {
-        if (shouldRunTicker(active, latestSettings.scrobblingPaused)) {
-            startTicker()
-        } else {
+        val desired = tickerIntervalMs(active, latestSettings.scrobblingPaused)
+        if (desired == null) {
             stopTicker()
+        } else if (tickerJob?.isActive != true || currentTickerIntervalMs != desired) {
+            stopTicker()
+            startTicker(desired)
         }
     }
 
@@ -621,15 +676,29 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         blocklistEntries = latestBlocklist,
     )
 
-    private fun startTicker() {
-        if (tickerJob?.isActive == true) return
+    private fun startTicker(initialIntervalMs: Long) {
+        if (tickerJob?.isActive == true && currentTickerIntervalMs == initialIntervalMs) return
+        currentTickerIntervalMs = initialIntervalMs
         tickerJob = scope.launch {
             try {
                 while (isActive) {
-                    delay(1_000L)
+                    val currentActive = container.tracker.activeState.value
+                    val intervalMs = tickerIntervalMs(currentActive, latestSettings.scrobblingPaused)
+                        ?: break
+                    currentTickerIntervalMs = intervalMs
+                    delay(intervalMs)
+                    val activeAfterDelay = container.tracker.activeState.value
                     val config = currentTrackerConfig()
-                    val effects = container.tracker.tick(config)
-                    handleEffects(effects)
+                    if (activeAfterDelay?.scrobbled == true) {
+                        // Settled repeat watch: poll extrapolated position every 5s when a controller is bound
+                        val hasControllers = synchronized(callbacksLock) { callbacks.isNotEmpty() }
+                        if (hasControllers) {
+                            evaluateActiveSessions()
+                        }
+                    } else {
+                        val effects = container.tracker.tick(config)
+                        handleEffects(effects)
+                    }
                     updateOngoingNotification()
                     onTickCompleted?.invoke()
                     if (!shouldRunTicker(container.tracker.activeState.value, latestSettings.scrobblingPaused)) {
@@ -639,6 +708,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             } finally {
                 if (tickerJob === coroutineContext[Job]) {
                     tickerJob = null
+                    currentTickerIntervalMs = null
                 }
             }
         }
@@ -647,6 +717,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     private fun stopTicker() {
         tickerJob?.cancel()
         tickerJob = null
+        currentTickerIntervalMs = null
     }
 
     private fun updateOngoingNotification() {
@@ -669,7 +740,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                     val origin = latestSettings.serverOrigin
                     if (origin.isBlank()) return@launch
                     try {
-                        container.api.submitNowPlaying(
+                        val npResp = container.api.submitNowPlaying(
                             origin = origin,
                             token = token,
                             artist = effect.artist,
@@ -686,6 +757,9 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                             isrc = effect.isrc,
                             originUrl = effect.originUrl,
                         )
+                        npResp?.recordingMsid?.takeIf { it.isNotBlank() }?.let { msid ->
+                            container.tracker.markNowPlayingMsid(effect.artist, effect.track, msid)
+                        }
                     } catch (err: ApiException) {
                         if (err.isAuthError) {
                             container.settingsRepository.setAuthExpired(true)
@@ -811,15 +885,32 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             )
         }
 
+        internal fun extrapolatePositionMs(
+            state: PlaybackState?,
+            nowElapsedRealtimeMs: Long = SystemClock.elapsedRealtime(),
+        ): Long {
+            if (state == null) return 0L
+            val basePos = state.position.coerceAtLeast(0L)
+            if (state.state != PlaybackState.STATE_PLAYING || state.lastPositionUpdateTime <= 0L) {
+                return basePos
+            }
+            val elapsed = (nowElapsedRealtimeMs - state.lastPositionUpdateTime).coerceAtLeast(0L)
+            val speed = if (state.playbackSpeed > 0f) state.playbackSpeed else 1f
+            return (basePos + (elapsed * speed).toLong()).coerceAtLeast(0L)
+        }
+
+        internal fun tickerIntervalMs(
+            active: ActiveTrackUiState?,
+            scrobblingPaused: Boolean,
+        ): Long? {
+            if (scrobblingPaused || active == null || !active.isPlaying) return null
+            if (active.skipped || active.tooShort) return null
+            return if (active.scrobbled) 5_000L else 1_000L
+        }
+
         internal fun shouldRunTicker(
             active: ActiveTrackUiState?,
             scrobblingPaused: Boolean,
-        ): Boolean {
-            if (scrobblingPaused) return false
-            if (active == null) return false
-            if (!active.isPlaying) return false
-            if (active.scrobbled || active.skipped || active.tooShort) return false
-            return true
-        }
+        ): Boolean = tickerIntervalMs(active, scrobblingPaused) != null
     }
 }

@@ -20,9 +20,14 @@ class FediScrobbleApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         NotificationChannels.ensureCreated(this)
-        container = AppContainer(this)
+        container = AppContainer(this, awaitProxyReadyOnInit = true)
+        runCatching { container.playbackMuteGuard.recoverCrashMuteIfNeeded() }
         appScope.launch {
-            runCatching { container.refreshProxyClientFromSettings() }
+            try {
+                runCatching { container.refreshProxyClientFromSettings() }
+            } finally {
+                container.markProxyReady()
+            }
             runCatching {
                 val settings = container.settingsRepository.current()
                 DigestSchedulePlanner.syncSchedule(this@FediScrobbleApplication, settings)

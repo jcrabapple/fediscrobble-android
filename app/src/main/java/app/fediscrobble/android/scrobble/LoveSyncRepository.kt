@@ -45,6 +45,7 @@ class LoveSyncRepository(
         album: String?,
         recordingMsid: String?,
         loved: Boolean,
+        visibilityOverride: String? = null,
     ): LoveSyncResult {
         val cleanArtist = artist.trim()
         val cleanTrack = track.trim()
@@ -61,6 +62,7 @@ class LoveSyncRepository(
         val key = TrackLoveKey.of(cleanArtist, cleanTrack)
         val cleanAlbum = album?.trim()?.takeIf { it.isNotBlank() }
         val cleanMsid = recordingMsid?.trim()?.takeIf { it.isNotBlank() }
+        val cleanVis = visibilityOverride?.trim()?.takeIf { it.isNotBlank() }
 
         return submitMutex.withLock {
             val requestStartedAtMs = clockMs()
@@ -73,6 +75,7 @@ class LoveSyncRepository(
                     artist = cleanArtist,
                     track = cleanTrack,
                     album = cleanAlbum,
+                    visibilityOverride = cleanVis,
                 )
                 pendingLoveDao.deleteByNormalizedKeyIfNotNewer(
                     normalizedArtist = key.normalizedArtist,
@@ -86,6 +89,18 @@ class LoveSyncRepository(
                 when {
                     err.isAuthFailure() -> {
                         settingsRepository.setAuthExpired(true)
+                        pendingLoveDao.upsertPreservingMetadata(
+                            normalizedArtist = key.normalizedArtist,
+                            normalizedTrack = key.normalizedTrack,
+                            artist = cleanArtist,
+                            track = cleanTrack,
+                            album = cleanAlbum,
+                            recordingMsid = cleanMsid,
+                            loved = loved,
+                            lastError = err.message,
+                            updatedAtMs = clockMs(),
+                            visibilityOverride = cleanVis,
+                        )
                         LoveSyncResult.AuthExpired
                     }
                     err.isTransient() -> {
@@ -97,6 +112,7 @@ class LoveSyncRepository(
                             recordingMsid = cleanMsid,
                             loved = loved,
                             lastError = err.message,
+                            visibilityOverride = cleanVis,
                         )
                         LoveSyncResult.Queued
                     }
@@ -111,6 +127,7 @@ class LoveSyncRepository(
                     recordingMsid = cleanMsid,
                     loved = loved,
                     lastError = err.message ?: "Offline",
+                    visibilityOverride = cleanVis,
                 )
                 LoveSyncResult.Queued
             }
@@ -124,6 +141,7 @@ class LoveSyncRepository(
         recordingMsid: String?,
         loved: Boolean,
         lastError: String?,
+        visibilityOverride: String? = null,
     ) {
         val cleanArtist = artist.trim()
         val cleanTrack = track.trim()
@@ -138,6 +156,7 @@ class LoveSyncRepository(
                 recordingMsid = recordingMsid?.trim()?.takeIf { it.isNotBlank() },
                 loved = loved,
                 lastError = lastError,
+                visibilityOverride = visibilityOverride?.trim()?.takeIf { it.isNotBlank() },
             )
         }
     }
@@ -150,6 +169,7 @@ class LoveSyncRepository(
         recordingMsid: String?,
         loved: Boolean,
         lastError: String?,
+        visibilityOverride: String? = null,
     ) {
         pendingLoveDao.upsertPreservingMetadata(
             normalizedArtist = key.normalizedArtist,
@@ -161,6 +181,7 @@ class LoveSyncRepository(
             loved = loved,
             lastError = lastError,
             updatedAtMs = clockMs(),
+            visibilityOverride = visibilityOverride,
         )
         enqueueSync()
     }
