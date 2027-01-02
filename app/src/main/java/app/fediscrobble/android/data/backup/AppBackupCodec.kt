@@ -1,16 +1,21 @@
 package app.fediscrobble.android.data.backup
 
+import app.fediscrobble.android.BuildConfig
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.RestorableSettings
 import app.fediscrobble.android.data.SettingsRepository
 import app.fediscrobble.android.data.local.BlocklistEntryEntity
+import app.fediscrobble.android.data.local.FirstArtistExceptionEntity
 import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
+import app.fediscrobble.android.data.remote.FediScrobbleApi
 import app.fediscrobble.android.scrobble.BlocklistEngine
+import app.fediscrobble.android.scrobble.FirstArtistExtractor
 import app.fediscrobble.android.scrobble.RecognitionCatalog
 import app.fediscrobble.android.scrobble.RegexTagRuleBackup
 import app.fediscrobble.android.scrobble.SimpleTagRuleBackup
+import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.scrobble.TagRulesCodec
 import app.fediscrobble.android.scrobble.TagRulesCodec.toBackup
 import kotlinx.serialization.SerialName
@@ -26,6 +31,7 @@ data class AppBackupPayload(
     @SerialName("simple_rules") val simpleRules: List<SimpleTagRuleBackup> = emptyList(),
     @SerialName("regex_rules") val regexRules: List<RegexTagRuleBackup> = emptyList(),
     @SerialName("blocklist_entries") val blocklistEntries: List<BlocklistEntryBackup> = emptyList(),
+    @SerialName("first_artist_exceptions") val firstArtistExceptions: List<String> = emptyList(),
 ) {
     companion object {
         const val CURRENT_VERSION = 1
@@ -47,6 +53,7 @@ data class BackupSettingsDto(
     @SerialName("max_delay_seconds") val maxDelaySeconds: Int = AppSettings.DEFAULT_MAX_DELAY_SECONDS,
     @SerialName("clean_youtube_tags") val cleanYouTubeTags: Boolean = true,
     @SerialName("clean_spotify_smart_shuffle") val cleanSpotifySmartShuffle: Boolean = true,
+    @SerialName("extract_first_artist_packages") val extractFirstArtistPackages: List<String> = emptyList(),
     @SerialName("scrobble_spotify_non_music") val scrobbleSpotifyNonMusic: Boolean = false,
     @SerialName("scrobble_remote_playback") val scrobbleRemotePlayback: Boolean = false,
     @SerialName("show_ongoing_notification") val showOngoingNotification: Boolean = false,
@@ -98,6 +105,7 @@ data class AppBackupImportResult(
     val simpleRules: List<SimpleTagRuleEntity>,
     val regexRules: List<RegexTagRuleEntity>,
     val blocklistEntries: List<BlocklistEntryEntity>,
+    val firstArtistExceptions: List<FirstArtistExceptionEntity> = emptyList(),
     val skippedInvalidCount: Int,
 )
 
@@ -116,6 +124,7 @@ object AppBackupCodec {
         simpleRules: List<SimpleTagRuleEntity>,
         regexRules: List<RegexTagRuleEntity>,
         blocklistEntries: List<BlocklistEntryEntity>,
+        firstArtistExceptions: List<FirstArtistExceptionEntity> = emptyList(),
         nowMs: Long = System.currentTimeMillis(),
     ): String {
         val payload = AppBackupPayload(
@@ -137,6 +146,7 @@ object AppBackupCodec {
                 ),
                 cleanYouTubeTags = settings.cleanYouTubeTags,
                 cleanSpotifySmartShuffle = settings.cleanSpotifySmartShuffle,
+                extractFirstArtistPackages = settings.extractFirstArtistPackages.sorted(),
                 scrobbleSpotifyNonMusic = settings.scrobbleSpotifyNonMusic,
                 scrobbleRemotePlayback = settings.scrobbleRemotePlayback,
                 showOngoingNotification = settings.showOngoingNotification,
@@ -183,11 +193,19 @@ object AppBackupCodec {
                     enabled = it.enabled,
                 )
             },
+            firstArtistExceptions = firstArtistExceptions
+                .map { it.artist.trim() }
+                .filter { it.isNotEmpty() }
+                .sortedWith(String.CASE_INSENSITIVE_ORDER),
         )
         return json.encodeToString(AppBackupPayload.serializer(), payload)
     }
 
-    fun importFromJson(rawJson: String, nowMs: Long = System.currentTimeMillis()): AppBackupImportResult {
+    fun importFromJson(
+        rawJson: String,
+        nowMs: Long = System.currentTimeMillis(),
+        allowCleartextLocalhost: Boolean = BuildConfig.DEBUG,
+    ): AppBackupImportResult {
         val payload = json.decodeFromString(AppBackupPayload.serializer(), rawJson)
         require(payload.version == AppBackupPayload.CURRENT_VERSION) {
             "Unsupported backup version: ${payload.version}"
@@ -245,9 +263,44 @@ object AppBackupCodec {
             blocklist += entry
         }
 
+        val exceptions = mutableListOf<FirstArtistExceptionEntity>()
+        val seenExceptionKeys = HashSet<String>()
+        for (rawArtist in payload.firstArtistExceptions) {
+            val trimmed = rawArtist.trim()
+            if (trimmed.isEmpty() || trimmed.length > TagRuleEngine.MAX_FIELD_LENGTH) {
+                skipped++
+                continue
+            }
+            val normalized = FirstArtistExtractor.normalizeForAllowlist(trimmed)
+            if (normalized.isEmpty()) {
+                skipped++
+                continue
+            }
+            if (seenExceptionKeys.add(normalized)) {
+                exceptions += FirstArtistExceptionEntity(
+                    artist = trimmed,
+                    normalizedArtist = normalized,
+                    createdAtMs = nowMs,
+                )
+            }
+        }
+
         val s = payload.settings
+        val normalizedServerOrigin = s.serverOrigin
+            ?.trim()
+            ?.takeIf {
+                it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+            }
+            ?.let { raw ->
+                runCatching {
+                    FediScrobbleApi.normalizeServerOrigin(raw, allowCleartextLocalhost = allowCleartextLocalhost)
+                }.getOrNull()
+            }
+        val safeAutomationRequireSecret = s.automationRequireSecret || s.automationIntentsEnabled
+        val safeAutomationIntentsEnabled = s.automationIntentsEnabled && s.automationRequireSecret
+        val normProxy = SettingsRepository.normalizeProxyType(s.proxyType)
         val restorableSettings = RestorableSettings(
-            serverOrigin = s.serverOrigin?.trim()?.takeIf { it.startsWith("https://") || it.startsWith("http://") },
+            serverOrigin = normalizedServerOrigin,
             defaultVisibility = s.defaultVisibility?.takeIf { it in VALID_VISIBILITIES },
             scrobblingPaused = s.scrobblingPaused,
             privateSession = s.privateSession,
@@ -262,6 +315,10 @@ object AppBackupCodec {
             ),
             cleanYouTubeTags = s.cleanYouTubeTags,
             cleanSpotifySmartShuffle = s.cleanSpotifySmartShuffle,
+            extractFirstArtistPackages = s.extractFirstArtistPackages
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet(),
             scrobbleSpotifyNonMusic = s.scrobbleSpotifyNonMusic,
             scrobbleRemotePlayback = s.scrobbleRemotePlayback,
             showOngoingNotification = s.showOngoingNotification,
@@ -283,11 +340,11 @@ object AppBackupCodec {
             digestWeeklyEnabled = s.digestWeeklyEnabled,
             digestMonthlyEnabled = s.digestMonthlyEnabled,
             digestYearlyEnabled = s.digestYearlyEnabled,
-            automationIntentsEnabled = s.automationIntentsEnabled,
-            automationRequireSecret = s.automationRequireSecret,
-            proxyType = SettingsRepository.normalizeProxyType(s.proxyType),
-            proxyHost = if (SettingsRepository.normalizeProxyType(s.proxyType) == AppSettings.PROXY_NONE) "" else s.proxyHost.trim(),
-            proxyPort = if (SettingsRepository.normalizeProxyType(s.proxyType) == AppSettings.PROXY_NONE) 0 else s.proxyPort.coerceIn(0, 65535),
+            automationIntentsEnabled = safeAutomationIntentsEnabled,
+            automationRequireSecret = safeAutomationRequireSecret,
+            proxyType = normProxy,
+            proxyHost = if (normProxy == AppSettings.PROXY_NONE) "" else s.proxyHost.trim(),
+            proxyPort = if (normProxy == AppSettings.PROXY_NONE) 0 else s.proxyPort.coerceIn(0, 65535),
         )
 
         return AppBackupImportResult(
@@ -296,6 +353,7 @@ object AppBackupCodec {
             simpleRules = sanitizedRules.simpleRules,
             regexRules = sanitizedRules.regexRules,
             blocklistEntries = blocklist,
+            firstArtistExceptions = exceptions,
             skippedInvalidCount = skipped,
         )
     }

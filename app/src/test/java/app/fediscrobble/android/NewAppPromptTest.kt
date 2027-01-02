@@ -356,27 +356,26 @@ class NewAppPromptTest {
             val notifMgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val shadowNotif = Shadows.shadowOf(notifMgr)
 
-            val unlistedPackage = "org.example.customplayer"
-            listener.ensurePlayerRuleRecorded(unlistedPackage, isPlaying = true)
+            listener.ensurePlayerRuleRecorded("org.example.customplayer", isPlaying = true)
             assertEquals(1, shadowNotif.allNotifications.size)
 
             val postedNotification = shadowNotif.allNotifications.first()
             assertNull(postedNotification.deleteIntent)
 
             // Simulate user swiping away / clearing notifications (no deleteIntent broadcast fires)
-            notifMgr.cancel(NewAppPromptNotificationManager.notificationIdForPackage(unlistedPackage))
+            notifMgr.cancel(NewAppPromptNotificationManager.notificationIdForPackage("org.example.customplayer"))
             assertEquals(0, shadowNotif.allNotifications.size)
 
-            val ruleAfterDismiss = database.playerRuleDao().getByPackage(unlistedPackage)!!
+            val ruleAfterDismiss = database.playerRuleDao().getByPackage("org.example.customplayer")!!
             assertFalse(ruleAfterDismiss.enabled)
             assertFalse(ruleAfterDismiss.reviewed)
             assertTrue(ruleAfterDismiss.prompted)
 
             // Subsequent playback from the same app does not re-notify and stays unreviewed
-            listener.ensurePlayerRuleRecorded(unlistedPackage, isPlaying = true)
+            listener.ensurePlayerRuleRecorded("org.example.customplayer", isPlaying = true)
             assertEquals(0, shadowNotif.allNotifications.size)
 
-            val ruleAfterReplay = database.playerRuleDao().getByPackage(unlistedPackage)!!
+            val ruleAfterReplay = database.playerRuleDao().getByPackage("org.example.customplayer")!!
             assertFalse(ruleAfterReplay.enabled)
             assertFalse(ruleAfterReplay.reviewed)
             assertTrue(ruleAfterReplay.prompted)

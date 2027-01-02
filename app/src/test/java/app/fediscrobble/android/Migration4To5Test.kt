@@ -84,12 +84,13 @@ class Migration4To5Test {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .allowMainThreadQueries()
             .build()
 
         try {
-            val pending = migratedDb.pendingScrobbleDao().listOldest(10)
+            val pending = migratedDb.pendingScrobbleDao().listEligibleOldest(limit = 10)
             assertEquals(1, pending.size)
             assertEquals("Clipper", pending.first().track)
 

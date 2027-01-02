@@ -58,6 +58,9 @@ data class TrackerConfig(
     val maxDelaySeconds: Int = ScrobbleTracker.DEFAULT_MAX_DELAY_SECONDS,
     val cleanYouTubeTags: Boolean = true,
     val cleanSpotifySmartShuffle: Boolean = true,
+    val extractFirstArtistPackages: Set<String> = emptySet(),
+    val firstArtistExceptions: List<String> = emptyList(),
+    val firstArtistExceptionHashes: Set<Long>? = null,
     val simpleRules: List<SimpleTagRuleEntity> = emptyList(),
     val regexRules: List<RegexTagRuleEntity> = emptyList(),
     val blocklistEntries: List<BlocklistEntryEntity> = emptyList(),
@@ -269,6 +272,9 @@ class ScrobbleTracker internal constructor(
                     cleanSpotifySmartShuffle = shouldCleanSmartShuffle,
                     regexRules = config.regexRules,
                     simpleRules = config.simpleRules,
+                    extractFirstArtistPackages = config.extractFirstArtistPackages,
+                    firstArtistExceptions = config.firstArtistExceptions,
+                    firstArtistExceptionHashes = config.firstArtistExceptionHashes,
                 )
                 val reapplied = reappliedResult.metadata
                 existing.artist = reapplied.artist
@@ -334,6 +340,9 @@ class ScrobbleTracker internal constructor(
             cleanSpotifySmartShuffle = shouldCleanSmartShuffle,
             regexRules = config.regexRules,
             simpleRules = config.simpleRules,
+            extractFirstArtistPackages = config.extractFirstArtistPackages,
+            firstArtistExceptions = config.firstArtistExceptions,
+            firstArtistExceptionHashes = config.firstArtistExceptionHashes,
         )
         val transformed = pipelineResult.metadata
 

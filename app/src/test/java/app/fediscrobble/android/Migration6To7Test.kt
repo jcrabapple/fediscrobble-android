@@ -95,12 +95,13 @@ class Migration6To7Test {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .allowMainThreadQueries()
             .build()
 
         try {
-            val scrobbles = migratedDb.pendingScrobbleDao().listOldest(10)
+            val scrobbles = migratedDb.pendingScrobbleDao().listEligibleOldest(limit = 10)
             assertEquals(1, scrobbles.size)
             assertEquals("Midnight Drive", scrobbles.first().track)
             val rule = migratedDb.playerRuleDao().getByPackage("org.oxycblt.auxio")!!

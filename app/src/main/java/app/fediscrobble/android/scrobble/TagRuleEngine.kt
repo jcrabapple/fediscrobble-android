@@ -92,8 +92,8 @@ object TagRuleEngine {
         ),
         RegexStarterPreset(
             id = "extract_first_artist",
-            title = "Extract first artist",
-            description = "Keeps the primary artist when players join featured artists with feat., ft., comma, or &.",
+            title = "Extract first artist (Legacy regex)",
+            description = "Legacy regex rule without allowlist protection. Prefer the First artist tab for allowlisted extraction and album artist sync.",
             pattern = """\s*(?:,|feat\.?|ft\.?|&|with)\s+.+$""",
             replacement = "",
             applyToTrack = false,
@@ -418,8 +418,12 @@ object TagRuleEngine {
         simpleRules: List<SimpleTagRuleEntity>,
         albumArtist: String = "",
         cleanSpotifySmartShuffle: Boolean = false,
+        extractFirstArtistPackages: Set<String> = emptySet(),
+        firstArtistExceptions: Collection<String> = emptyList(),
+        firstArtistExceptionHashes: Set<Long>? = null,
+        firstArtistExtractor: FirstArtistExtractor = FirstArtistExtractor.default,
     ): CleanedMetadata {
-        val (cleaned, _) = applyPipelineWithTrace(
+        return applyPipelineWithTrace(
             artist = artist,
             track = track,
             album = album,
@@ -429,8 +433,11 @@ object TagRuleEngine {
             cleanSpotifySmartShuffle = cleanSpotifySmartShuffle,
             regexRules = regexRules,
             simpleRules = simpleRules,
-        )
-        return cleaned
+            extractFirstArtistPackages = extractFirstArtistPackages,
+            firstArtistExceptions = firstArtistExceptions,
+            firstArtistExceptionHashes = firstArtistExceptionHashes,
+            firstArtistExtractor = firstArtistExtractor,
+        ).metadata
     }
 
     fun applyPipelineWithTrace(
@@ -444,6 +451,10 @@ object TagRuleEngine {
         regexRules: List<RegexTagRuleEntity>,
         simpleRules: List<SimpleTagRuleEntity> = emptyList(),
         includeDisabled: Boolean = false,
+        extractFirstArtistPackages: Set<String> = emptySet(),
+        firstArtistExceptions: Collection<String> = emptyList(),
+        firstArtistExceptionHashes: Set<Long>? = null,
+        firstArtistExtractor: FirstArtistExtractor = FirstArtistExtractor.default,
     ): PipelineTraceResult {
         val base = MediaMetadataCleaner.clean(
             artist = artist,
@@ -459,6 +470,27 @@ object TagRuleEngine {
         var workingAlbum = base.album
         var workingAlbumArtist = base.albumArtist
         val matchedRuleNames = mutableListOf<String>()
+
+        if (packageName != null &&
+            packageName in extractFirstArtistPackages &&
+            workingArtist.isNotBlank()
+        ) {
+            val originalArtist = workingArtist
+            val extraction = if (firstArtistExceptionHashes != null) {
+                firstArtistExtractor.extractWithHashes(originalArtist, firstArtistExceptionHashes)
+            } else {
+                firstArtistExtractor.extract(originalArtist, firstArtistExceptions)
+            }
+            if (extraction.artist.isNotBlank() && extraction.artist != originalArtist) {
+                workingArtist = extraction.artist
+                if (workingAlbumArtist.isNotBlank() &&
+                    workingAlbumArtist.trim().equals(originalArtist.trim(), ignoreCase = true)
+                ) {
+                    workingAlbumArtist = extraction.artist
+                }
+                matchedRuleNames += "First artist"
+            }
+        }
 
         val orderedRegex = regexRules
             .asSequence()
@@ -596,39 +628,6 @@ object TagRuleEngine {
             matchedRuleNames = matchedRuleNames,
             blockMatch = null,
         )
-    }
-
-    fun previewRegexOnSample(
-        sampleTrack: String,
-        regexRules: List<RegexTagRuleEntity>,
-        packageName: String? = null,
-        includeDisabled: Boolean = false,
-    ): String {
-        var result = sampleTrack.trim()
-        val ordered = regexRules
-            .asSequence()
-            .filter { includeDisabled || it.enabled }
-            .filter { it.applyToTrack || it.extractMode }
-            .filter { packageName == null || it.packageFilter.isNullOrBlank() || it.packageFilter == packageName }
-            .sortedBy { it.orderIndex }
-
-        for (rule in ordered) {
-            if (isBlockingRule(rule)) {
-                if (rule.applyToTrack && result.isNotBlank() && matchesSingleRegexSafe(result, rule)) {
-                    break
-                }
-                continue
-            }
-            if (rule.extractMode) {
-                val extracted = applyExtractionSafe(result, rule)
-                if (extracted?.track?.isNotBlank() == true) {
-                    result = extracted.track
-                }
-            } else {
-                result = applySingleRegexSafe(result, rule)
-            }
-        }
-        return clampField(result)
     }
 
     fun previewPipelineOnSample(

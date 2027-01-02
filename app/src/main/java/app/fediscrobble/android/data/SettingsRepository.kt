@@ -35,6 +35,7 @@ data class AppSettings(
     val maxDelaySeconds: Int = DEFAULT_MAX_DELAY_SECONDS,
     val cleanYouTubeTags: Boolean = true,
     val cleanSpotifySmartShuffle: Boolean = true,
+    val extractFirstArtistPackages: Set<String> = emptySet(),
     val scrobbleSpotifyNonMusic: Boolean = false,
     val scrobbleRemotePlayback: Boolean = false,
     val onboardingCompleted: Boolean = false,
@@ -110,6 +111,7 @@ class SettingsRepository(private val context: Context) {
         val MAX_DELAY_SECONDS = intPreferencesKey("max_delay_seconds")
         val CLEAN_YOUTUBE_TAGS = booleanPreferencesKey("clean_youtube_tags")
         val CLEAN_SPOTIFY_SMART_SHUFFLE = booleanPreferencesKey("clean_spotify_smart_shuffle")
+        val EXTRACT_FIRST_ARTIST_PACKAGES = stringSetPreferencesKey("extract_first_artist_packages")
         val SCROBBLE_SPOTIFY_NON_MUSIC = booleanPreferencesKey("scrobble_spotify_non_music")
         val SCROBBLE_REMOTE_PLAYBACK = booleanPreferencesKey("scrobble_remote_playback")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
@@ -171,6 +173,7 @@ class SettingsRepository(private val context: Context) {
                 .coerceIn(AppSettings.MAX_DELAY_MIN_SECONDS, AppSettings.MAX_DELAY_MAX_SECONDS),
             cleanYouTubeTags = prefs[Keys.CLEAN_YOUTUBE_TAGS] ?: true,
             cleanSpotifySmartShuffle = prefs[Keys.CLEAN_SPOTIFY_SMART_SHUFFLE] ?: true,
+            extractFirstArtistPackages = prefs[Keys.EXTRACT_FIRST_ARTIST_PACKAGES] ?: emptySet(),
             scrobbleSpotifyNonMusic = prefs[Keys.SCROBBLE_SPOTIFY_NON_MUSIC] ?: false,
             scrobbleRemotePlayback = prefs[Keys.SCROBBLE_REMOTE_PLAYBACK] ?: false,
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
@@ -347,6 +350,25 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setExtractFirstArtistPackageEnabled(packageName: String, enabled: Boolean) {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.EXTRACT_FIRST_ARTIST_PACKAGES].orEmpty().toMutableSet()
+            if (enabled) current.add(clean) else current.remove(clean)
+            prefs[Keys.EXTRACT_FIRST_ARTIST_PACKAGES] = current
+        }
+    }
+
+    suspend fun setExtractFirstArtistPackages(packages: Set<String>) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.EXTRACT_FIRST_ARTIST_PACKAGES] = packages
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        }
+    }
+
     suspend fun setScrobbleSpotifyNonMusic(enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.SCROBBLE_SPOTIFY_NON_MUSIC] = enabled
@@ -388,12 +410,6 @@ class SettingsRepository(private val context: Context) {
             val current = prefs[Keys.RECOGNITION_ENABLED_PACKAGES].orEmpty().toMutableSet()
             if (enabled) current.add(packageName) else current.remove(packageName)
             prefs[Keys.RECOGNITION_ENABLED_PACKAGES] = current
-        }
-    }
-
-    suspend fun setRecognitionEnabledPackages(packages: Set<String>) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.RECOGNITION_ENABLED_PACKAGES] = packages
         }
     }
 
@@ -540,6 +556,7 @@ class SettingsRepository(private val context: Context) {
             )
             prefs[Keys.CLEAN_YOUTUBE_TAGS] = restored.cleanYouTubeTags
             prefs[Keys.CLEAN_SPOTIFY_SMART_SHUFFLE] = restored.cleanSpotifySmartShuffle
+            prefs[Keys.EXTRACT_FIRST_ARTIST_PACKAGES] = restored.extractFirstArtistPackages
             prefs[Keys.SCROBBLE_SPOTIFY_NON_MUSIC] = restored.scrobbleSpotifyNonMusic
             prefs[Keys.SCROBBLE_REMOTE_PLAYBACK] = restored.scrobbleRemotePlayback
             prefs[Keys.SHOW_ONGOING_NOTIFICATION] = restored.showOngoingNotification
@@ -559,8 +576,14 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.DIGEST_WEEKLY_ENABLED] = restored.digestWeeklyEnabled
             prefs[Keys.DIGEST_MONTHLY_ENABLED] = restored.digestMonthlyEnabled
             prefs[Keys.DIGEST_YEARLY_ENABLED] = restored.digestYearlyEnabled
-            prefs[Keys.AUTOMATION_INTENTS_ENABLED] = restored.automationIntentsEnabled
-            prefs[Keys.AUTOMATION_REQUIRE_SECRET] = restored.automationRequireSecret
+            val currentAutomationEnabled = prefs[Keys.AUTOMATION_INTENTS_ENABLED] ?: false
+            val currentAutomationRequireSecret = prefs[Keys.AUTOMATION_REQUIRE_SECRET] ?: false
+            val nextAutomationRequireSecret = currentAutomationRequireSecret ||
+                restored.automationRequireSecret ||
+                restored.automationIntentsEnabled
+            prefs[Keys.AUTOMATION_REQUIRE_SECRET] = nextAutomationRequireSecret
+            prefs[Keys.AUTOMATION_INTENTS_ENABLED] =
+                currentAutomationEnabled && restored.automationIntentsEnabled && nextAutomationRequireSecret
             val normProxy = normalizeProxyType(restored.proxyType)
             prefs[Keys.PROXY_TYPE] = normProxy
             prefs[Keys.PROXY_HOST] = if (normProxy == AppSettings.PROXY_NONE) "" else restored.proxyHost.trim()
@@ -642,6 +665,7 @@ data class RestorableSettings(
     val maxDelaySeconds: Int = AppSettings.DEFAULT_MAX_DELAY_SECONDS,
     val cleanYouTubeTags: Boolean = true,
     val cleanSpotifySmartShuffle: Boolean = true,
+    val extractFirstArtistPackages: Set<String> = emptySet(),
     val scrobbleSpotifyNonMusic: Boolean = false,
     val scrobbleRemotePlayback: Boolean = false,
     val showOngoingNotification: Boolean = false,

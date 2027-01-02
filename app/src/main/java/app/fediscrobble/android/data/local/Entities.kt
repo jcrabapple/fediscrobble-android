@@ -238,3 +238,25 @@ data class PendingLoveEntity(
             "index_pending_loves_attempts_updatedAtMs_id"
     }
 }
+
+@Entity(
+    tableName = "first_artist_exceptions",
+    indices = [
+        Index(
+            value = ["normalizedArtist"],
+            unique = true,
+            name = FirstArtistExceptionEntity.INDEX_UNIQUE_NORMALIZED_ARTIST,
+        ),
+    ],
+)
+data class FirstArtistExceptionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val artist: String,
+    val normalizedArtist: String,
+    val createdAtMs: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        const val INDEX_UNIQUE_NORMALIZED_ARTIST =
+            "index_first_artist_exceptions_normalizedArtist"
+    }
+}

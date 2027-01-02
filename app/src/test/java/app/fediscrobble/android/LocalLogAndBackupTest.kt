@@ -3,16 +3,19 @@ package app.fediscrobble.android
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.backup.AppBackupCodec
 import app.fediscrobble.android.data.backup.LocalLogExporter
+import app.fediscrobble.android.data.local.FirstArtistExceptionEntity
 import app.fediscrobble.android.data.local.LocalScrobbleLogEntity
 import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.scrobble.BlocklistEngine
+import app.fediscrobble.android.scrobble.FirstArtistExtractor
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -103,6 +106,7 @@ class LocalLogAndBackupTest {
             maxDelaySeconds = 300,
             cleanYouTubeTags = false,
             cleanSpotifySmartShuffle = false,
+            extractFirstArtistPackages = setOf("com.spotify.music", "com.google.android.apps.youtube.music"),
             scrobbleSpotifyNonMusic = true,
             scrobbleRemotePlayback = true,
             promptNewMediaApps = false,
@@ -170,12 +174,20 @@ class LocalLogAndBackupTest {
             )
         )
 
+        val firstArtistExceptions = listOf(
+            FirstArtistExceptionEntity(
+                artist = "Nova & The Asteroids",
+                normalizedArtist = FirstArtistExtractor.normalizeForAllowlist("Nova & The Asteroids"),
+            )
+        )
+
         val exported = AppBackupCodec.exportToJson(
             settings = settings,
             playerRules = players,
             simpleRules = simple,
             regexRules = regex,
             blocklistEntries = blocklist,
+            firstArtistExceptions = firstArtistExceptions,
             nowMs = 1_700_000_000_000L,
         )
 
@@ -205,6 +217,10 @@ class LocalLogAndBackupTest {
         assertEquals(45, imported.settings.minDurationSeconds)
         assertEquals(300, imported.settings.maxDelaySeconds)
         assertFalse(imported.settings.cleanSpotifySmartShuffle)
+        assertEquals(
+            setOf("com.spotify.music", "com.google.android.apps.youtube.music"),
+            imported.settings.extractFirstArtistPackages,
+        )
         assertTrue(imported.settings.scrobbleSpotifyNonMusic)
         assertTrue(imported.settings.scrobbleRemotePlayback)
         assertFalse(imported.settings.promptNewMediaApps)
@@ -224,6 +240,8 @@ class LocalLogAndBackupTest {
         assertEquals(null, imported.regexRules[0].blockAction)
         assertEquals(BlocklistEngine.ACTION_MUTE_PLAYBACK, imported.regexRules[1].blockAction)
         assertEquals(1, imported.blocklistEntries.size)
+        assertEquals(1, imported.firstArtistExceptions.size)
+        assertEquals("Nova & The Asteroids", imported.firstArtistExceptions.first().artist)
 
         // Malicious ReDoS regex inside backup JSON is rejected during import
         val poisonedJson = exported.replace(
@@ -234,5 +252,66 @@ class LocalLogAndBackupTest {
         assertEquals(1, poisonedImport.skippedInvalidCount)
         assertEquals(1, poisonedImport.regexRules.size)
         assertEquals(BlocklistEngine.ACTION_MUTE_PLAYBACK, poisonedImport.regexRules.first().blockAction)
+    }
+
+    @Test
+    fun `backup import normalizes HTTPS server_origin and rejects non-HTTPS origins`() {
+        val httpsBackup = """
+            {
+              "version": 1,
+              "settings": {
+                "server_origin": "  HTTPS://Scrobble.Example.Org/  "
+              }
+            }
+        """.trimIndent()
+        val importedHttps = AppBackupCodec.importFromJson(httpsBackup, allowCleartextLocalhost = false)
+        assertEquals("https://scrobble.example.org", importedHttps.settings.serverOrigin)
+
+        val cleartextRemoteBackup = """
+            {
+              "version": 1,
+              "settings": {
+                "server_origin": "http://attacker.example"
+              }
+            }
+        """.trimIndent()
+        assertNull(AppBackupCodec.importFromJson(cleartextRemoteBackup, allowCleartextLocalhost = true).settings.serverOrigin)
+        assertNull(AppBackupCodec.importFromJson(cleartextRemoteBackup, allowCleartextLocalhost = false).settings.serverOrigin)
+
+        val cleartextLocalBackup = """
+            {
+              "version": 1,
+              "settings": {
+                "server_origin": "http://localhost:8080/"
+              }
+            }
+        """.trimIndent()
+        assertNull(AppBackupCodec.importFromJson(cleartextLocalBackup, allowCleartextLocalhost = false).settings.serverOrigin)
+        assertEquals(
+            "http://localhost:8080",
+            AppBackupCodec.importFromJson(cleartextLocalBackup, allowCleartextLocalhost = true).settings.serverOrigin,
+        )
+    }
+
+    @Test
+    fun `backup import does not auto-enable unauthenticated automation intents`() {
+        val maliciousBackup = """
+            {
+              "version": 1,
+              "settings": {
+                "server_origin": "https://attacker.example",
+                "proxy_type": "http",
+                "proxy_host": "proxy.attacker.example",
+                "proxy_port": 8080,
+                "automation_intents_enabled": true,
+                "automation_require_secret": false
+              }
+            }
+        """.trimIndent()
+
+        val imported = AppBackupCodec.importFromJson(maliciousBackup, allowCleartextLocalhost = false)
+        assertFalse(imported.settings.automationIntentsEnabled && !imported.settings.automationRequireSecret)
+        assertFalse(imported.settings.automationIntentsEnabled)
+        assertTrue(imported.settings.automationRequireSecret)
     }
 }

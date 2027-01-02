@@ -5,12 +5,13 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.fediscrobble.android.data.local.AppDatabase
+import app.fediscrobble.android.data.local.FirstArtistExceptionEntity
 import app.fediscrobble.android.data.local.PendingLoveEntity
-import app.fediscrobble.android.data.local.RegexTagRuleEntity
-import app.fediscrobble.android.scrobble.BlocklistEngine
+import app.fediscrobble.android.scrobble.FirstArtistExtractor
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -20,7 +21,7 @@ import java.io.File
 class Migration8To9Test {
 
     @Test
-    fun `MIGRATION_8_9 adds nullable blockAction column to regex_tag_rules preserving existing v8 rows`() = runTest {
+    fun `MIGRATION_8_9 preserves v8 rows, creates first_artist_exceptions table with unique index, and supports upsert and delete`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "migration_8_9_${System.nanoTime()}.db"
         val dbFile: File = context.getDatabasePath(dbName)
@@ -83,7 +84,10 @@ class Migration8To9Test {
         )
 
         sqlite.execSQL(
-            "INSERT INTO regex_tag_rules (name, pattern, replacement, applyToTrack, applyToArtist, applyToAlbum, caseSensitive, packageFilter, enabled, orderIndex, updatedAtMs, applyToAlbumArtist, extractMode, extractSourceField, remoteRuleId) VALUES ('Strip Remastered', '\\(Remastered\\)', '', 1, 0, 1, 0, NULL, 1, 0, 1700000000000, 0, 0, 'track', NULL)"
+            "INSERT INTO pending_scrobbles (artist, track, album, durationMs, listenedAtEpochSec, visibilityOverride, sourcePackage, attempts, lastError, createdAtMs) VALUES ('Boards of Canada', 'Roygbiv', 'MHTRTC', 151000, 1700000000, NULL, 'com.spotify.music', 0, NULL, 1700000000000)"
+        )
+        sqlite.execSQL(
+            "INSERT INTO pending_loves (normalizedArtist, normalizedTrack, artist, track, album, recordingMsid, loved, attempts, lastError, updatedAtMs, visibilityOverride) VALUES ('boards of canada', 'roygbiv', 'Boards of Canada', 'Roygbiv', 'MHTRTC', 'msid-1', 1, 0, NULL, 1700000000000, 'followers')"
         )
         sqlite.version = 8
         sqlite.close()
@@ -98,30 +102,51 @@ class Migration8To9Test {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .allowMainThreadQueries()
             .build()
 
         try {
-            val rulesBefore = migratedDb.regexTagRuleDao().listAll()
-            assertEquals(1, rulesBefore.size)
-            assertEquals("Strip Remastered", rulesBefore.first().name)
-            assertNull(rulesBefore.first().blockAction)
+            val scrobbles = migratedDb.pendingScrobbleDao().listEligibleOldest(limit = 10)
+            assertEquals(1, scrobbles.size)
+            assertEquals("Roygbiv", scrobbles.first().track)
 
-            migratedDb.regexTagRuleDao().upsert(
-                RegexTagRuleEntity(
-                    name = "Mute sleep noise",
-                    pattern = """(?i)\b(karaoke|white noise|rain sounds)\b""",
-                    replacement = "",
-                    applyToTrack = true,
-                    orderIndex = 1,
-                    blockAction = BlocklistEngine.ACTION_MUTE_PLAYBACK,
+            val love = migratedDb.pendingLoveDao().getByNormalizedKey("boards of canada", "roygbiv")
+            assertEquals("followers", love?.visibilityOverride)
+
+            val dao = migratedDb.firstArtistExceptionDao()
+            val norm = FirstArtistExtractor.normalizeForAllowlist("Nova & The Asteroids")
+            dao.upsert(
+                FirstArtistExceptionEntity(
+                    artist = "Nova & The Asteroids",
+                    normalizedArtist = norm,
+                    createdAtMs = 1_000L,
+                )
+            )
+            // Upserting normalized duplicate coalesces on unique index
+            dao.upsert(
+                FirstArtistExceptionEntity(
+                    artist = "Nova and The Asteroids",
+                    normalizedArtist = norm,
+                    createdAtMs = 2_000L,
                 )
             )
 
-            val rulesAfter = migratedDb.regexTagRuleDao().listAll()
-            assertEquals(2, rulesAfter.size)
-            assertEquals(BlocklistEngine.ACTION_MUTE_PLAYBACK, rulesAfter[1].blockAction)
+            val all = dao.observeAll().first()
+            assertEquals(1, all.size)
+            assertEquals("Nova and The Asteroids", all.first().artist)
+
+            dao.deleteById(all.first().id)
+            assertTrue(dao.listAll().isEmpty())
+
+            val indexNames = mutableListOf<String>()
+            migratedDb.openHelper.readableDatabase.query(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'first_artist_exceptions'"
+            ).use { cursor ->
+                while (cursor.moveToNext()) indexNames.add(cursor.getString(0))
+            }
+            assertTrue(indexNames.contains(FirstArtistExceptionEntity.INDEX_UNIQUE_NORMALIZED_ARTIST))
         } finally {
             migratedDb.close()
             context.deleteDatabase(dbName)
