@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -18,7 +20,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,12 +73,12 @@ fun FixTagDialog(
     showApplyToMatchingOption: Boolean = false,
     onSaveExtended: ((artist: String, track: String, album: String, albumArtist: String, rememberRule: Boolean, applyToMatching: Boolean) -> Unit)? = null,
 ) {
-    var artist by remember { mutableStateOf(initialArtist) }
-    var track by remember { mutableStateOf(initialTrack) }
-    var album by remember { mutableStateOf(initialAlbum) }
-    var albumArtist by remember { mutableStateOf(initialAlbumArtist.orEmpty()) }
-    var rememberRule by remember { mutableStateOf(defaultRemember) }
-    var applyToMatching by remember { mutableStateOf(false) }
+    var artist by rememberSaveable { mutableStateOf(initialArtist) }
+    var track by rememberSaveable { mutableStateOf(initialTrack) }
+    var album by rememberSaveable { mutableStateOf(initialAlbum) }
+    var albumArtist by rememberSaveable { mutableStateOf(initialAlbumArtist.orEmpty()) }
+    var rememberRule by rememberSaveable { mutableStateOf(defaultRemember) }
+    var applyToMatching by rememberSaveable { mutableStateOf(false) }
 
     val withinLengthLimit = maxFieldLength == null || (
         artist.trim().length <= maxFieldLength &&
@@ -91,7 +93,10 @@ fun FixTagDialog(
         containerColor = FediColors.Surface,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,

@@ -6,15 +6,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
@@ -216,6 +219,117 @@ class SharedComponentsUiTest {
 
         composeRule.onNodeWithText("Save").performClick()
         assertEquals("User Edited Track", savedTrack)
+    }
+
+    @Test
+    fun `FixTagDialog scrolls to reveal lower checkboxes on compact height`() {
+        var savedApplyToMatching: Boolean? = null
+
+        composeRule.setContent {
+            FediScrobbleTheme {
+                FixTagDialog(
+                    initialArtist = "Boards of Canada",
+                    initialTrack = "Roygbiv",
+                    initialAlbum = "Music Has the Right to Children",
+                    initialAlbumArtist = "Boards of Canada",
+                    maxFieldLength = TagRuleEngine.MAX_FIELD_LENGTH,
+                    showRememberOption = true,
+                    defaultRemember = false,
+                    showApplyToMatchingOption = true,
+                    onDismiss = {},
+                    onSave = { _, _, _, _ -> },
+                    onSaveExtended = { _, _, _, _, _, applyToMatching ->
+                        savedApplyToMatching = applyToMatching
+                    },
+                )
+            }
+        }
+
+        val applyMatchingNode = composeRule.onNode(
+            hasText("Apply to matching plays in history") and isToggleable(),
+        )
+        applyMatchingNode.assertIsNotDisplayed()
+        applyMatchingNode.performScrollTo()
+        applyMatchingNode.assertIsDisplayed()
+        applyMatchingNode.performClick()
+        applyMatchingNode.assertIsOn()
+
+        composeRule.onNodeWithText("Cancel").assertIsDisplayed()
+        composeRule.onNodeWithText("Save").assertIsDisplayed().performClick()
+        assertEquals(true, savedApplyToMatching)
+    }
+
+    @Test
+    fun `FixTagDialog preserves draft edits across state restoration`() {
+        val restorationTester = StateRestorationTester(composeRule)
+        var savedArtist = ""
+        var savedTrack = ""
+        var savedAlbum = ""
+        var savedAlbumArtist = ""
+        var savedRemember: Boolean? = null
+        var savedApplyToMatching: Boolean? = null
+
+        restorationTester.setContent {
+            FediScrobbleTheme {
+                FixTagDialog(
+                    initialArtist = "Portishead",
+                    initialTrack = "Roads",
+                    initialAlbum = "Dummy",
+                    initialAlbumArtist = "Portishead",
+                    maxFieldLength = TagRuleEngine.MAX_FIELD_LENGTH,
+                    showRememberOption = true,
+                    defaultRemember = false,
+                    showApplyToMatchingOption = true,
+                    onDismiss = {},
+                    onSave = { _, _, _, _ -> },
+                    onSaveExtended = { artist, track, album, albumArtist, rememberRule, applyToMatching ->
+                        savedArtist = artist
+                        savedTrack = track
+                        savedAlbum = album
+                        savedAlbumArtist = albumArtist
+                        savedRemember = rememberRule
+                        savedApplyToMatching = applyToMatching
+                    },
+                )
+            }
+        }
+
+        composeRule.onNode(hasText("Track") and hasSetTextAction())
+            .performTextReplacement("Roads (Live)")
+        composeRule.onNode(hasText("Artist") and hasSetTextAction())
+            .performTextReplacement("Portishead Live")
+        composeRule.onNode(hasText("Album (optional)") and hasSetTextAction())
+            .performTextReplacement("Roseland NYC Live")
+        composeRule.onNode(hasText("Album artist (optional)") and hasSetTextAction())
+            .performTextReplacement("Portishead Collective")
+        composeRule.onNode(hasText("Remember this edit for future plays") and isToggleable())
+            .performScrollTo()
+            .performClick()
+        composeRule.onNode(hasText("Apply to matching plays in history") and isToggleable())
+            .performScrollTo()
+            .performClick()
+
+        restorationTester.emulateSavedInstanceStateRestore()
+
+        composeRule.onNode(hasText("Roads (Live)") and hasSetTextAction()).assertExists()
+        composeRule.onNode(hasText("Portishead Live") and hasSetTextAction()).assertExists()
+        composeRule.onNode(hasText("Roseland NYC Live") and hasSetTextAction()).assertExists()
+        composeRule.onNode(hasText("Portishead Collective") and hasSetTextAction()).assertExists()
+        composeRule.onNode(hasText("Remember this edit for future plays") and isToggleable())
+            .performScrollTo()
+            .assertIsOn()
+        composeRule.onNode(hasText("Apply to matching plays in history") and isToggleable())
+            .performScrollTo()
+            .assertIsOn()
+
+        composeRule.onNodeWithText("Save").performClick()
+
+        assertEquals("Portishead Live", savedArtist)
+        assertEquals("Roads (Live)", savedTrack)
+        assertEquals("Roseland NYC Live", savedAlbum)
+        assertEquals("Portishead Collective", savedAlbumArtist)
+        assertEquals(true, savedRemember)
+        assertEquals(true, savedApplyToMatching)
     }
 
     @Test

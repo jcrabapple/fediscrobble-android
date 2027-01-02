@@ -61,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,7 +125,7 @@ fun HistoryScreen(
     onRetry: () -> Unit = onLoadInitial,
 ) {
     var showDatePicker by remember { mutableStateOf(false) }
-    var editCandidate by remember { mutableStateOf<MobileListenDto?>(null) }
+    var editCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
     var shareCandidate by remember { mutableStateOf<MobileListenDto?>(null) }
     var deleteCandidate by remember { mutableStateOf<MobileListenDto?>(null) }
 
@@ -316,7 +317,7 @@ fun HistoryScreen(
                             enabled = !state.loading,
                             onInfo = { onOpenInfo(item) },
                             onToggleLove = { onToggleLove(item) },
-                            onEdit = { editCandidate = item },
+                            onEdit = { editCandidateId = item.id },
                             onShare = {
                                 if (onShareSpinWithOptions != null) {
                                     shareCandidate = item
@@ -379,6 +380,7 @@ fun HistoryScreen(
         }
     }
 
+    val editCandidate = editCandidateId?.let { id -> state.items.firstOrNull { it.id == id } }
     editCandidate?.let { cand ->
         app.fediscrobble.android.ui.components.FixTagDialog(
             initialArtist = cand.artist,
@@ -390,15 +392,15 @@ fun HistoryScreen(
             maxFieldLength = app.fediscrobble.android.scrobble.TagRuleEngine.MAX_FIELD_LENGTH,
             showRememberOption = onEditSpinExtended != null,
             showApplyToMatchingOption = onEditSpinExtended != null,
-            onDismiss = { editCandidate = null },
+            onDismiss = { editCandidateId = null },
             onSave = { artist, track, album, _ ->
                 onEditSpin(cand, artist, track, album)
-                editCandidate = null
+                editCandidateId = null
             },
             onSaveExtended = if (onEditSpinExtended != null) {
                 { artist, track, album, albumArtist, rememberRule, applyToMatching ->
                     onEditSpinExtended(cand, artist, track, album, albumArtist, rememberRule, applyToMatching)
-                    editCandidate = null
+                    editCandidateId = null
                 }
             } else null,
         )

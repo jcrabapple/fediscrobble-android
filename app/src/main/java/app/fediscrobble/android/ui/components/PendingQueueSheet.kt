@@ -36,7 +36,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,7 +113,7 @@ internal fun PendingQueueSheetContent(
     onRetryLove: (Long) -> Unit = {},
     onDeleteLove: (Long) -> Unit = {},
 ) {
-    var editingItem by remember { mutableStateOf<PendingScrobbleEntity?>(null) }
+    var editingItemId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val failedScrobbles = items.count { it.attempts >= ScrobbleSyncWorker.MAX_ATTEMPTS }
     val failedLoves = pendingLoves.count { it.attempts >= ScrobbleSyncWorker.MAX_ATTEMPTS }
@@ -226,7 +226,7 @@ internal fun PendingQueueSheetContent(
                     PendingQueueItemCard(
                         item = item,
                         onRetry = { onRetryItem(item.id) },
-                        onEdit = { editingItem = item },
+                        onEdit = { editingItemId = item.id },
                         onDelete = { onDeleteItem(item.id) },
                     )
                 }
@@ -251,6 +251,7 @@ internal fun PendingQueueSheetContent(
         }
     }
 
+    val editingItem = editingItemId?.let { id -> items.firstOrNull { it.id == id } }
     editingItem?.let { target ->
         FixTagDialog(
             initialArtist = target.artist,
@@ -259,10 +260,10 @@ internal fun PendingQueueSheetContent(
             title = "Edit & retry",
             subtitle = "Updates track tags, resets retry attempts, and syncs this spin.",
             confirmLabel = "Save & retry",
-            onDismiss = { editingItem = null },
+            onDismiss = { editingItemId = null },
             onSave = { artist, track, album ->
                 onEditAndRetry(target.id, artist, track, album)
-                editingItem = null
+                editingItemId = null
             },
         )
     }

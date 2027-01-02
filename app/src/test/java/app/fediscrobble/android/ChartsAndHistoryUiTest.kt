@@ -4,11 +4,18 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import app.fediscrobble.android.data.remote.ActorActivityResponse
 import app.fediscrobble.android.data.remote.ActorChartsResponse
 import app.fediscrobble.android.data.remote.ActorTagCloudResponse
@@ -254,5 +261,82 @@ class ChartsAndHistoryUiTest {
         composeRule.onNodeWithText("Retry").performClick()
         assertEquals(1, retryClicks)
         assertTrue(loadInitialClicks == 0)
+    }
+
+    @Test
+    fun `HistoryScreen keeps FixTagDialog open for selected scrobble after state restoration`() {
+        val restorationTester = StateRestorationTester(composeRule)
+        var savedId: String? = null
+        var savedTrack: String? = null
+        var savedApplyToMatching: Boolean? = null
+
+        val firstItem = MobileListenDto(
+            id = "listen-1",
+            track = "Everything In Its Right Place",
+            artist = "Radiohead",
+            album = "Kid A",
+            albumArtist = "Radiohead",
+            listenedAt = "2026-01-15T12:00:00Z",
+        )
+        val secondItem = MobileListenDto(
+            id = "listen-2",
+            track = "Idioteque",
+            artist = "Radiohead",
+            album = "Kid A",
+            albumArtist = "Radiohead",
+            listenedAt = "2026-01-15T12:05:00Z",
+        )
+
+        restorationTester.setContent {
+            FediScrobbleTheme {
+                HistoryScreen(
+                    state = HistoryUiState(
+                        items = listOf(firstItem, secondItem),
+                        loading = false,
+                    ),
+                    onBack = {},
+                    onLoadInitial = {},
+                    onLoadMore = {},
+                    onQueryChanged = {},
+                    onJumpToDateUtcMillis = {},
+                    onJumpToMonth = { _, _ -> },
+                    onClearDateFilter = {},
+                    onOpenInfo = {},
+                    onToggleLove = {},
+                    onEditSpin = { _, _, _, _ -> },
+                    onEditSpinExtended = { item, _, track, _, _, _, applyToMatching ->
+                        savedId = item.id
+                        savedTrack = track
+                        savedApplyToMatching = applyToMatching
+                    },
+                    onShareSpin = {},
+                    onDeleteSpin = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("More actions for Idioteque").performClick()
+        composeRule.onNodeWithText("Edit tags").performClick()
+        composeRule.onNodeWithText("Edit scrobble tags").assertIsDisplayed()
+
+        composeRule.onNode(hasText("Track") and hasSetTextAction())
+            .performTextReplacement("Idioteque (Remastered)")
+        composeRule.onNode(hasText("Apply to matching plays in history") and isToggleable())
+            .performScrollTo()
+            .performClick()
+
+        restorationTester.emulateSavedInstanceStateRestore()
+
+        composeRule.onNodeWithText("Edit scrobble tags").assertIsDisplayed()
+        composeRule.onNode(hasText("Idioteque (Remastered)") and hasSetTextAction()).assertExists()
+        composeRule.onNode(hasText("Apply to matching plays in history") and isToggleable())
+            .performScrollTo()
+            .assertIsOn()
+
+        composeRule.onNodeWithText("Save").performClick()
+
+        assertEquals("listen-2", savedId)
+        assertEquals("Idioteque (Remastered)", savedTrack)
+        assertEquals(true, savedApplyToMatching)
     }
 }
