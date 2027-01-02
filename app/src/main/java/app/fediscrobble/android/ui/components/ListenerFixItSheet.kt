@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.ListenerRecoveryHelper
+import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.screens.openAppDetailsSettings
 import app.fediscrobble.android.ui.screens.openBatteryOptimizationSettings
 import app.fediscrobble.android.ui.theme.FediColors
@@ -53,6 +54,8 @@ fun ListenerFixItSheet(
     onRequestRebind: () -> Unit,
     onOpenUrl: (String) -> Unit,
     lastSystemStopReason: String? = null,
+    feedback: FeedbackEvent? = null,
+    onDismissFeedback: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -81,6 +84,8 @@ fun ListenerFixItSheet(
             onOpenBatterySettings = { openBatteryOptimizationSettings(context) },
             onOpenAppInfo = { openAppDetailsSettings(context) },
             onOpenManufacturerGuide = { onOpenUrl(guideUrl) },
+            feedback = feedback,
+            onDismissFeedback = onDismissFeedback,
         )
     }
 }
@@ -96,6 +101,8 @@ internal fun ListenerFixItSheetContent(
     onOpenAppInfo: () -> Unit,
     onOpenManufacturerGuide: () -> Unit,
     modifier: Modifier = Modifier,
+    feedback: FeedbackEvent? = null,
+    onDismissFeedback: () -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -115,6 +122,20 @@ internal fun ListenerFixItSheetContent(
                 text = "Android stopped background scrobbling. Complete the checks below to keep plays syncing.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = FediColors.Muted,
+            )
+        }
+
+        if (feedback != null) {
+            FeedbackBanner(
+                message = feedback.message,
+                isError = feedback.isError,
+                onDismiss = onDismissFeedback,
+                dismissLabel = feedback.dismissLabel,
+                actionLabel = feedback.actionLabel,
+                onAction = feedback.onAction,
+                elevated = true,
+                verticalPadding = 6.dp,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
 
