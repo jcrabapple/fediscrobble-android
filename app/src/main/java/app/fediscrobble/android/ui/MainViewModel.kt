@@ -26,8 +26,11 @@ import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.data.remote.ApiException
+import app.fediscrobble.android.data.remote.EntityInfoDto
 import app.fediscrobble.android.data.remote.FollowingActorDto
+import app.fediscrobble.android.data.remote.FriendsFeedResponse
 import app.fediscrobble.android.data.remote.MobileListenDto
+import app.fediscrobble.android.data.remote.NeighborsResponse
 import app.fediscrobble.android.data.remote.ObsessionDto
 import app.fediscrobble.android.data.remote.ProxyClientFactory
 import app.fediscrobble.android.data.remote.ProxyValidationResult
@@ -293,8 +296,28 @@ class MainViewModel(
     private val _friendsState = MutableStateFlow(FriendsUiState())
     val friendsState: StateFlow<FriendsUiState> = _friendsState.asStateFlow()
 
-    private var friendChartsJob: Job? = null
-    private var friendChartsGeneration: Long = 0L
+    private enum class AsyncReadSlot {
+        SEARCH,
+        RANDOM_PICK,
+        ENTITY_INFO,
+        FRIENDS_FEED,
+        FRIEND_CHARTS,
+        TASTE_COMPARE,
+    }
+
+    private data class EntityInfoLoadResult(
+        val info: EntityInfoDto,
+        val personalTags: List<String>,
+        val tagVisibility: String,
+        val activeObsession: ObsessionDto?,
+    )
+
+    private data class FriendsFeedLoadResult(
+        val feed: FriendsFeedResponse,
+        val neighbors: NeighborsResponse?,
+    )
+
+    private val latestWinsRunner = LatestWinsRunner<AsyncReadSlot>(viewModelScope)
 
     private val _collageState = MutableStateFlow(CollageUiState())
     val collageState: StateFlow<CollageUiState> = _collageState.asStateFlow()
@@ -1838,10 +1861,11 @@ class MainViewModel(
 
     fun openEntityInfo(target: EntityLookupTarget) {
         _entityInfoState.value = EntityInfoUiState(target = target, loading = true)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            try {
+        latestWinsRunner.launch(
+            slot = AsyncReadSlot.ENTITY_INFO,
+            block = {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
                 val info = when (target.entityType) {
                     "album" -> container.api.fetchAlbumInfo(
                         cur.serverOrigin,
@@ -1858,7 +1882,7 @@ class MainViewModel(
                     else -> container.api.fetchArtistInfo(cur.serverOrigin, token, target.artist)
                 }
                 val tagsResp = if (!token.isNullOrBlank()) {
-                    runCatching {
+                    runCatchingCancellable {
                         container.api.fetchEntityPersonalTags(
                             origin = cur.serverOrigin,
                             token = token,
@@ -1872,28 +1896,40 @@ class MainViewModel(
                     null
                 }
                 val obsessions = if (target.entityType == "track" && !token.isNullOrBlank()) {
-                    runCatching { container.api.fetchObsessions(cur.serverOrigin, token) }.getOrNull()
+                    runCatchingCancellable {
+                        container.api.fetchObsessions(cur.serverOrigin, token)
+                    }.getOrNull()
                 } else {
                     null
                 }
-                _entityInfoState.value = _entityInfoState.value.copy(
-                    loading = false,
+                EntityInfoLoadResult(
                     info = info,
-                    error = null,
                     personalTags = tagsResp?.tags ?: info.viewerTags.orEmpty(),
                     tagVisibility = tagsResp?.visibility ?: cur.defaultVisibility,
                     activeObsession = obsessions?.active,
                 )
-            } catch (err: Exception) {
+            },
+            onSuccess = { loaded ->
+                _entityInfoState.value = _entityInfoState.value.copy(
+                    loading = false,
+                    info = loaded.info,
+                    error = null,
+                    personalTags = loaded.personalTags,
+                    tagVisibility = loaded.tagVisibility,
+                    activeObsession = loaded.activeObsession,
+                )
+            },
+            onError = { err ->
                 _entityInfoState.value = _entityInfoState.value.copy(
                     loading = false,
                     error = err.message ?: "Could not load details from server.",
                 )
-            }
-        }
+            },
+        )
     }
 
     fun closeEntityInfo() {
+        latestWinsRunner.cancel(AsyncReadSlot.ENTITY_INFO)
         _entityInfoState.value = EntityInfoUiState()
     }
 
@@ -2467,9 +2503,16 @@ class MainViewModel(
     // ==================== Wave 2: Search & Random Picker ====================
 
     fun updateSearchQuery(query: String) {
-        _searchState.value = _searchState.value.copy(query = query)
         if (query.isBlank()) {
-            _searchState.value = _searchState.value.copy(results = null, error = null)
+            latestWinsRunner.cancel(AsyncReadSlot.SEARCH)
+            _searchState.value = _searchState.value.copy(
+                query = query,
+                loading = false,
+                results = null,
+                error = null,
+            )
+        } else {
+            _searchState.value = _searchState.value.copy(query = query)
         }
     }
 
@@ -2483,27 +2526,31 @@ class MainViewModel(
     fun executeSearch(query: String) {
         val clean = query.trim()
         if (clean.isEmpty()) return
+        val scope = _searchState.value.scope
         _searchState.value = _searchState.value.copy(query = clean, loading = true, error = null)
-        viewModelScope.launch {
-            container.settingsRepository.addRecentSearch(clean)
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            runCatching {
+        latestWinsRunner.launch(
+            slot = AsyncReadSlot.SEARCH,
+            block = {
+                container.settingsRepository.addRecentSearch(clean)
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
                 container.api.search(
                     origin = cur.serverOrigin,
                     token = token,
                     query = clean,
-                    scope = _searchState.value.scope,
+                    scope = scope,
                 )
-            }.onSuccess { res ->
+            },
+            onSuccess = { res ->
                 _searchState.value = _searchState.value.copy(loading = false, results = res, error = null)
-            }.onFailure { err ->
+            },
+            onError = { err ->
                 _searchState.value = _searchState.value.copy(
                     loading = false,
                     error = err.message ?: "Search could not finish. Your query is still here. Try again.",
                 )
-            }
-        }
+            },
+        )
     }
 
     fun clearRecentSearches() {
@@ -2519,20 +2566,35 @@ class MainViewModel(
             randomLoading = true,
             randomError = null,
         )
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            runCatching {
-                container.api.pickRandom(cur.serverOrigin, token, type = type, period = period)
-            }.onSuccess { pick ->
-                _searchState.value = _searchState.value.copy(randomLoading = false, randomPick = pick, randomError = null)
-            }.onFailure { err ->
+        latestWinsRunner.launch(
+            slot = AsyncReadSlot.RANDOM_PICK,
+            block = {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                if (token == null) {
+                    null
+                } else {
+                    container.api.pickRandom(cur.serverOrigin, token, type = type, period = period)
+                }
+            },
+            onSuccess = { pick ->
+                if (pick != null) {
+                    _searchState.value = _searchState.value.copy(
+                        randomLoading = false,
+                        randomPick = pick,
+                        randomError = null,
+                    )
+                } else {
+                    _searchState.value = _searchState.value.copy(randomLoading = false)
+                }
+            },
+            onError = { err ->
                 _searchState.value = _searchState.value.copy(
                     randomLoading = false,
                     randomError = err.message ?: "No matching plays found for a random pick.",
                 )
-            }
-        }
+            },
+        )
     }
 
     // ==================== Wave 2: Charts, Activity, Report & Tags ====================
@@ -2701,36 +2763,51 @@ class MainViewModel(
 
     fun loadFriends() {
         _friendsState.value = _friendsState.value.copy(loading = true, error = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            val handle = cur.handle.ifBlank { cur.username }
-            runCatching {
-                val feed = container.api.fetchFriends(cur.serverOrigin, token)
-                val neighbors = runCatching {
-                    container.api.fetchNeighbors(cur.serverOrigin, token, handle)
-                }.getOrNull()
-                _friendsState.value = _friendsState.value.copy(
-                    loading = false,
-                    feed = feed,
-                    neighbors = neighbors,
-                    error = null,
-                )
-            }.onFailure { err ->
+        latestWinsRunner.launch(
+            slot = AsyncReadSlot.FRIENDS_FEED,
+            block = {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                if (token == null) {
+                    null
+                } else {
+                    val handle = cur.handle.ifBlank { cur.username }
+                    val feed = container.api.fetchFriends(cur.serverOrigin, token)
+                    val neighbors = runCatchingCancellable {
+                        container.api.fetchNeighbors(cur.serverOrigin, token, handle)
+                    }.getOrNull()
+                    FriendsFeedLoadResult(feed = feed, neighbors = neighbors)
+                }
+            },
+            onSuccess = { loaded ->
+                if (loaded != null) {
+                    _friendsState.value = _friendsState.value.copy(
+                        loading = false,
+                        feed = loaded.feed,
+                        neighbors = loaded.neighbors,
+                        error = null,
+                    )
+                } else {
+                    _friendsState.value = _friendsState.value.copy(loading = false)
+                }
+            },
+            onError = { err ->
                 _friendsState.value = _friendsState.value.copy(
                     loading = false,
                     error = err.message ?: "Could not load friends feed.",
                 )
-            }
-        }
+            },
+        )
     }
 
     fun openFriendDetail(friend: FollowingActorDto) {
+        latestWinsRunner.cancel(AsyncReadSlot.TASTE_COMPARE)
         _friendsState.value = _friendsState.value.copy(
             selectedFriend = friend,
             friendChartsLoading = true,
             friendCharts = null,
             friendChartsError = null,
+            compareLoading = false,
             comparison = null,
             compareError = null,
         )
@@ -2747,13 +2824,12 @@ class MainViewModel(
     }
 
     private fun loadFriendCharts(friend: FollowingActorDto) {
-        val generation = ++friendChartsGeneration
-        friendChartsJob?.cancel()
-        friendChartsJob = viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            try {
-                val charts = container.api.fetchActorCharts(
+        latestWinsRunner.launch(
+            slot = AsyncReadSlot.FRIEND_CHARTS,
+            block = {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                container.api.fetchActorCharts(
                     cur.serverOrigin,
                     token,
                     friend.handle,
@@ -2762,35 +2838,36 @@ class MainViewModel(
                     limit = 15,
                     includeDeltas = false,
                 )
-                if (generation == friendChartsGeneration && _friendsState.value.selectedFriend?.handle == friend.handle) {
+            },
+            onSuccess = { charts ->
+                if (_friendsState.value.selectedFriend?.handle == friend.handle) {
                     _friendsState.value = _friendsState.value.copy(
                         friendChartsLoading = false,
                         friendCharts = charts,
                         friendChartsError = null,
                     )
                 }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                if (generation == friendChartsGeneration && _friendsState.value.selectedFriend?.handle == friend.handle) {
+            },
+            onError = { err ->
+                if (_friendsState.value.selectedFriend?.handle == friend.handle) {
                     _friendsState.value = _friendsState.value.copy(
                         friendChartsLoading = false,
                         friendChartsError = err.message?.takeIf { it.isNotBlank() } ?: "Could not load top artists.",
                     )
                 }
-            }
-        }
+            },
+        )
     }
 
     fun closeFriendDetail() {
-        friendChartsGeneration++
-        friendChartsJob?.cancel()
-        friendChartsJob = null
+        latestWinsRunner.cancel(AsyncReadSlot.FRIEND_CHARTS)
+        latestWinsRunner.cancel(AsyncReadSlot.TASTE_COMPARE)
         _friendsState.value = _friendsState.value.copy(
             selectedFriend = null,
             friendChartsLoading = false,
             friendCharts = null,
             friendChartsError = null,
+            compareLoading = false,
             comparison = null,
             compareError = null,
         )
@@ -2798,18 +2875,28 @@ class MainViewModel(
 
     fun compareTasteWith(friendHandle: String, period: String) {
         _friendsState.value = _friendsState.value.copy(comparePeriod = period, compareLoading = true, compareError = null)
-        viewModelScope.launch {
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken()
-            val myHandle = cur.handle.ifBlank { cur.username }
-            runCatching {
+        latestWinsRunner.launch(
+            slot = AsyncReadSlot.TASTE_COMPARE,
+            block = {
+                val cur = container.settingsRepository.current()
+                val token = container.tokenStore.getToken()
+                val myHandle = cur.handle.ifBlank { cur.username }
                 container.api.fetchTasteCompare(cur.serverOrigin, token, myHandle, friendHandle, period)
-            }.onSuccess { cmp ->
-                _friendsState.value = _friendsState.value.copy(compareLoading = false, comparison = cmp, compareError = null)
-            }.onFailure { err ->
-                _friendsState.value = _friendsState.value.copy(compareLoading = false, compareError = err.message ?: "Could not compare taste.")
-            }
-        }
+            },
+            onSuccess = { cmp ->
+                _friendsState.value = _friendsState.value.copy(
+                    compareLoading = false,
+                    comparison = cmp,
+                    compareError = null,
+                )
+            },
+            onError = { err ->
+                _friendsState.value = _friendsState.value.copy(
+                    compareLoading = false,
+                    compareError = err.message ?: "Could not compare taste.",
+                )
+            },
+        )
     }
 
     fun followActor(target: String) {
@@ -3582,9 +3669,7 @@ class MainViewModel(
     }
 
     private fun resetInMemoryAccountState() {
-        friendChartsGeneration++
-        friendChartsJob?.cancel()
-        friendChartsJob = null
+        latestWinsRunner.cancelAll()
         collageJob?.cancel()
         collageJob = null
         cancelChartsAndHistoryJobs()
