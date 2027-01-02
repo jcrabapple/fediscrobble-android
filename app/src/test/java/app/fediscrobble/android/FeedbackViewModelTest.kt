@@ -97,12 +97,12 @@ class FeedbackViewModelTest {
         viewModelStores.forEach { it.clear() }
         viewModelStores.clear()
         createdViewModels.clear()
+        server.shutdown()
         runBlocking {
             withTimeout(5_000) {
                 jobs.forEach { it.join() }
             }
         }
-        server.shutdown()
         database.close()
         Dispatchers.resetMain()
         mainExecutor.shutdownNow()

@@ -72,8 +72,8 @@ object TagRuleEngine {
         ),
         RegexStarterPreset(
             id = "extract_first_artist",
-            title = "Extract first artist",
-            description = "Keeps the primary artist when players join featured artists with feat., ft., comma, or &.",
+            title = "Extract first artist (Legacy regex)",
+            description = "Legacy regex rule without allowlist protection. Prefer the First artist tab for allowlisted extraction and album artist sync.",
             pattern = """\s*(?:,|feat\.?|ft\.?|&|with)\s+.+$""",
             replacement = "",
             applyToTrack = false,
@@ -351,6 +351,10 @@ object TagRuleEngine {
         simpleRules: List<SimpleTagRuleEntity>,
         albumArtist: String = "",
         cleanSpotifySmartShuffle: Boolean = false,
+        extractFirstArtistPackages: Set<String> = emptySet(),
+        firstArtistExceptions: Collection<String> = emptyList(),
+        firstArtistExceptionHashes: Set<Long>? = null,
+        firstArtistExtractor: FirstArtistExtractor = FirstArtistExtractor.default,
     ): CleanedMetadata {
         val (cleaned, _) = applyPipelineWithTrace(
             artist = artist,
@@ -362,6 +366,10 @@ object TagRuleEngine {
             cleanSpotifySmartShuffle = cleanSpotifySmartShuffle,
             regexRules = regexRules,
             simpleRules = simpleRules,
+            extractFirstArtistPackages = extractFirstArtistPackages,
+            firstArtistExceptions = firstArtistExceptions,
+            firstArtistExceptionHashes = firstArtistExceptionHashes,
+            firstArtistExtractor = firstArtistExtractor,
         )
         return cleaned
     }
@@ -377,6 +385,10 @@ object TagRuleEngine {
         regexRules: List<RegexTagRuleEntity>,
         simpleRules: List<SimpleTagRuleEntity> = emptyList(),
         includeDisabled: Boolean = false,
+        extractFirstArtistPackages: Set<String> = emptySet(),
+        firstArtistExceptions: Collection<String> = emptyList(),
+        firstArtistExceptionHashes: Set<Long>? = null,
+        firstArtistExtractor: FirstArtistExtractor = FirstArtistExtractor.default,
     ): Pair<CleanedMetadata, List<String>> {
         val base = MediaMetadataCleaner.clean(
             artist = artist,
@@ -392,6 +404,27 @@ object TagRuleEngine {
         var workingAlbum = base.album
         var workingAlbumArtist = base.albumArtist
         val matchedRuleNames = mutableListOf<String>()
+
+        if (packageName != null &&
+            packageName in extractFirstArtistPackages &&
+            workingArtist.isNotBlank()
+        ) {
+            val originalArtist = workingArtist
+            val extraction = if (firstArtistExceptionHashes != null) {
+                firstArtistExtractor.extractWithHashes(originalArtist, firstArtistExceptionHashes)
+            } else {
+                firstArtistExtractor.extract(originalArtist, firstArtistExceptions)
+            }
+            if (extraction.artist.isNotBlank() && extraction.artist != originalArtist) {
+                workingArtist = extraction.artist
+                if (workingAlbumArtist.isNotBlank() &&
+                    workingAlbumArtist.trim().equals(originalArtist.trim(), ignoreCase = true)
+                ) {
+                    workingAlbumArtist = extraction.artist
+                }
+                matchedRuleNames += "First artist"
+            }
+        }
 
         val orderedRegex = regexRules
             .asSequence()

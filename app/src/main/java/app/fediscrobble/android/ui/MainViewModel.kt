@@ -17,6 +17,7 @@ import app.fediscrobble.android.data.backup.AppBackupCodec
 import app.fediscrobble.android.data.backup.LocalLogExporter
 import app.fediscrobble.android.data.local.BlocklistEntryEntity
 import app.fediscrobble.android.data.local.CachedSpinEntity
+import app.fediscrobble.android.data.local.FirstArtistExceptionEntity
 import app.fediscrobble.android.data.local.LocalScrobbleLogEntity
 import app.fediscrobble.android.data.local.PendingLoveEntity
 import app.fediscrobble.android.data.local.PendingScrobbleEntity
@@ -33,6 +34,7 @@ import app.fediscrobble.android.data.remote.UpsertRemoteEditRuleRequest
 import app.fediscrobble.android.scrobble.ActiveTrackUiState
 import app.fediscrobble.android.scrobble.BlocklistEngine
 import app.fediscrobble.android.scrobble.DigestSchedulePlanner
+import app.fediscrobble.android.scrobble.FirstArtistExtractor
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.ListenerStateBus
 import app.fediscrobble.android.scrobble.LoveSyncResult
@@ -199,6 +201,11 @@ class MainViewModel(
     val regexTagRules: StateFlow<List<RegexTagRuleEntity>> = container.database.regexTagRuleDao()
         .observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val firstArtistExceptions: StateFlow<List<FirstArtistExceptionEntity>> =
+        container.database.firstArtistExceptionDao()
+            .observeAll()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val blocklistEntries: StateFlow<List<BlocklistEntryEntity>> = container.database.blocklistDao()
         .observeAll()
@@ -1443,6 +1450,46 @@ class MainViewModel(
         }
     }
 
+    // First-artist extraction settings & exceptions
+    fun setExtractFirstArtistPackageEnabled(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setExtractFirstArtistPackageEnabled(packageName, enabled)
+        }
+    }
+
+    fun addFirstArtistException(artist: String) {
+        val trimmed = artist.trim()
+        if (trimmed.isEmpty()) {
+            emitFeedback("Enter an artist name to add an exception.", FeedbackSeverity.ERROR)
+            return
+        }
+        if (trimmed.length > TagRuleEngine.MAX_FIELD_LENGTH) {
+            emitFeedback(
+                "Artist name must be ${TagRuleEngine.MAX_FIELD_LENGTH} characters or fewer.",
+                FeedbackSeverity.ERROR,
+            )
+            return
+        }
+        val normalized = FirstArtistExtractor.normalizeForAllowlist(trimmed)
+        if (normalized.isEmpty()) return
+        viewModelScope.launch {
+            container.database.firstArtistExceptionDao().upsert(
+                FirstArtistExceptionEntity(
+                    artist = trimmed,
+                    normalizedArtist = normalized,
+                    createdAtMs = clockMs(),
+                )
+            )
+            emitFeedback("Added \"$trimmed\" to artist exceptions")
+        }
+    }
+
+    fun deleteFirstArtistException(id: Long) {
+        viewModelScope.launch {
+            container.database.firstArtistExceptionDao().deleteById(id)
+        }
+    }
+
     // Blocklist CRUD
     fun addBlocklistEntry(
         kind: String,
@@ -1527,12 +1574,14 @@ class MainViewModel(
         val simple = container.database.simpleTagRuleDao().listAll()
         val regex = container.database.regexTagRuleDao().listAll()
         val blocklist = container.database.blocklistDao().listAll()
+        val firstArtistExceptions = container.database.firstArtistExceptionDao().listAll()
         AppBackupCodec.exportToJson(
             settings = cur,
             playerRules = players,
             simpleRules = simple,
             regexRules = regex,
             blocklistEntries = blocklist,
+            firstArtistExceptions = firstArtistExceptions,
         )
     }
 
@@ -1595,6 +1644,7 @@ class MainViewModel(
                     container.database.simpleTagRuleDao().replaceAll(parsed.simpleRules)
                     container.database.regexTagRuleDao().replaceAll(parsed.regexRules)
                     container.database.blocklistDao().replaceAll(parsed.blocklistEntries)
+                    container.database.firstArtistExceptionDao().replaceAll(parsed.firstArtistExceptions)
                 } else {
                     if (parsed.playerRules.isNotEmpty()) {
                         container.database.playerRuleDao().upsertAll(parsed.playerRules)
@@ -1607,6 +1657,9 @@ class MainViewModel(
                     }
                     if (parsed.blocklistEntries.isNotEmpty()) {
                         container.database.blocklistDao().upsertAll(parsed.blocklistEntries)
+                    }
+                    if (parsed.firstArtistExceptions.isNotEmpty()) {
+                        container.database.firstArtistExceptionDao().upsertAll(parsed.firstArtistExceptions)
                     }
                 }
                 val skippedNote = if (parsed.skippedInvalidCount > 0) {

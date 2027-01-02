@@ -102,6 +102,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
     @Volatile
     private var latestBlocklist: List<BlocklistEntryEntity> = emptyList()
     @Volatile
+    private var latestFirstArtistExceptionHashes: Set<Long> = emptySet()
+    @Volatile
     private var latestPendingCount: Int = 0
     @Volatile
     private var latestLoved: Boolean = false
@@ -154,6 +156,13 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         scope.launch {
             container.database.regexTagRuleDao().observeAll().collect { rules ->
                 latestRegexRules = rules
+            }
+        }
+        scope.launch {
+            container.database.firstArtistExceptionDao().observeAll().collect { entries ->
+                latestFirstArtistExceptionHashes = FirstArtistExtractor.buildExceptionHashSet(
+                    entries.map { it.artist }
+                )
             }
         }
         scope.launch {
@@ -255,6 +264,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         val simpleSnapshot = latestSimpleRules
         val regexSnapshot = latestRegexRules
         val blocklistSnapshot = latestBlocklist
+        val firstArtistExceptionHashesSnapshot = latestFirstArtistExceptionHashes
         scope.launch(Dispatchers.IO) {
             val cleaned = TagRuleEngine.applyPipeline(
                 artist = recognized.artist,
@@ -265,6 +275,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                 cleanSpotifySmartShuffle = false,
                 regexRules = regexSnapshot,
                 simpleRules = simpleSnapshot,
+                extractFirstArtistPackages = settings.extractFirstArtistPackages,
+                firstArtistExceptionHashes = firstArtistExceptionHashesSnapshot,
             )
             if (cleaned.artist.isBlank() || cleaned.track.isBlank()) return@launch
 
@@ -671,6 +683,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         maxDelaySeconds = latestSettings.maxDelaySeconds,
         cleanYouTubeTags = latestSettings.cleanYouTubeTags,
         cleanSpotifySmartShuffle = latestSettings.cleanSpotifySmartShuffle,
+        extractFirstArtistPackages = latestSettings.extractFirstArtistPackages,
+        firstArtistExceptionHashes = latestFirstArtistExceptionHashes,
         simpleRules = latestSimpleRules,
         regexRules = latestRegexRules,
         blocklistEntries = latestBlocklist,
