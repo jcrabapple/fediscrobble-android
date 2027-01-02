@@ -64,6 +64,8 @@ fun PendingQueueSheet(
     feedback: FeedbackEvent? = null,
     onDismissFeedback: () -> Unit = {},
     pendingLoves: List<PendingLoveEntity> = emptyList(),
+    onRetryLove: (Long) -> Unit = {},
+    onDeleteLove: (Long) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -88,6 +90,8 @@ fun PendingQueueSheet(
             feedback = feedback,
             onDismissFeedback = onDismissFeedback,
             pendingLoves = pendingLoves,
+            onRetryLove = onRetryLove,
+            onDeleteLove = onDeleteLove,
         )
     }
 }
@@ -104,6 +108,8 @@ internal fun PendingQueueSheetContent(
     feedback: FeedbackEvent? = null,
     onDismissFeedback: () -> Unit = {},
     pendingLoves: List<PendingLoveEntity> = emptyList(),
+    onRetryLove: (Long) -> Unit = {},
+    onDeleteLove: (Long) -> Unit = {},
 ) {
     var editingItem by remember { mutableStateOf<PendingScrobbleEntity?>(null) }
 
@@ -242,29 +248,57 @@ internal fun PendingQueueSheetContent(
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = "${if (love.loved) "Love" else "Unlove"}: ${love.track}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = FediColors.Ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = love.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = FediColors.Muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (!love.lastError.isNullOrBlank()) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
                                     Text(
-                                        text = if (failed) "Failed: ${love.lastError}" else love.lastError,
+                                        text = "${if (love.loved) "Love" else "Unlove"}: ${love.track}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = FediColors.Ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = love.artist,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = if (failed) FediColors.Danger else FediColors.Muted,
+                                        color = FediColors.Muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (!love.lastError.isNullOrBlank()) {
+                                        Text(
+                                            text = if (failed) "Failed: ${love.lastError}" else love.lastError,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (failed) FediColors.Danger else FediColors.Muted,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRetryLove(love.id) },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Retry ${if (love.loved) "love" else "unlove"} for ${love.track}",
+                                        tint = FediColors.Ink,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteLove(love.id) },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete queued ${if (love.loved) "love" else "unlove"} for ${love.track}",
+                                        tint = FediColors.Danger,
                                     )
                                 }
                             }

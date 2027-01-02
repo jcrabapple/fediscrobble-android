@@ -6,6 +6,12 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
@@ -61,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.ui.TurntableUiState
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
+import app.fediscrobble.android.ui.components.rememberReducedMotion
 import app.fediscrobble.android.ui.theme.FediColors
 
 @Composable
@@ -77,6 +86,7 @@ fun OnboardingScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val reducedMotion = rememberReducedMotion()
     var serverOrigin by rememberSaveable(settings.serverOrigin) {
         mutableStateOf(settings.serverOrigin.ifBlank { AppSettings.DEFAULT_ORIGIN })
     }
@@ -226,7 +236,10 @@ fun OnboardingScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
-                                .padding(horizontal = 8.dp),
+                                .padding(horizontal = 8.dp)
+                                .semantics {
+                                    stateDescription = if (manualExpanded) "Expanded" else "Collapsed"
+                                },
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -246,7 +259,11 @@ fun OnboardingScreen(
                             }
                         }
 
-                        AnimatedVisibility(visible = manualExpanded) {
+                        AnimatedVisibility(
+                            visible = manualExpanded,
+                            enter = if (reducedMotion) EnterTransition.None else expandVertically() + fadeIn(),
+                            exit = if (reducedMotion) ExitTransition.None else shrinkVertically() + fadeOut(),
+                        ) {
                             Column(
                                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -399,7 +416,10 @@ fun OnboardingScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
-                                        .padding(horizontal = 6.dp),
+                                        .padding(horizontal = 6.dp)
+                                        .semantics {
+                                            stateDescription = if (restrictedSettingsExpanded) "Expanded" else "Collapsed"
+                                        },
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -424,7 +444,11 @@ fun OnboardingScreen(
                                     }
                                 }
 
-                                AnimatedVisibility(visible = restrictedSettingsExpanded) {
+                                AnimatedVisibility(
+                                    visible = restrictedSettingsExpanded,
+                                    enter = if (reducedMotion) EnterTransition.None else expandVertically() + fadeIn(),
+                                    exit = if (reducedMotion) ExitTransition.None else shrinkVertically() + fadeOut(),
+                                ) {
                                     Column(
                                         modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
