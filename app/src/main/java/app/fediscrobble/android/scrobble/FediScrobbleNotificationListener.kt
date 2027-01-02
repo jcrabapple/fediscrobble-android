@@ -94,7 +94,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
 
     private var sessionManager: MediaSessionManager? = null
     @Volatile
-    private var latestSettings = AppSettings()
+    internal var latestSettings = AppSettings()
+        private set
     @Volatile
     private var latestSimpleRules: List<SimpleTagRuleEntity> = emptyList()
     @Volatile
@@ -526,8 +527,10 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             val effects = container.tracker.updatePlayback(null, false, 0L, config)
             handleEffects(effects)
             container.playbackMuteGuard.onPlaybackEvaluated(null, isPlaying = false, shouldMute = false)
-            container.setNowPlayingLoved(false)
-            lastTrackedIdentityForLove = null
+            if (lastTrackedIdentityForLove != null) {
+                container.setNowPlayingLoved(false)
+                lastTrackedIdentityForLove = null
+            }
             lastSkippedIdentity = null
             updateOngoingNotification()
             stopTicker()

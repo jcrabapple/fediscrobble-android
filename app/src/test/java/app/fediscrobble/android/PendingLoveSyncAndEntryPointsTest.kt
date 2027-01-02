@@ -2,6 +2,10 @@ package app.fediscrobble.android
 
 import android.content.Context
 import android.content.Intent
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
@@ -24,6 +28,7 @@ import app.fediscrobble.android.ui.MainViewModel
 import app.fediscrobble.android.ui.widget.FediScrobbleWidgetActionReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -293,6 +298,14 @@ class PendingLoveSyncAndEntryPointsTest {
         service.workerDispatcherOverride = dispatcher
         controller.create()
         advanceUntilIdle()
+        withContext(Dispatchers.Default) {
+            withTimeout(5_000L) {
+                while (!service.latestSettings.isConnected) {
+                    delay(10)
+                    advanceUntilIdle()
+                }
+            }
+        }
 
         try {
             // Auth failure -> must NOT record lastSyncedRating
@@ -307,7 +320,10 @@ class PendingLoveSyncAndEntryPointsTest {
             advanceUntilIdle()
             withContext(Dispatchers.Default) {
                 withTimeout(5_000L) {
-                    while (!settingsRepository.current().authExpired || container.nowPlayingLoved.value) {
+                    while (!settingsRepository.current().authExpired ||
+                        !service.latestSettings.authExpired ||
+                        container.nowPlayingLoved.value
+                    ) {
                         delay(10)
                         advanceUntilIdle()
                     }
@@ -319,6 +335,14 @@ class PendingLoveSyncAndEntryPointsTest {
             // Transient failure -> queues in pending_loves and DOES record lastSyncedRating
             settingsRepository.setAuthExpired(false)
             advanceUntilIdle()
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (service.latestSettings.authExpired) {
+                        delay(10)
+                        advanceUntilIdle()
+                    }
+                }
+            }
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
             service.syncPlayerRating(
                 trackIdentity = "neon harbor|midnight drive",
@@ -341,6 +365,7 @@ class PendingLoveSyncAndEntryPointsTest {
             assertEquals(1, database.pendingLoveDao().observeCount().first())
         } finally {
             controller.destroy()
+            advanceUntilIdle()
         }
     }
 
@@ -348,15 +373,23 @@ class PendingLoveSyncAndEntryPointsTest {
     fun `MainViewModel toggleNowPlayingLove and toggleSpinLove keep optimistic state offline and expose pendingLoveKeys`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
+        val store = ViewModelStore()
+        var vmJob: Job? = null
         try {
             val container = buildContainer()
             // Enqueue error for initial refreshHome launched in MainViewModel init
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
-            val vm = MainViewModel(
-                container = container,
-                isNotificationAccessGranted = { true },
-                isBatteryUnrestrictedProvider = { true },
-            )
+            val factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    MainViewModel(
+                        container = container,
+                        isNotificationAccessGranted = { true },
+                        isBatteryUnrestrictedProvider = { true },
+                    ) as T
+            }
+            val vm = ViewModelProvider(store, factory)[MainViewModel::class.java]
+            vmJob = vm.viewModelScope.coroutineContext[Job]
             advanceUntilIdle()
 
             // Set active track & cached spin
@@ -407,7 +440,9 @@ class PendingLoveSyncAndEntryPointsTest {
             advanceUntilIdle()
             withContext(Dispatchers.Default) {
                 withTimeout(5_000L) {
-                    while (vm.pendingLoveCount.value < 2) {
+                    while (vm.pendingLoveCount.value < 2 ||
+                        TrackLoveKey.of("Velvet Static", "Glass Coastline") !in vm.pendingLoveKeys.value
+                    ) {
                         delay(10)
                         advanceUntilIdle()
                     }
@@ -417,6 +452,18 @@ class PendingLoveSyncAndEntryPointsTest {
             assertEquals(2, vm.pendingLoveCount.value)
             assertTrue(TrackLoveKey.of("Velvet Static", "Glass Coastline") in vm.pendingLoveKeys.value)
         } finally {
+            store.clear()
+            advanceUntilIdle()
+            if (vmJob != null) {
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) {
+                        while (!vmJob.isCompleted) {
+                            delay(10)
+                            advanceUntilIdle()
+                        }
+                    }
+                }
+            }
             Dispatchers.resetMain()
         }
     }
