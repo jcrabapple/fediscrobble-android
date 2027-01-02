@@ -72,7 +72,7 @@ open class SecureTokenStore(private val context: Context) {
         return decryptSafe(encoded)
     }
 
-    suspend fun saveProxyCredentials(username: String, password: String) {
+    open suspend fun saveProxyCredentials(username: String, password: String) {
         val cleanUser = username.trim()
         mutex.withLock {
             context.tokenDataStore.edit { prefs ->
@@ -91,7 +91,7 @@ open class SecureTokenStore(private val context: Context) {
         }
     }
 
-    suspend fun clearProxyCredentials() {
+    open suspend fun clearProxyCredentials() {
         mutex.withLock {
             context.tokenDataStore.edit { prefs ->
                 prefs.remove(encryptedProxyUserKey)

@@ -553,8 +553,14 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.DIGEST_WEEKLY_ENABLED] = restored.digestWeeklyEnabled
             prefs[Keys.DIGEST_MONTHLY_ENABLED] = restored.digestMonthlyEnabled
             prefs[Keys.DIGEST_YEARLY_ENABLED] = restored.digestYearlyEnabled
-            prefs[Keys.AUTOMATION_INTENTS_ENABLED] = restored.automationIntentsEnabled
-            prefs[Keys.AUTOMATION_REQUIRE_SECRET] = restored.automationRequireSecret
+            val currentAutomationEnabled = prefs[Keys.AUTOMATION_INTENTS_ENABLED] ?: false
+            val currentAutomationRequireSecret = prefs[Keys.AUTOMATION_REQUIRE_SECRET] ?: false
+            val nextAutomationRequireSecret = currentAutomationRequireSecret ||
+                restored.automationRequireSecret ||
+                restored.automationIntentsEnabled
+            prefs[Keys.AUTOMATION_REQUIRE_SECRET] = nextAutomationRequireSecret
+            prefs[Keys.AUTOMATION_INTENTS_ENABLED] =
+                currentAutomationEnabled && restored.automationIntentsEnabled && nextAutomationRequireSecret
             val normProxy = normalizeProxyType(restored.proxyType)
             prefs[Keys.PROXY_TYPE] = normProxy
             prefs[Keys.PROXY_HOST] = if (normProxy == AppSettings.PROXY_NONE) "" else restored.proxyHost.trim()
