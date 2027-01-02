@@ -108,7 +108,7 @@ class Migration8To9Test {
             .build()
 
         try {
-            val scrobbles = migratedDb.pendingScrobbleDao().listOldest(10)
+            val scrobbles = migratedDb.pendingScrobbleDao().listEligibleOldest(limit = 10)
             assertEquals(1, scrobbles.size)
             assertEquals("Let Down", scrobbles.first().track)
             assertFalse(scrobbles.first().fetchAlbum)

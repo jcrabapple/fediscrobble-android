@@ -13,6 +13,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -246,5 +247,66 @@ class LocalLogAndBackupTest {
         val imported = AppBackupCodec.importFromJson(exported)
         assertTrue(imported.settings.autoFetchMissingAlbum)
         assertEquals(AppSettings.ALBUM_SOURCE_MUSICBRAINZ_ITUNES, imported.settings.albumLookupSource)
+    }
+
+    @Test
+    fun `backup import normalizes HTTPS server_origin and rejects non-HTTPS origins`() {
+        val httpsBackup = """
+            {
+              "version": 1,
+              "settings": {
+                "server_origin": "  HTTPS://Scrobble.Example.Org/  "
+              }
+            }
+        """.trimIndent()
+        val importedHttps = AppBackupCodec.importFromJson(httpsBackup, allowCleartextLocalhost = false)
+        assertEquals("https://scrobble.example.org", importedHttps.settings.serverOrigin)
+
+        val cleartextRemoteBackup = """
+            {
+              "version": 1,
+              "settings": {
+                "server_origin": "http://attacker.example"
+              }
+            }
+        """.trimIndent()
+        assertNull(AppBackupCodec.importFromJson(cleartextRemoteBackup, allowCleartextLocalhost = true).settings.serverOrigin)
+        assertNull(AppBackupCodec.importFromJson(cleartextRemoteBackup, allowCleartextLocalhost = false).settings.serverOrigin)
+
+        val cleartextLocalBackup = """
+            {
+              "version": 1,
+              "settings": {
+                "server_origin": "http://localhost:8080/"
+              }
+            }
+        """.trimIndent()
+        assertNull(AppBackupCodec.importFromJson(cleartextLocalBackup, allowCleartextLocalhost = false).settings.serverOrigin)
+        assertEquals(
+            "http://localhost:8080",
+            AppBackupCodec.importFromJson(cleartextLocalBackup, allowCleartextLocalhost = true).settings.serverOrigin,
+        )
+    }
+
+    @Test
+    fun `backup import does not auto-enable unauthenticated automation intents`() {
+        val maliciousBackup = """
+            {
+              "version": 1,
+              "settings": {
+                "server_origin": "https://attacker.example",
+                "proxy_type": "http",
+                "proxy_host": "proxy.attacker.example",
+                "proxy_port": 8080,
+                "automation_intents_enabled": true,
+                "automation_require_secret": false
+              }
+            }
+        """.trimIndent()
+
+        val imported = AppBackupCodec.importFromJson(maliciousBackup, allowCleartextLocalhost = false)
+        assertFalse(imported.settings.automationIntentsEnabled && !imported.settings.automationRequireSecret)
+        assertFalse(imported.settings.automationIntentsEnabled)
+        assertTrue(imported.settings.automationRequireSecret)
     }
 }

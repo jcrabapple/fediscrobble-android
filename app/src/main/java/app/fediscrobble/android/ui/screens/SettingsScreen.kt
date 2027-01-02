@@ -277,16 +277,10 @@ fun SettingsScreen(
                                                 color = FediColors.Ink,
                                             )
                                             Text(
-                                                text = when {
-                                                    pendingCount > 0 && pendingLoveCount > 0 ->
-                                                        "Sign in again to resume syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"} and $pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"} without losing them."
-                                                    pendingCount > 0 ->
-                                                        "Sign in again to resume syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"} without losing them."
-                                                    pendingLoveCount > 0 ->
-                                                        "Sign in again to resume syncing your $pendingLoveCount queued love${if (pendingLoveCount == 1) "" else "s"} without losing them."
-                                                    else ->
-                                                        "Sign in again to resume syncing your plays."
-                                                },
+                                                text = expiredSessionSubtitle(
+                                                    pendingCount = pendingCount,
+                                                    pendingLoveCount = pendingLoveCount,
+                                                ),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = FediColors.Muted,
                                             )
@@ -1080,28 +1074,48 @@ internal fun musicRecognitionSummary(settings: AppSettings): String {
     return "On · $appLabel · ${settings.recognitionCooldownMinutes} min cooldown"
 }
 
+internal fun expiredSessionSubtitle(
+    pendingCount: Int,
+    pendingLoveCount: Int,
+): String = when {
+    pendingCount > 0 && pendingLoveCount > 0 ->
+        "Sign in again to resume syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"} and $pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"} without losing them."
+    pendingCount > 0 ->
+        "Sign in again to resume syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"} without losing them."
+    pendingLoveCount > 0 ->
+        "Sign in again to resume syncing your $pendingLoveCount queued love${if (pendingLoveCount == 1) "" else "s"} without losing ${if (pendingLoveCount == 1) "it" else "them"}."
+    else ->
+        "Sign in again to resume syncing your plays."
+}
+
 internal fun offlineQueueSummary(
     pendingCount: Int,
     failedCount: Int,
     listenerGranted: Boolean,
     listenerBound: Boolean,
     pendingLoveCount: Int = 0,
+    includeZeroFailed: Boolean = false,
 ): String {
     val listenerStatusLabel = when {
         !listenerGranted -> "not enabled"
         listenerBound -> "active"
         else -> "disconnected"
     }
-    val lovePart = if (pendingLoveCount > 0) {
-        " · $pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"}"
-    } else {
-        ""
-    }
-    return if (failedCount > 0) {
-        "$pendingCount queued$lovePart · $failedCount needing attention · Listener $listenerStatusLabel"
-    } else {
-        "$pendingCount queued$lovePart · Listener $listenerStatusLabel"
-    }
+    return buildList {
+        when {
+            pendingCount == 0 && pendingLoveCount > 0 ->
+                add("$pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"} queued")
+            pendingLoveCount > 0 -> {
+                add("$pendingCount queued")
+                add("$pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"}")
+            }
+            else -> add("$pendingCount queued")
+        }
+        if (failedCount > 0 || includeZeroFailed) {
+            add("$failedCount needing attention")
+        }
+        add("Listener $listenerStatusLabel")
+    }.joinToString(" · ")
 }
 
 internal fun automationSummary(

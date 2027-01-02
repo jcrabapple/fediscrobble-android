@@ -82,7 +82,7 @@ class Migration3To4Test {
             .build()
 
         try {
-            val pending = migratedDb.pendingScrobbleDao().listOldest(10)
+            val pending = migratedDb.pendingScrobbleDao().listEligibleOldest(limit = 10)
             assertEquals(1, pending.size)
             assertEquals("Roygbiv", pending.first().track)
             assertNull(pending.first().recordingMbid)
