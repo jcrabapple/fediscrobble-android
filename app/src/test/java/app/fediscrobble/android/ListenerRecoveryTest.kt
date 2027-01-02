@@ -2,6 +2,10 @@ package app.fediscrobble.android
 
 import android.app.ApplicationExitInfo
 import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.fediscrobble.android.data.SecureTokenStore
@@ -12,6 +16,7 @@ import app.fediscrobble.android.scrobble.ListenerStateBus
 import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.MainViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -24,12 +29,15 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 class ListenerRecoveryTest {
 
     private lateinit var context: Context
     private lateinit var database: AppDatabase
+    private val viewModelStores = mutableListOf<ViewModelStore>()
+    private val createdViewModels = mutableListOf<MainViewModel>()
 
     private class FakeTokenStore(context: Context) : SecureTokenStore(context) {
         override suspend fun getToken(): String? = null
@@ -49,6 +57,16 @@ class ListenerRecoveryTest {
 
     @After
     fun tearDown() {
+        val jobs = createdViewModels.mapNotNull { it.viewModelScope.coroutineContext[Job] }
+        viewModelStores.forEach { it.clear() }
+        viewModelStores.clear()
+        createdViewModels.clear()
+        val deadlineNs = System.nanoTime() + 5_000_000_000L
+        while (jobs.any { !it.isCompleted } && System.nanoTime() < deadlineNs) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(5)
+        }
+        ShadowLooper.idleMainLooper()
         ListenerStateBus.update { ListenerDiagnostics() }
         database.close()
     }
@@ -59,6 +77,32 @@ class ListenerRecoveryTest {
         tokenStore = FakeTokenStore(context),
         enqueueSyncOverride = {},
     )
+
+    private fun newViewModel(
+        isNotificationAccessGranted: () -> Boolean,
+        isBatteryUnrestrictedProvider: () -> Boolean,
+        requestRebindAction: () -> Boolean,
+        clockMs: () -> Long,
+    ): MainViewModel {
+        val container = newContainer()
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return MainViewModel(
+                    container = container,
+                    isNotificationAccessGranted = isNotificationAccessGranted,
+                    isBatteryUnrestrictedProvider = isBatteryUnrestrictedProvider,
+                    requestRebindAction = requestRebindAction,
+                    clockMs = clockMs,
+                ) as T
+            }
+        }
+        val vm = ViewModelProvider(store, factory)[MainViewModel::class.java]
+        viewModelStores.add(store)
+        createdViewModels.add(vm)
+        return vm
+    }
 
     @Test
     fun `dontKillMyAppSlug maps known OEM manufacturers and aliases`() {
@@ -128,8 +172,7 @@ class ListenerRecoveryTest {
         var granted = false
         var batteryOk = false
 
-        val vm = MainViewModel(
-            container = newContainer(),
+        val vm = newViewModel(
             isNotificationAccessGranted = { granted },
             isBatteryUnrestrictedProvider = { batteryOk },
             requestRebindAction = { true },
@@ -153,8 +196,7 @@ class ListenerRecoveryTest {
         var nowMs = 10_000L
         var rebindCalls = 0
 
-        val vm = MainViewModel(
-            container = newContainer(),
+        val vm = newViewModel(
             isNotificationAccessGranted = { granted },
             isBatteryUnrestrictedProvider = { false },
             requestRebindAction = {
@@ -200,8 +242,7 @@ class ListenerRecoveryTest {
     fun `MainViewModel manual requestListenerRebind sets success and error banner feedback`() = runBlocking {
         var shouldSucceed = true
         var rebindCalls = 0
-        val vm = MainViewModel(
-            container = newContainer(),
+        val vm = newViewModel(
             isNotificationAccessGranted = { true },
             isBatteryUnrestrictedProvider = { false },
             requestRebindAction = {
