@@ -85,18 +85,6 @@ class NewAppPromptNotificationManager(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val deleteIntent = Intent(context, NewAppPromptActionReceiver::class.java).apply {
-            action = NewAppPromptActionReceiver.ACTION_IGNORE
-            putExtra(EXTRA_PACKAGE_NAME, packageName)
-            putExtra(EXTRA_APP_NAME, displayName)
-        }
-        val deletePending = PendingIntent.getBroadcast(
-            context,
-            baseReq + 3,
-            deleteIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
         return NotificationCompat.Builder(context, NotificationChannels.CHANNEL_NEW_APP)
             .setSmallIcon(R.drawable.ic_tile_vinyl)
             .setContentTitle("New media app detected")
@@ -106,7 +94,6 @@ class NewAppPromptNotificationManager(
                     .bigText("$displayName is playing. Scrobble tracks from this app?")
             )
             .setContentIntent(contentPending)
-            .setDeleteIntent(deletePending)
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
