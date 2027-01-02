@@ -3314,6 +3314,7 @@ class MainViewModel(
     fun deletePendingLove(id: Long) {
         viewModelScope.launch {
             container.database.pendingLoveDao().deleteById(id)
+            emitFeedback("Removed queued love")
         }
     }
 
