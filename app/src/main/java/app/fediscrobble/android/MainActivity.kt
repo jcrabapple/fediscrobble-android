@@ -814,7 +814,7 @@ internal fun FediScrobbleRoot(
                 onQueryChanged = viewModel::setHistoryFilterQuery,
                 onJumpToDateUtcMillis = viewModel::jumpHistoryToDateUtcMillis,
                 onJumpToMonth = viewModel::jumpHistoryToMonth,
-                onClearDateFilter = viewModel::loadHistoryInitial,
+                onClearDateFilter = viewModel::clearHistoryDateFilter,
                 onOpenInfo = { item ->
                     viewModel.openEntityInfo(
                         EntityLookupTarget(

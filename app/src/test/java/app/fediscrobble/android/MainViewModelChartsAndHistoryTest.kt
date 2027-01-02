@@ -39,6 +39,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -345,5 +346,323 @@ class MainViewModelChartsAndHistoryTest {
         assertEquals(febMin, retriedState.jumpMinEpochSec)
         assertEquals(febMax, retriedState.jumpMaxExclusiveEpochSec)
         assertEquals("Feb Track", retriedState.items.first().track)
+    }
+
+    @Test
+    fun `slow initial load, date jump, and loadMoreHistory cannot overwrite or append onto newer search results`() = runBlocking {
+        val (janMin, janMax) = HistoryFilterHelper.monthBoundsEpochSec(2025, 1)
+        val janIso = Instant.ofEpochSecond(janMin + 3600).toString()
+
+        val slowInitialStarted = CountDownLatch(1)
+        val releaseSlowInitial = CountDownLatch(1)
+        val slowJumpStarted = CountDownLatch(1)
+        val releaseSlowJump = CountDownLatch(1)
+        val slowLoadMoreStarted = CountDownLatch(1)
+        val releaseSlowLoadMore = CountDownLatch(1)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("/api/v1/mobile/listens") && path.contains("q=boards") && path.contains("offset=0") -> {
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"listens":[{"id":"search-1","artist":"Boards of Canada","track":"Roygbiv","listened_at":"2025-03-01T12:00:00Z"}],"total":10,"offset":0,"has_more":true}"""
+                        )
+                    }
+                    path.contains("/api/v1/mobile/listens") && path.contains("q=boards") && path.contains("offset=1") -> {
+                        slowLoadMoreStarted.countDown()
+                        releaseSlowLoadMore.await(10, TimeUnit.SECONDS)
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"listens":[{"id":"stale-page-2","artist":"Boards of Canada","track":"Stale Page Two","listened_at":"2025-02-01T12:00:00Z"}],"total":10,"offset":1,"has_more":false}"""
+                        )
+                    }
+                    path.contains("/api/v1/mobile/listens") && path.contains("max_ts=$janMax") -> {
+                        slowJumpStarted.countDown()
+                        releaseSlowJump.await(10, TimeUnit.SECONDS)
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"listens":[{"id":"stale-jan","artist":"Stale Jan","track":"Stale Jan Track","listened_at":"$janIso"}],"total":1,"offset":0,"has_more":false}"""
+                        )
+                    }
+                    path.contains("/api/v1/mobile/listens") && path.contains("q=aphex") -> {
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"listens":[{"id":"aphex-1","artist":"Aphex Twin","track":"Xtal","listened_at":"2025-03-02T12:00:00Z"}],"total":1,"offset":0,"has_more":false}"""
+                        )
+                    }
+                    path.contains("/api/v1/mobile/listens") -> {
+                        slowInitialStarted.countDown()
+                        releaseSlowInitial.await(10, TimeUnit.SECONDS)
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"listens":[{"id":"stale-init","artist":"Stale Init","track":"Stale Init Track","listened_at":"2025-03-03T12:00:00Z"}],"total":1,"offset":0,"has_more":false}"""
+                        )
+                    }
+                    path.contains("/activity") -> {
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"period":"all","total_scrobbles":10,"calendar_months":[{"year":2025,"month":1,"count":5}]}"""
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(200).setBody("{}")
+                }
+            }
+        }
+
+        val vm = createViewModel()
+
+        // 1. Slow initial load superseded by search
+        vm.loadHistoryInitial()
+        assertTrue(slowInitialStarted.await(5, TimeUnit.SECONDS))
+        vm.setHistoryFilterQuery("boards")
+        assertTrue(vm.historyState.value.loading)
+
+        val searchSettled = withTimeout(5_000) {
+            vm.historyState.first { !it.loading && it.items.any { item -> item.id == "search-1" } }
+        }
+        assertEquals("boards", searchSettled.filterQuery)
+        assertTrue(searchSettled.hasMore)
+
+        releaseSlowInitial.countDown()
+        delay(150)
+        assertEquals(listOf("search-1"), vm.historyState.value.items.map { it.id })
+
+        // 2. Slow loadMoreHistory superseded by newer search
+        vm.loadMoreHistory()
+        assertTrue(slowLoadMoreStarted.await(5, TimeUnit.SECONDS))
+        vm.setHistoryFilterQuery("aphex")
+        val aphexSettled = withTimeout(5_000) {
+            vm.historyState.first { !it.loading && it.items.any { item -> item.id == "aphex-1" } }
+        }
+        assertEquals(listOf("aphex-1"), aphexSettled.items.map { it.id })
+        assertFalse(aphexSettled.loadingMore)
+
+        releaseSlowLoadMore.countDown()
+        delay(150)
+        assertEquals(listOf("aphex-1"), vm.historyState.value.items.map { it.id })
+
+        // 3. Slow date jump superseded by search
+        vm.jumpHistoryToMonth(2025, 1)
+        assertTrue(slowJumpStarted.await(5, TimeUnit.SECONDS))
+        vm.setHistoryFilterQuery("boards")
+        val afterJumpSearch = withTimeout(5_000) {
+            vm.historyState.first { !it.loading && it.items.any { item -> item.id == "search-1" } }
+        }
+        assertEquals(listOf("search-1"), afterJumpSearch.items.map { it.id })
+
+        releaseSlowJump.countDown()
+        delay(150)
+        assertEquals(listOf("search-1"), vm.historyState.value.items.map { it.id })
+    }
+
+    @Test
+    fun `slow debounced search cannot overwrite newer date jump or initial load`() = runBlocking {
+        val (febMin, febMax) = HistoryFilterHelper.monthBoundsEpochSec(2025, 2)
+        val febIso = Instant.ofEpochSecond(febMin + 3600).toString()
+
+        val slowSearchStarted = CountDownLatch(1)
+        val releaseSlowSearch = CountDownLatch(1)
+        val secondSlowSearchStarted = CountDownLatch(1)
+        val releaseSecondSlowSearch = CountDownLatch(1)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("/api/v1/mobile/listens") && path.contains("q=cocteau") -> {
+                        if (secondSlowSearchStarted.count > 0) {
+                            secondSlowSearchStarted.countDown()
+                            releaseSecondSlowSearch.await(10, TimeUnit.SECONDS)
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"listens":[{"id":"stale-search-2","artist":"Cocteau Twins","track":"Stale Search 2","listened_at":"2025-03-01T00:00:00Z"}],"total":1,"offset":0,"has_more":false}"""
+                            )
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"listens":[{"id":"fresh-initial","artist":"Cocteau Twins","track":"Heaven or Las Vegas","listened_at":"2025-03-05T00:00:00Z"}],"total":1,"offset":0,"has_more":false}"""
+                            )
+                        }
+                    }
+                    path.contains("/api/v1/mobile/listens") && path.contains("max_ts=$febMax") -> {
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"listens":[{"id":"feb-match","artist":"Slowdive","track":"Alison","listened_at":"$febIso"}],"total":1,"offset":0,"has_more":false}"""
+                        )
+                    }
+                    path.contains("/api/v1/mobile/listens") && path.contains("q=slowdive") -> {
+                        slowSearchStarted.countDown()
+                        releaseSlowSearch.await(10, TimeUnit.SECONDS)
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"listens":[{"id":"stale-search-1","artist":"Slowdive","track":"Stale Search 1","listened_at":"2025-03-01T00:00:00Z"}],"total":1,"offset":0,"has_more":false}"""
+                        )
+                    }
+                    path.contains("/activity") -> {
+                        MockResponse().setResponseCode(200).setBody("""{"period":"all","total_scrobbles":1,"calendar_months":[]}""")
+                    }
+                    else -> MockResponse().setResponseCode(200).setBody("""{"listens":[],"total":0,"offset":0,"has_more":false}""")
+                }
+            }
+        }
+
+        val vm = createViewModel()
+
+        // 1. Slow search superseded by date jump
+        vm.setHistoryFilterQuery("slowdive")
+        assertTrue(slowSearchStarted.await(5, TimeUnit.SECONDS))
+        vm.jumpHistoryToMonth(2025, 2)
+        val jumpSettled = withTimeout(5_000) {
+            vm.historyState.first { !it.loading && it.items.any { item -> item.id == "feb-match" } }
+        }
+        assertEquals(febMin, jumpSettled.jumpMinEpochSec)
+        assertEquals(febMax, jumpSettled.jumpMaxExclusiveEpochSec)
+
+        releaseSlowSearch.countDown()
+        delay(150)
+        assertEquals(listOf("feb-match"), vm.historyState.value.items.map { it.id })
+
+        // 2. Slow search superseded by loadHistoryInitial
+        vm.setHistoryFilterQuery("cocteau")
+        assertTrue(secondSlowSearchStarted.await(5, TimeUnit.SECONDS))
+        vm.loadHistoryInitial()
+        val initialSettled = withTimeout(5_000) {
+            vm.historyState.first { !it.loading && it.items.any { item -> item.id == "fresh-initial" } }
+        }
+        assertNull(initialSettled.jumpLabel)
+        assertEquals("cocteau", initialSettled.filterQuery)
+
+        releaseSecondSlowSearch.countDown()
+        delay(150)
+        assertEquals(listOf("fresh-initial"), vm.historyState.value.items.map { it.id })
+    }
+
+    @Test
+    fun `search error surfaces error banner, retryHistoryLoad replays active query, and calendarMonths are not refetched on keystrokes`() = runBlocking {
+        val searchAttempts = AtomicInteger(0)
+        val activityRequests = AtomicInteger(0)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("/activity") -> {
+                        activityRequests.incrementAndGet()
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"period":"all","total_scrobbles":42,"calendar_months":[{"year":2025,"month":2,"count":12}]}"""
+                        )
+                    }
+                    path.contains("/api/v1/mobile/listens") && path.contains("q=mbv") -> {
+                        if (searchAttempts.incrementAndGet() == 1) {
+                            MockResponse().setResponseCode(500).setBody("""{"error":"search backend unavailable"}""")
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"listens":[{"id":"mbv-1","artist":"My Bloody Valentine","track":"Only Shallow","listened_at":"2025-02-10T10:00:00Z"}],"total":1,"offset":0,"has_more":false}"""
+                            )
+                        }
+                    }
+                    path.contains("/api/v1/mobile/listens") -> {
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"listens":[{"id":"init-1","artist":"Portishead","track":"Roads","listened_at":"2025-02-11T10:00:00Z"}],"total":1,"offset":0,"has_more":false}"""
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(200).setBody("{}")
+                }
+            }
+        }
+
+        val vm = createViewModel()
+        vm.loadHistoryInitial()
+        val initial = withTimeout(5_000) {
+            vm.historyState.first { !it.loading && it.items.isNotEmpty() && it.calendarMonths.isNotEmpty() }
+        }
+        assertEquals(1, initial.calendarMonths.size)
+        assertEquals(1, activityRequests.get())
+
+        // Trigger a failing search
+        vm.setHistoryFilterQuery("mbv")
+        assertTrue(vm.historyState.value.loading)
+        val failed = withTimeout(5_000) {
+            vm.historyState.first { !it.loading && !it.error.isNullOrBlank() }
+        }
+        assertEquals("mbv", failed.filterQuery)
+        assertNotNull(failed.error)
+        assertEquals(1, searchAttempts.get())
+        assertEquals(1, activityRequests.get())
+
+        // Retry should replay the active search query immediately without re-fetching calendarMonths
+        vm.retryHistoryLoad()
+        val retried = withTimeout(5_000) {
+            vm.historyState.first { !it.loading && it.error == null && it.items.any { item -> item.id == "mbv-1" } }
+        }
+        assertEquals(2, searchAttempts.get())
+        assertEquals("mbv", retried.filterQuery)
+        assertEquals("Only Shallow", retried.items.first().track)
+        assertEquals(1, retried.calendarMonths.size)
+        assertEquals(1, activityRequests.get())
+    }
+
+    @Test
+    fun `clearing date filter with active search query fetches server-side matches without date bounds`() = runBlocking {
+        val (febMin, febMax) = HistoryFilterHelper.monthBoundsEpochSec(2025, 2)
+        val febIso = Instant.ofEpochSecond(febMin + 3600).toString()
+        val recordedListenPaths = CopyOnWriteArrayList<String>()
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path.contains("/api/v1/mobile/listens")) {
+                    recordedListenPaths.add(path)
+                }
+                return when {
+                    path.contains("/api/v1/mobile/listens") && path.contains("max_ts=$febMax") && path.contains("q=radiohead") -> {
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"listens":[{"id":"feb-rh","artist":"Radiohead","track":"Nude","listened_at":"$febIso"}],"total":1,"offset":0,"has_more":false}"""
+                        )
+                    }
+                    path.contains("/api/v1/mobile/listens") && path.contains("max_ts=$febMax") -> {
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"listens":[{"id":"feb-other","artist":"Other","track":"Other Track","listened_at":"$febIso"}],"total":1,"offset":0,"has_more":false}"""
+                        )
+                    }
+                    path.contains("/api/v1/mobile/listens") && path.contains("q=radiohead") -> {
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"listens":[{"id":"all-rh-1","artist":"Radiohead","track":"Reckoner","listened_at":"2024-06-01T12:00:00Z"},{"id":"all-rh-2","artist":"Radiohead","track":"Weird Fishes","listened_at":"2024-05-01T12:00:00Z"}],"total":75,"offset":0,"has_more":true}"""
+                        )
+                    }
+                    path.contains("/activity") -> {
+                        MockResponse().setResponseCode(200).setBody("""{"period":"all","total_scrobbles":75,"calendar_months":[]}""")
+                    }
+                    else -> MockResponse().setResponseCode(200).setBody("""{"listens":[],"total":0,"offset":0,"has_more":false}""")
+                }
+            }
+        }
+
+        val vm = createViewModel()
+
+        // Jump to Feb 2025 and apply a search query
+        vm.jumpHistoryToMonth(2025, 2)
+        withTimeout(5_000) {
+            vm.historyState.first { !it.loading && it.jumpMaxExclusiveEpochSec == febMax }
+        }
+
+        vm.setHistoryFilterQuery("radiohead")
+        val scoped = withTimeout(5_000) {
+            vm.historyState.first { !it.loading && it.items.any { item -> item.id == "feb-rh" } }
+        }
+        assertEquals(febMin, scoped.jumpMinEpochSec)
+        assertEquals(febMax, scoped.jumpMaxExclusiveEpochSec)
+        assertEquals(1, scoped.total)
+        assertFalse(scoped.hasMore)
+
+        // Clear the date filter while keeping the active search query
+        vm.clearHistoryDateFilter()
+        val cleared = withTimeout(5_000) {
+            vm.historyState.first { !it.loading && it.jumpLabel == null && it.items.any { item -> item.id == "all-rh-1" } }
+        }
+        assertNull(cleared.jumpLabel)
+        assertNull(cleared.jumpMinEpochSec)
+        assertNull(cleared.jumpMaxExclusiveEpochSec)
+        assertEquals("radiohead", cleared.filterQuery)
+        assertEquals(listOf("all-rh-1", "all-rh-2"), cleared.items.map { it.id })
+        assertEquals(75, cleared.total)
+        assertTrue(cleared.hasMore)
+
+        val lastListenPath = recordedListenPaths.last()
+        assertTrue("Expected query parameter on date clear, got: $lastListenPath", lastListenPath.contains("q=radiohead"))
+        assertFalse("Expected no max_ts on date clear, got: $lastListenPath", lastListenPath.contains("max_ts="))
+        assertFalse("Expected no min_ts on date clear, got: $lastListenPath", lastListenPath.contains("min_ts="))
     }
 }
