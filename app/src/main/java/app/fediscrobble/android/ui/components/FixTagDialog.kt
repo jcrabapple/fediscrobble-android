@@ -67,16 +67,22 @@ fun FixTagDialog(
     maxFieldLength: Int? = null,
     showRememberOption: Boolean = false,
     defaultRemember: Boolean = false,
+    initialAlbumArtist: String? = null,
+    showApplyToMatchingOption: Boolean = false,
+    onSaveExtended: ((artist: String, track: String, album: String, albumArtist: String, rememberRule: Boolean, applyToMatching: Boolean) -> Unit)? = null,
 ) {
     var artist by remember { mutableStateOf(initialArtist) }
     var track by remember { mutableStateOf(initialTrack) }
     var album by remember { mutableStateOf(initialAlbum) }
+    var albumArtist by remember { mutableStateOf(initialAlbumArtist.orEmpty()) }
     var rememberRule by remember { mutableStateOf(defaultRemember) }
+    var applyToMatching by remember { mutableStateOf(false) }
 
     val withinLengthLimit = maxFieldLength == null || (
         artist.trim().length <= maxFieldLength &&
             track.trim().length <= maxFieldLength &&
-            album.trim().length <= maxFieldLength
+            album.trim().length <= maxFieldLength &&
+            albumArtist.trim().length <= maxFieldLength
         )
     val canSave = artist.isNotBlank() && track.isNotBlank() && withinLengthLimit
 
@@ -115,6 +121,16 @@ fun FixTagDialog(
                     colors = fediTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (initialAlbumArtist != null) {
+                    OutlinedTextField(
+                        value = albumArtist,
+                        onValueChange = { value -> albumArtist = maxFieldLength?.let(value::take) ?: value },
+                        label = { Text("Album artist (optional)") },
+                        singleLine = true,
+                        colors = fediTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 if (showRememberOption) {
                     Row(
                         modifier = Modifier
@@ -144,11 +160,46 @@ fun FixTagDialog(
                         )
                     }
                 }
+                if (showApplyToMatchingOption) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = applyToMatching,
+                                role = Role.Checkbox,
+                                onValueChange = { applyToMatching = it },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Checkbox(
+                            checked = applyToMatching,
+                            onCheckedChange = null,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = FediColors.Accent,
+                                checkmarkColor = FediColors.AccentInk,
+                                uncheckedColor = FediColors.ControlBorder,
+                            ),
+                        )
+                        Text(
+                            text = "Apply to matching plays in history",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FediColors.Ink,
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(artist, track, album, rememberRule) },
+                onClick = {
+                    if (onSaveExtended != null) {
+                        onSaveExtended(artist, track, album, albumArtist, rememberRule, applyToMatching)
+                    } else {
+                        onSave(artist, track, album, rememberRule)
+                    }
+                },
                 enabled = canSave,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = FediColors.Accent,

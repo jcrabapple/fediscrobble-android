@@ -1,5 +1,8 @@
 package app.fediscrobble.android.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
@@ -23,7 +26,9 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,10 +38,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -58,12 +66,15 @@ import androidx.compose.ui.unit.dp
 import app.fediscrobble.android.ui.collage.CollageGenerator
 import app.fediscrobble.android.ui.collage.CollageSpec
 import app.fediscrobble.android.ui.collage.CollageTileData
+import app.fediscrobble.android.ui.components.MASTODON_MODE_BOOST
+import app.fediscrobble.android.ui.components.MastodonCrossPostModeSelector
 import app.fediscrobble.android.ui.theme.FediColors
 import kotlinx.coroutines.launch
 
 data class CollageUiState(
     val spec: CollageSpec = CollageSpec(),
     val loading: Boolean = false,
+    val posting: Boolean = false,
     val items: List<CollageTileData> = emptyList(),
     val previewBitmap: Bitmap? = null,
     val error: String? = null,
@@ -77,11 +88,15 @@ fun CollageScreen(
     onGenerate: (CollageSpec) -> Unit,
     onShareError: (String) -> Unit,
     onRefresh: () -> Unit = { onGenerate(state.spec) },
+    instanceDomain: String = "",
+    onPostToFediverse: ((caption: String, postToMastodon: Boolean, mastodonMode: String) -> Unit)? = null,
+    onAltTextCopied: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sharing by remember { mutableStateOf(false) }
+    var showPostDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (state.previewBitmap == null && !state.loading) {
@@ -237,11 +252,11 @@ fun CollageScreen(
                             scope.launch {
                                 runCatching {
                                     val (_, uri) = CollageGenerator.saveCollagePng(context, bmp)
-                                    val altText = CollageGenerator.buildShareAltText(state.spec, state.items)
+                                    val shortCaption = "My ${state.spec.gridSize}×${state.spec.gridSize} top ${state.spec.category} (${state.spec.period}) on FediScrobble"
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "image/png"
                                         putExtra(Intent.EXTRA_STREAM, uri)
-                                        putExtra(Intent.EXTRA_TEXT, altText)
+                                        putExtra(Intent.EXTRA_TEXT, shortCaption)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Share collage"))
@@ -259,7 +274,124 @@ fun CollageScreen(
                         Text("Share PNG", modifier = Modifier.padding(start = 6.dp))
                     }
                 }
+
+                if (onPostToFediverse != null) {
+                    Button(
+                        onClick = { showPostDialog = true },
+                        enabled = state.previewBitmap != null && !state.loading && !state.posting && state.spec.category == "albums",
+                        colors = ButtonDefaults.buttonColors(containerColor = FediColors.Warm, contentColor = FediColors.Bg),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Text(if (state.posting) "Posting collage…" else "Post collage to Fediverse")
+                    }
+                    if (state.spec.category != "albums") {
+                        Text(
+                            text = "Fediverse posting supports album collages. Switch Source to Top Albums to post directly.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FediColors.Muted,
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val altText = CollageGenerator.buildShareAltText(state.spec, state.items)
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("Collage alt text", altText))
+                        onAltTextCopied()
+                    },
+                    enabled = state.items.isNotEmpty(),
+                    border = BorderStroke(1.dp, FediColors.ControlBorder),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("Copy alt text", modifier = Modifier.padding(start = 6.dp))
+                }
             }
         }
+    }
+
+    if (showPostDialog && onPostToFediverse != null) {
+        var caption by remember { mutableStateOf("") }
+        var postToMastodon by remember { mutableStateOf(false) }
+        var mastodonMode by remember { mutableStateOf(MASTODON_MODE_BOOST) }
+
+        AlertDialog(
+            onDismissRequest = { showPostDialog = false },
+            containerColor = FediColors.Surface,
+            title = { Text("Post collage to Fediverse") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OutlinedTextField(
+                        value = caption,
+                        onValueChange = { caption = it.take(280) },
+                        label = { Text("Optional caption") },
+                        placeholder = { Text("My ${state.spec.gridSize}×${state.spec.gridSize} top albums (${state.spec.period})") },
+                        maxLines = 3,
+                        colors = fediTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = postToMastodon,
+                                role = Role.Switch,
+                                onValueChange = { postToMastodon = it },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (instanceDomain.isNotBlank()) "Also cross-post to $instanceDomain" else "Also cross-post to Mastodon",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FediColors.Ink,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
+                        Switch(
+                            checked = postToMastodon,
+                            onCheckedChange = null,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = FediColors.AccentInk,
+                                checkedTrackColor = FediColors.Accent,
+                            ),
+                        )
+                    }
+                    if (postToMastodon) {
+                        MastodonCrossPostModeSelector(
+                            selectedMode = mastodonMode,
+                            onSelectMode = { mastodonMode = it },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onPostToFediverse(caption, postToMastodon, mastodonMode)
+                        showPostDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = FediColors.Accent,
+                        contentColor = FediColors.AccentInk,
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Publish")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showPostDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }

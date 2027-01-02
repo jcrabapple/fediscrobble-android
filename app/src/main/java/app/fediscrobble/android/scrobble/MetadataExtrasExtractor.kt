@@ -154,10 +154,15 @@ object MetadataExtrasExtractor {
         }
     }
 
+    private val MB_URL_PREFIX_RE = Regex(
+        """^https://musicbrainz\.org/(?:(?:recording|release|release-group|artist|track)/)?""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun sanitizeUuid(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
-        val cleaned = trimmed.removePrefix("urn:mbid:").removePrefix("https://musicbrainz.org/")
+        val cleaned = trimmed.removePrefix("urn:mbid:").replace(MB_URL_PREFIX_RE, "")
         return if (UUID_RE.matches(cleaned)) cleaned.lowercase() else null
     }
 
