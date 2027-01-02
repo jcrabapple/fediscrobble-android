@@ -266,9 +266,7 @@ class ReauthAndSignOutViewModelTest {
 
         withTimeout(5_000) {
             viewModel.settings.first { !it.authExpired }
-            while (syncCalls.get() < 1) {
-                kotlinx.coroutines.delay(10)
-            }
+            viewModel.reauthCompletedEvents.first()
         }
         assertEquals("refreshed-pkce-token", tokenStore.currentToken)
         assertEquals(2, database.pendingScrobbleDao().observeCount().first())
@@ -293,9 +291,7 @@ class ReauthAndSignOutViewModelTest {
 
         withTimeout(5_000) {
             viewModel.settings.first { !it.authExpired }
-            while (syncCalls.get() < 1) {
-                kotlinx.coroutines.delay(10)
-            }
+            viewModel.reauthCompletedEvents.first()
         }
         assertEquals("refreshed-manual-token", tokenStore.currentToken)
         assertEquals(1, database.pendingScrobbleDao().observeCount().first())
@@ -393,9 +389,7 @@ class ReauthAndSignOutViewModelTest {
 
         withTimeout(5_000) {
             viewModel.settings.first { it.username == "bob" && !it.authExpired }
-            while (syncCalls.get() < 1) {
-                kotlinx.coroutines.delay(10)
-            }
+            viewModel.reauthCompletedEvents.first()
         }
         assertEquals("bob-token", tokenStore.currentToken)
         assertEquals(1, database.pendingScrobbleDao().observeCount().first())
