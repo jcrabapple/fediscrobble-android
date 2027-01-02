@@ -92,6 +92,7 @@ import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
 import app.fediscrobble.android.ui.components.FEEDBACK_AUTO_DISMISS_MS
 import app.fediscrobble.android.ui.components.FloatingFeedbackOverlay
+import app.fediscrobble.android.ui.components.ListenerFixItSheet
 import app.fediscrobble.android.ui.components.PendingQueueSheet
 import app.fediscrobble.android.ui.components.ProceduralVinylDisc
 import app.fediscrobble.android.ui.components.ReauthSheet
@@ -344,6 +345,7 @@ internal fun FediScrobbleRoot(
     var showCollage by rememberSaveable { mutableStateOf(false) }
     var showPendingQueueSheet by rememberSaveable { mutableStateOf(false) }
     var showReauthSheet by rememberSaveable { mutableStateOf(false) }
+    var showFixItSheet by rememberSaveable { mutableStateOf(false) }
     var showTagRules by rememberSaveable { mutableStateOf(false) }
     var showBlocklist by rememberSaveable { mutableStateOf(false) }
     var showLocalLogBackup by rememberSaveable { mutableStateOf(false) }
@@ -795,6 +797,7 @@ internal fun FediScrobbleRoot(
                     viewModel.shareRecentSpin(item.id, comment = "", postToMastodon = false)
                 },
                 onDeleteSpin = viewModel::deleteHistorySpin,
+                onRetry = viewModel::retryHistoryLoad,
                 instanceDomain = settings.instanceDomain,
                 onShareSpinWithOptions = { item, comment, postToMastodon, mastodonMode ->
                     viewModel.shareRecentSpin(item.id, comment, postToMastodon, mastodonMode)
@@ -861,6 +864,7 @@ internal fun FediScrobbleRoot(
                     showSettings = false
                     showPendingQueueSheet = false
                     showReauthSheet = false
+                    showFixItSheet = false
                     closeAllSettingsSubScreens()
                     showHistory = false
                     showSearch = false
@@ -1101,6 +1105,7 @@ internal fun FediScrobbleRoot(
                                 batteryUnrestricted = batteryUnrestricted,
                                 onRequestRebind = viewModel::requestListenerRebind,
                                 onOpenUrl = onOpenUrl,
+                                onOpenFixItSheet = { showFixItSheet = true },
                                 listState = turntableListState,
                                 modifier = Modifier.padding(innerPadding),
                             )
@@ -1162,7 +1167,14 @@ internal fun FediScrobbleRoot(
             else -> 16.dp
         }
 
-        if (!showPendingQueueSheet && !showReauthSheet) {
+        if (
+            shouldShowFloatingFeedbackOverlay(
+                entityInfoOpen = entityInfoState.target != null,
+                showPendingQueueSheet = showPendingQueueSheet,
+                showReauthSheet = showReauthSheet,
+                showFixItSheet = showFixItSheet,
+            )
+        ) {
             FloatingFeedbackOverlay(
                 event = activeFeedback,
                 onDismiss = viewModel::clearFeedback,
@@ -1175,7 +1187,10 @@ internal fun FediScrobbleRoot(
     if (entityInfoState.target != null) {
         EntityInfoSheet(
             state = entityInfoState,
-            onDismiss = viewModel::closeEntityInfo,
+            onDismiss = {
+                viewModel.closeEntityInfo()
+                viewModel.clearFeedback()
+            },
             onNavigateEntity = viewModel::openEntityInfo,
             onAddTags = viewModel::addPersonalTags,
             onRemoveTag = viewModel::removePersonalTag,
@@ -1184,6 +1199,8 @@ internal fun FediScrobbleRoot(
             onClearObsession = viewModel::clearObsessionFromInfo,
             onOpenUrl = onOpenUrl,
             onClearPlayerError = viewModel::clearEntityPlayerError,
+            feedback = activeFeedback,
+            onDismissFeedback = viewModel::clearFeedback,
         )
     }
 
@@ -1221,6 +1238,22 @@ internal fun FediScrobbleRoot(
             feedback = activeFeedback,
             onDismissFeedback = viewModel::clearFeedback,
             pendingLoveCount = pendingLoveCount,
+        )
+    }
+
+    if (showFixItSheet) {
+        ListenerFixItSheet(
+            listenerGranted = listenerGranted,
+            diagnostics = diagnostics,
+            batteryUnrestricted = batteryUnrestricted,
+            onDismiss = {
+                showFixItSheet = false
+                viewModel.clearFeedback()
+            },
+            onRequestRebind = viewModel::requestListenerRebind,
+            onOpenUrl = onOpenUrl,
+            feedback = activeFeedback,
+            onDismissFeedback = viewModel::clearFeedback,
         )
     }
 
@@ -1359,3 +1392,10 @@ private fun fediNavItemColors() = NavigationBarItemDefaults.colors(
     unselectedIconColor = FediColors.Muted,
     unselectedTextColor = FediColors.Muted,
 )
+
+internal fun shouldShowFloatingFeedbackOverlay(
+    entityInfoOpen: Boolean,
+    showPendingQueueSheet: Boolean,
+    showReauthSheet: Boolean,
+    showFixItSheet: Boolean,
+): Boolean = !entityInfoOpen && !showPendingQueueSheet && !showReauthSheet && !showFixItSheet
