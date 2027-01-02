@@ -94,7 +94,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
 
     private var sessionManager: MediaSessionManager? = null
     @Volatile
-    private var latestSettings = AppSettings()
+    internal var latestSettings = AppSettings()
+        private set
     @Volatile
     private var latestSimpleRules: List<SimpleTagRuleEntity> = emptyList()
     @Volatile
@@ -266,7 +267,7 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         val blocklistSnapshot = latestBlocklist
         val firstArtistExceptionHashesSnapshot = latestFirstArtistExceptionHashes
         scope.launch(Dispatchers.IO) {
-            val cleaned = TagRuleEngine.applyPipeline(
+            val pipelineResult = TagRuleEngine.applyPipelineWithTrace(
                 artist = recognized.artist,
                 track = recognized.track,
                 album = recognized.album,
@@ -278,6 +279,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                 extractFirstArtistPackages = settings.extractFirstArtistPackages,
                 firstArtistExceptionHashes = firstArtistExceptionHashesSnapshot,
             )
+            if (pipelineResult.blockMatch != null) return@launch
+            val cleaned = pipelineResult.metadata
             if (cleaned.artist.isBlank() || cleaned.track.isBlank()) return@launch
 
             val blocked = BlocklistEngine.findMatch(
@@ -536,8 +539,10 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             val effects = container.tracker.updatePlayback(null, false, 0L, config)
             handleEffects(effects)
             container.playbackMuteGuard.onPlaybackEvaluated(null, isPlaying = false, shouldMute = false)
-            container.setNowPlayingLoved(false)
-            lastTrackedIdentityForLove = null
+            if (lastTrackedIdentityForLove != null) {
+                container.setNowPlayingLoved(false)
+                lastTrackedIdentityForLove = null
+            }
             lastSkippedIdentity = null
             updateOngoingNotification()
             stopTicker()

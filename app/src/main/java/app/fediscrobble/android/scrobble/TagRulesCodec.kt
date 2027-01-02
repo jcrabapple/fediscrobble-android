@@ -41,6 +41,7 @@ data class RegexTagRuleBackup(
     val enabled: Boolean = true,
     @SerialName("order_index") val orderIndex: Int = 0,
     @SerialName("remote_rule_id") val remoteRuleId: String? = null,
+    @SerialName("block_action") val blockAction: String? = null,
 )
 
 data class TagRulesImportResult(
@@ -94,6 +95,7 @@ object TagRulesCodec {
         enabled = enabled,
         orderIndex = indexOverride,
         remoteRuleId = remoteRuleId,
+        blockAction = TagRuleEngine.normalizeBlockAction(blockAction),
     )
 
     fun importFromJson(rawJson: String, nowMs: Long = System.currentTimeMillis()): TagRulesImportResult {
@@ -151,15 +153,19 @@ object TagRulesCodec {
         for (item in orderedBackups) {
             val sourceField = item.extractSourceField.takeIf { it in TagRuleEngine.VALID_EXTRACT_SOURCES }
                 ?: TagRuleEngine.SOURCE_TRACK
+            val normalizedBlockAction = TagRuleEngine.normalizeBlockAction(item.blockAction)
+            val isBlockRule = normalizedBlockAction != null
+            val effectiveExtractMode = !isBlockRule && item.extractMode
             val validation = TagRuleEngine.validateRegexRule(
                 pattern = item.pattern,
-                replacement = item.replacement,
+                replacement = if (isBlockRule) "" else item.replacement,
                 caseSensitive = item.caseSensitive,
-                extractMode = item.extractMode,
+                extractMode = effectiveExtractMode,
                 extractSourceField = sourceField,
+                blockAction = item.blockAction,
             )
             if (validation is RegexValidationResult.Invalid ||
-                (!item.extractMode && !item.applyToTrack && !item.applyToArtist && !item.applyToAlbum && !item.applyToAlbumArtist)
+                (!effectiveExtractMode && !item.applyToTrack && !item.applyToArtist && !item.applyToAlbum && !item.applyToAlbumArtist)
             ) {
                 skipped++
                 continue
@@ -167,12 +173,12 @@ object TagRulesCodec {
             regex += RegexTagRuleEntity(
                 name = item.name.trim().ifEmpty { item.pattern.take(40) },
                 pattern = item.pattern,
-                replacement = item.replacement,
+                replacement = if (isBlockRule) "" else item.replacement,
                 applyToTrack = item.applyToTrack,
                 applyToArtist = item.applyToArtist,
                 applyToAlbum = item.applyToAlbum,
                 applyToAlbumArtist = item.applyToAlbumArtist,
-                extractMode = item.extractMode,
+                extractMode = effectiveExtractMode,
                 extractSourceField = sourceField,
                 caseSensitive = item.caseSensitive,
                 packageFilter = item.packageFilter?.trim()?.takeIf { it.isNotEmpty() },
@@ -180,6 +186,7 @@ object TagRulesCodec {
                 orderIndex = regex.size,
                 updatedAtMs = nowMs,
                 remoteRuleId = item.remoteRuleId?.takeIf { it.isNotBlank() },
+                blockAction = normalizedBlockAction,
             )
         }
 

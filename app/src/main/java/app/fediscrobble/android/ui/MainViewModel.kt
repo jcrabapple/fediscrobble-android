@@ -1188,19 +1188,25 @@ class MainViewModel(
         applyToAlbumArtist: Boolean = false,
         extractMode: Boolean = false,
         extractSourceField: String = TagRuleEngine.SOURCE_TRACK,
+        blockAction: String? = null,
     ) {
+        val normalizedBlockAction = TagRuleEngine.normalizeBlockAction(blockAction)
+        val isBlockRule = normalizedBlockAction != null
+        val effectiveExtractMode = !isBlockRule && extractMode
+        val effectiveReplacement = if (isBlockRule) "" else replacement
         val validation = TagRuleEngine.validateRegexRule(
             pattern = pattern,
-            replacement = replacement,
+            replacement = effectiveReplacement,
             caseSensitive = caseSensitive,
-            extractMode = extractMode,
+            extractMode = effectiveExtractMode,
             extractSourceField = extractSourceField,
+            blockAction = blockAction,
         )
         if (validation is RegexValidationResult.Invalid) {
             emitFeedback(validation.message, FeedbackSeverity.ERROR)
             return
         }
-        if (!extractMode && !applyToTrack && !applyToArtist && !applyToAlbum && !applyToAlbumArtist) {
+        if (!effectiveExtractMode && !applyToTrack && !applyToArtist && !applyToAlbum && !applyToAlbumArtist) {
             emitFeedback(
                 message = "Select at least one target field (Track, Artist, Album, or Album artist).",
                 severity = FeedbackSeverity.ERROR,
@@ -1216,7 +1222,7 @@ class MainViewModel(
                 id = existingId ?: 0L,
                 name = name.trim().ifEmpty { pattern.take(40) },
                 pattern = pattern,
-                replacement = replacement,
+                replacement = effectiveReplacement,
                 applyToTrack = applyToTrack,
                 applyToArtist = applyToArtist,
                 applyToAlbum = applyToAlbum,
@@ -1226,14 +1232,15 @@ class MainViewModel(
                 orderIndex = nextOrder,
                 updatedAtMs = System.currentTimeMillis(),
                 applyToAlbumArtist = applyToAlbumArtist,
-                extractMode = extractMode,
+                extractMode = effectiveExtractMode,
                 extractSourceField = extractSourceField,
                 remoteRuleId = existing?.remoteRuleId,
+                blockAction = normalizedBlockAction,
             )
             val savedId = container.database.regexTagRuleDao().upsert(entity)
             val curSettings = container.settingsRepository.current()
             var syncNote = ""
-            if (curSettings.syncEditRulesToServer && curSettings.isConnected) {
+            if (!isBlockRule && curSettings.syncEditRulesToServer && curSettings.isConnected) {
                 val token = container.tokenStore.getToken()
                 if (!token.isNullOrBlank()) {
                     try {

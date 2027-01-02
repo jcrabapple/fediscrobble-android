@@ -75,6 +75,7 @@ class FeedbackViewModelTest {
         }
         server = MockWebServer()
         server.start()
+        setPathDispatcher { MockResponse().setResponseCode(200).setBody("""{"ok":true}""") }
         api = FediScrobbleApi(allowCleartextLocalhost = true)
 
         val origin = server.url("/").toString().trimEnd('/')
