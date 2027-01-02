@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,7 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,11 +33,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,32 +85,138 @@ fun FriendsScreen(
     onCompareTaste: (handle: String, period: String) -> Unit,
     onOpenEntity: (EntityLookupTarget) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onFollowActor: ((String) -> Unit)? = null,
+    onUnfollowActor: ((String) -> Unit)? = null,
+    onApproveFollowRequest: ((String) -> Unit)? = null,
+    onRejectFollowRequest: ((String) -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
+    var followInput by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         if (state.feed == null && !state.loading) {
             onRefresh()
         }
     }
 
-    val selectedFriend = state.selectedFriend
-    if (selectedFriend != null) {
-        BackHandler(onBack = onCloseFriend)
-        FriendDetailView(
-            friend = selectedFriend,
-            state = state,
-            onBack = onCloseFriend,
-            onCompare = { p -> onCompareTaste(selectedFriend.handle, p) },
-            onOpenEntity = onOpenEntity,
-        )
-        return
-    }
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val twoPane = maxWidth >= 840.dp
+        val selectedFriend = state.selectedFriend
+        val matchedFollow = selectedFriend?.let { sel ->
+            state.feed?.following?.firstOrNull { it.handle.equals(sel.handle, ignoreCase = true) }
+        }
 
+        if (!twoPane && selectedFriend != null) {
+            BackHandler(onBack = onCloseFriend)
+            FriendDetailView(
+                friend = selectedFriend,
+                state = state,
+                followRecord = matchedFollow,
+                onBack = onCloseFriend,
+                onCompare = { p -> onCompareTaste(selectedFriend.handle, p) },
+                onOpenEntity = onOpenEntity,
+                onFollow = onFollowActor?.let { cb -> { cb(selectedFriend.handle) } },
+                onUnfollow = onUnfollowActor?.let { cb ->
+                    matchedFollow?.followId?.takeIf { it.isNotBlank() }?.let { fid -> { cb(fid) } }
+                },
+            )
+            return@BoxWithConstraints
+        }
+
+        if (twoPane) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(0.45f).fillMaxSize()) {
+                    FriendsListPaneContent(
+                        state = state,
+                        serverOrigin = serverOrigin,
+                        followInput = followInput,
+                        onFollowInputChange = { followInput = it },
+                        listState = listState,
+                        onRefresh = onRefresh,
+                        onOpenFriend = onOpenFriend,
+                        onOpenEntity = onOpenEntity,
+                        onOpenUrl = onOpenUrl,
+                        onFollowActor = onFollowActor,
+                        onApproveFollowRequest = onApproveFollowRequest,
+                        onRejectFollowRequest = onRejectFollowRequest,
+                    )
+                }
+                Box(modifier = Modifier.weight(0.55f).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    if (selectedFriend != null) {
+                        FriendDetailView(
+                            friend = selectedFriend,
+                            state = state,
+                            followRecord = matchedFollow,
+                            onBack = onCloseFriend,
+                            onCompare = { p -> onCompareTaste(selectedFriend.handle, p) },
+                            onOpenEntity = onOpenEntity,
+                            onFollow = onFollowActor?.let { cb -> { cb(selectedFriend.handle) } },
+                            onUnfollow = onUnfollowActor?.let { cb ->
+                                matchedFollow?.followId?.takeIf { it.isNotBlank() }?.let { fid -> { cb(fid) } }
+                            },
+                        )
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                            Surface(
+                                shape = FediColors.PanelShape,
+                                color = FediColors.Surface,
+                                border = FediColors.PanelBorder,
+                            ) {
+                                Text(
+                                    text = "Select a friend or taste neighbor to compare listening habits and top artists.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = FediColors.Muted,
+                                    modifier = Modifier.padding(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return@BoxWithConstraints
+        }
+
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            FriendsListPaneContent(
+                state = state,
+                serverOrigin = serverOrigin,
+                followInput = followInput,
+                onFollowInputChange = { followInput = it },
+                listState = listState,
+                onRefresh = onRefresh,
+                onOpenFriend = onOpenFriend,
+                onOpenEntity = onOpenEntity,
+                onOpenUrl = onOpenUrl,
+                onFollowActor = onFollowActor,
+                onApproveFollowRequest = onApproveFollowRequest,
+                onRejectFollowRequest = onRejectFollowRequest,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FriendsListPaneContent(
+    state: FriendsUiState,
+    serverOrigin: String,
+    followInput: String,
+    onFollowInputChange: (String) -> Unit,
+    listState: LazyListState,
+    onRefresh: () -> Unit,
+    onOpenFriend: (FollowingActorDto) -> Unit,
+    onOpenEntity: (EntityLookupTarget) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onFollowActor: ((String) -> Unit)?,
+    onApproveFollowRequest: ((String) -> Unit)?,
+    onRejectFollowRequest: ((String) -> Unit)?,
+) {
+    val setFollowInput = onFollowInputChange
     Box(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp),
@@ -136,7 +250,124 @@ fun FriendsScreen(
                     }
                 }
             } else if (feed != null) {
-                if (feed.pendingRequestsCount > 0) {
+                if (onFollowActor != null) {
+                    item("follow_by_handle") {
+                        Surface(
+                            shape = FediColors.PanelShape,
+                            color = FediColors.Surface,
+                            border = FediColors.PanelBorder,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = followInput,
+                                    onValueChange = setFollowInput,
+                                    placeholder = { Text("@user@domain") },
+                                    singleLine = true,
+                                    colors = fediTextFieldColors(),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = {
+                                        val target = followInput.trim()
+                                        if (target.isNotEmpty()) {
+                                            onFollowActor(target)
+                                            setFollowInput("")
+                                        }
+                                    },
+                                    enabled = followInput.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = FediColors.Accent,
+                                        contentColor = FediColors.AccentInk,
+                                    ),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Follow")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (feed.pendingRequests.isNotEmpty() && onApproveFollowRequest != null && onRejectFollowRequest != null) {
+                    item("hdr_pending_reqs") {
+                        Text(
+                            text = "FOLLOW REQUESTS (${feed.pendingRequests.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = FediColors.Gold,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                    items(feed.pendingRequests, key = { "req_${it.followId}_${it.handle}" }) { req ->
+                        Surface(
+                            shape = FediColors.PanelShape,
+                            color = FediColors.GoldContainer,
+                            border = BorderStroke(1.dp, FediColors.Gold.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    FriendAvatar(avatarUrl = req.avatarUrl, fallback = req.displayName.ifBlank { req.handle })
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = req.displayName.ifBlank { req.handle },
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = req.handle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = FediColors.Muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(
+                                        onClick = { onApproveFollowRequest(req.followId) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = FediColors.Accent,
+                                            contentColor = FediColors.AccentInk,
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp),
+                                    ) {
+                                        Text("Approve")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onRejectFollowRequest(req.followId) },
+                                        border = BorderStroke(1.dp, FediColors.ControlBorder),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp),
+                                    ) {
+                                        Text("Reject")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (feed.pendingRequestsCount > 0) {
                     item("follow_requests") {
                         Surface(
                             shape = FediColors.PanelShape,
@@ -326,9 +557,12 @@ fun FriendsScreen(
 private fun FriendDetailView(
     friend: FollowingActorDto,
     state: FriendsUiState,
+    followRecord: FollowingActorDto? = null,
     onBack: () -> Unit,
     onCompare: (String) -> Unit,
     onOpenEntity: (EntityLookupTarget) -> Unit,
+    onFollow: (() -> Unit)? = null,
+    onUnfollow: (() -> Unit)? = null,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -346,6 +580,35 @@ private fun FriendDetailView(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(friend.displayName.ifBlank { friend.handle }, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(friend.handle, style = MaterialTheme.typography.bodySmall, color = FediColors.Muted)
+                }
+            }
+        }
+
+        if (onFollow != null || onUnfollow != null) {
+            item("friend_follow_action") {
+                if (followRecord != null && onUnfollow != null) {
+                    OutlinedButton(
+                        onClick = onUnfollow,
+                        border = BorderStroke(1.dp, FediColors.ControlBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text(if (followRecord.state == "pending") "Cancel follow request" else "Unfollow")
+                    }
+                } else if (followRecord == null && onFollow != null) {
+                    Button(
+                        onClick = onFollow,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = FediColors.Accent,
+                            contentColor = FediColors.AccentInk,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text("Follow ${friend.handle}")
+                    }
                 }
             }
         }
