@@ -2,6 +2,7 @@ package app.fediscrobble.android
 
 import android.content.Context
 import android.content.Intent
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
@@ -24,6 +25,7 @@ import app.fediscrobble.android.ui.MainViewModel
 import app.fediscrobble.android.ui.widget.FediScrobbleWidgetActionReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -348,6 +350,7 @@ class PendingLoveSyncAndEntryPointsTest {
     fun `MainViewModel toggleNowPlayingLove and toggleSpinLove keep optimistic state offline and expose pendingLoveKeys`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
+        var vmJob: Job? = null
         try {
             val container = buildContainer()
             // Enqueue error for initial refreshHome launched in MainViewModel init
@@ -357,6 +360,7 @@ class PendingLoveSyncAndEntryPointsTest {
                 isNotificationAccessGranted = { true },
                 isBatteryUnrestrictedProvider = { true },
             )
+            vmJob = vm.viewModelScope.coroutineContext[Job]
             advanceUntilIdle()
 
             // Set active track & cached spin
@@ -417,6 +421,12 @@ class PendingLoveSyncAndEntryPointsTest {
             assertEquals(2, vm.pendingLoveCount.value)
             assertTrue(TrackLoveKey.of("Velvet Static", "Glass Coastline") in vm.pendingLoveKeys.value)
         } finally {
+            vmJob?.cancel()
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (vmJob != null && !vmJob.isCompleted && System.currentTimeMillis() < deadline) {
+                advanceUntilIdle()
+                Thread.sleep(10)
+            }
             Dispatchers.resetMain()
         }
     }
