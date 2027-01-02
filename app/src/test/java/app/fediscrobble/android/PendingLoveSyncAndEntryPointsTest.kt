@@ -2,6 +2,10 @@ package app.fediscrobble.android
 
 import android.content.Context
 import android.content.Intent
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
@@ -24,6 +28,7 @@ import app.fediscrobble.android.ui.MainViewModel
 import app.fediscrobble.android.ui.widget.FediScrobbleWidgetActionReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -348,15 +353,24 @@ class PendingLoveSyncAndEntryPointsTest {
     fun `MainViewModel toggleNowPlayingLove and toggleSpinLove keep optimistic state offline and expose pendingLoveKeys`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
+        val store = ViewModelStore()
+        var vmJob: Job? = null
         try {
             val container = buildContainer()
             // Enqueue error for initial refreshHome launched in MainViewModel init
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
-            val vm = MainViewModel(
-                container = container,
-                isNotificationAccessGranted = { true },
-                isBatteryUnrestrictedProvider = { true },
-            )
+            val factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return MainViewModel(
+                        container = container,
+                        isNotificationAccessGranted = { true },
+                        isBatteryUnrestrictedProvider = { true },
+                    ) as T
+                }
+            }
+            val vm = ViewModelProvider(store, factory)[MainViewModel::class.java]
+            vmJob = vm.viewModelScope.coroutineContext[Job]
             advanceUntilIdle()
 
             // Set active track & cached spin
@@ -417,6 +431,20 @@ class PendingLoveSyncAndEntryPointsTest {
             assertEquals(2, vm.pendingLoveCount.value)
             assertTrue(TrackLoveKey.of("Velvet Static", "Glass Coastline") in vm.pendingLoveKeys.value)
         } finally {
+            store.clear()
+            advanceUntilIdle()
+            val job = vmJob
+            if (job != null) {
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) {
+                        while (!job.isCompleted) {
+                            delay(10)
+                            advanceUntilIdle()
+                        }
+                    }
+                }
+            }
+            advanceUntilIdle()
             Dispatchers.resetMain()
         }
     }
