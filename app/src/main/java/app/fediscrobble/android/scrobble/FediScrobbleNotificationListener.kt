@@ -95,13 +95,16 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
 
     private var sessionManager: MediaSessionManager? = null
     @Volatile
-    private var latestSettings = AppSettings()
+    internal var latestSettings = AppSettings()
+        private set
     @Volatile
     private var latestSimpleRules: List<SimpleTagRuleEntity> = emptyList()
     @Volatile
     private var latestRegexRules: List<RegexTagRuleEntity> = emptyList()
     @Volatile
     private var latestBlocklist: List<BlocklistEntryEntity> = emptyList()
+    @Volatile
+    private var latestFirstArtistExceptionHashes: Set<Long> = emptySet()
     @Volatile
     private var latestPendingCount: Int = 0
     @Volatile
@@ -155,6 +158,13 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         scope.launch {
             container.database.regexTagRuleDao().observeAll().collect { rules ->
                 latestRegexRules = rules
+            }
+        }
+        scope.launch {
+            container.database.firstArtistExceptionDao().observeAll().collect { entries ->
+                latestFirstArtistExceptionHashes = FirstArtistExtractor.buildExceptionHashSet(
+                    entries.map { it.artist }
+                )
             }
         }
         scope.launch {
@@ -256,8 +266,9 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         val simpleSnapshot = latestSimpleRules
         val regexSnapshot = latestRegexRules
         val blocklistSnapshot = latestBlocklist
+        val firstArtistExceptionHashesSnapshot = latestFirstArtistExceptionHashes
         scope.launch(Dispatchers.IO) {
-            val pipelineResult = TagRuleEngine.applyPipelineDetailed(
+            val pipelineResult = TagRuleEngine.applyPipelineWithTrace(
                 artist = recognized.artist,
                 track = recognized.track,
                 album = recognized.album,
@@ -266,8 +277,11 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
                 cleanSpotifySmartShuffle = false,
                 regexRules = regexSnapshot,
                 simpleRules = simpleSnapshot,
+                extractFirstArtistPackages = settings.extractFirstArtistPackages,
+                firstArtistExceptionHashes = firstArtistExceptionHashesSnapshot,
             )
-            val cleaned = pipelineResult.cleaned
+            if (pipelineResult.blockMatch != null) return@launch
+            val cleaned = pipelineResult.metadata
             if (cleaned.artist.isBlank() || cleaned.track.isBlank()) return@launch
 
             val blocked = BlocklistEngine.findMatch(
@@ -538,8 +552,10 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
             val effects = container.tracker.updatePlayback(null, false, 0L, config)
             handleEffects(effects)
             container.playbackMuteGuard.onPlaybackEvaluated(null, isPlaying = false, shouldMute = false)
-            container.setNowPlayingLoved(false)
-            lastTrackedIdentityForLove = null
+            if (lastTrackedIdentityForLove != null) {
+                container.setNowPlayingLoved(false)
+                lastTrackedIdentityForLove = null
+            }
             lastSkippedIdentity = null
             updateOngoingNotification()
             stopTicker()
@@ -685,6 +701,8 @@ class FediScrobbleNotificationListener : NotificationListenerService() {
         maxDelaySeconds = latestSettings.maxDelaySeconds,
         cleanYouTubeTags = latestSettings.cleanYouTubeTags,
         cleanSpotifySmartShuffle = latestSettings.cleanSpotifySmartShuffle,
+        extractFirstArtistPackages = latestSettings.extractFirstArtistPackages,
+        firstArtistExceptionHashes = latestFirstArtistExceptionHashes,
         simpleRules = latestSimpleRules,
         regexRules = latestRegexRules,
         blocklistEntries = latestBlocklist,

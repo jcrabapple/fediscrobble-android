@@ -331,6 +331,7 @@ internal fun FediScrobbleRoot(
     val pendingScrobbles by viewModel.pendingScrobbles.collectAsState()
     val simpleTagRules by viewModel.simpleTagRules.collectAsState()
     val regexTagRules by viewModel.regexTagRules.collectAsState()
+    val firstArtistExceptions by viewModel.firstArtistExceptions.collectAsState()
     val blocklistEntries by viewModel.blocklistEntries.collectAsState()
     val localLogEntries by viewModel.localLogEntries.collectAsState()
     val localLogCount by viewModel.localLogCount.collectAsState()
@@ -653,7 +654,7 @@ internal fun FediScrobbleRoot(
                         enabled = enabled,
                     )
                 },
-                onSaveRegexRuleExtended = { existingId, name, pattern, replacement, track, artist, album, albumArtist, extractMode, extractSourceField, cs, pkg, enabled, fetchAlbum ->
+                onSaveRegexRuleExtended = { existingId, name, pattern, replacement, track, artist, album, albumArtist, extractMode, extractSourceField, blockAction, cs, pkg, enabled, fetchAlbum ->
                     viewModel.saveRegexTagRule(
                         existingId = existingId,
                         name = name,
@@ -668,6 +669,7 @@ internal fun FediScrobbleRoot(
                         applyToAlbumArtist = albumArtist,
                         extractMode = extractMode,
                         extractSourceField = extractSourceField,
+                        blockAction = blockAction,
                         fetchAlbum = fetchAlbum,
                     )
                 },
@@ -677,6 +679,11 @@ internal fun FediScrobbleRoot(
                 onExportJson = { exportRulesLauncher.launch("fediscrobble-tag-rules.json") },
                 onImportJson = { importRulesLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
                 onSyncWithServer = viewModel::syncEditRulesWithServer,
+                extractFirstArtistPackages = settings.extractFirstArtistPackages,
+                firstArtistExceptions = firstArtistExceptions,
+                onToggleFirstArtistPackage = viewModel::setExtractFirstArtistPackageEnabled,
+                onAddFirstArtistException = viewModel::addFirstArtistException,
+                onDeleteFirstArtistException = viewModel::deleteFirstArtistException,
             )
         }
 

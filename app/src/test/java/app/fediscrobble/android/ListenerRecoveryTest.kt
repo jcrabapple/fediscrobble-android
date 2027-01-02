@@ -13,11 +13,8 @@ import app.fediscrobble.android.data.local.AppDatabase
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.ListenerRecoveryHelper
 import app.fediscrobble.android.scrobble.ListenerStateBus
-import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.MainViewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -72,18 +69,26 @@ class ListenerRecoveryTest {
         database.close()
     }
 
+    private fun newContainer(): AppContainer = AppContainer(
+        context = context,
+        database = database,
+        tokenStore = FakeTokenStore(context),
+        enqueueSyncOverride = {},
+    )
+
     private fun newViewModel(
         isNotificationAccessGranted: () -> Boolean,
         isBatteryUnrestrictedProvider: () -> Boolean,
         requestRebindAction: () -> Boolean,
         clockMs: () -> Long,
     ): MainViewModel {
+        val container = newContainer()
         val store = ViewModelStore()
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 return MainViewModel(
-                    container = newContainer(),
+                    container = container,
                     isNotificationAccessGranted = isNotificationAccessGranted,
                     isBatteryUnrestrictedProvider = isBatteryUnrestrictedProvider,
                     requestRebindAction = requestRebindAction,
@@ -96,13 +101,6 @@ class ListenerRecoveryTest {
         createdViewModels.add(vm)
         return vm
     }
-
-    private fun newContainer(): AppContainer = AppContainer(
-        context = context,
-        database = database,
-        tokenStore = FakeTokenStore(context),
-        enqueueSyncOverride = {},
-    )
 
     @Test
     fun `dontKillMyAppSlug maps known OEM manufacturers and aliases`() {

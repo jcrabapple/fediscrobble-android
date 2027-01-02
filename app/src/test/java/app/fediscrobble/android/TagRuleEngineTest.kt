@@ -258,6 +258,7 @@ class TagRuleEngineTest {
                     replacement = preset.replacement,
                     extractMode = preset.extractMode,
                     extractSourceField = preset.extractSourceField,
+                    blockAction = preset.blockAction,
                 ),
             )
         }
@@ -341,5 +342,155 @@ class TagRuleEngineTest {
             simpleRules = emptyList(),
         )
         assertFalse(unmatched.fetchAlbumRequested)
+    }
+
+    @Test
+    fun `blocking regex rules evaluate in orderIndex order, short-circuit on match, and honor field and package filters`() {
+        val cleanupRule = RegexTagRuleEntity(
+            id = 1,
+            name = "Strip Karaoke Tag",
+            pattern = """\s*\(Karaoke\)""",
+            replacement = "",
+            applyToTrack = true,
+            orderIndex = 0,
+            enabled = true,
+        )
+        val blockRule = RegexTagRuleEntity(
+            id = 2,
+            name = "Mute karaoke & rain",
+            pattern = """(?i)\b(karaoke|white noise|rain sounds)\b""",
+            replacement = "",
+            applyToTrack = true,
+            applyToAlbum = true,
+            orderIndex = 1,
+            enabled = true,
+            blockAction = TagRuleEngine.BLOCK_ACTION_MUTE_PLAYBACK,
+        )
+
+        // Cleanup runs first (orderIndex 0), removing "(Karaoke)", so blockRule (orderIndex 1) does not match
+        val cleanupBeforeBlock = TagRuleEngine.applyPipelineWithTrace(
+            artist = "Queen",
+            track = "Bohemian Rhapsody (Karaoke)",
+            album = "A Night at the Opera",
+            packageName = "com.spotify.music",
+            regexRules = listOf(cleanupRule, blockRule),
+        )
+        assertEquals(null, cleanupBeforeBlock.blockMatch)
+        assertEquals("Bohemian Rhapsody", cleanupBeforeBlock.metadata.track)
+
+        // Reordering blockRule above cleanupRule short-circuits before cleanup runs
+        val blockBeforeCleanup = TagRuleEngine.applyPipelineWithTrace(
+            artist = "Queen",
+            track = "Bohemian Rhapsody (Karaoke)",
+            album = "A Night at the Opera",
+            packageName = "com.spotify.music",
+            regexRules = listOf(
+                blockRule.copy(orderIndex = 0),
+                cleanupRule.copy(orderIndex = 1),
+            ),
+        )
+        assertEquals(TagRuleEngine.BLOCK_ACTION_MUTE_PLAYBACK, blockBeforeCleanup.blockMatch?.action)
+        assertEquals("Mute karaoke & rain", blockBeforeCleanup.blockMatch?.ruleName)
+        assertEquals("Bohemian Rhapsody (Karaoke)", blockBeforeCleanup.metadata.track)
+
+        // Album field match triggers block action
+        val albumMatch = TagRuleEngine.applyPipelineWithTrace(
+            artist = "Sleep Co",
+            track = "Track 01",
+            album = "Gentle Rain Sounds",
+            packageName = "com.spotify.music",
+            regexRules = listOf(blockRule),
+        )
+        assertEquals(TagRuleEngine.BLOCK_ACTION_MUTE_PLAYBACK, albumMatch.blockMatch?.action)
+
+        // Package-scoped blocking rule only matches that player
+        val spotifyOnlyBlock = blockRule.copy(packageFilter = "com.spotify.music")
+        assertEquals(
+            null,
+            TagRuleEngine.applyPipelineWithTrace(
+                artist = "Sleep Co",
+                track = "Rain Sounds",
+                album = "",
+                packageName = "com.bandcamp.android",
+                regexRules = listOf(spotifyOnlyBlock),
+            ).blockMatch,
+        )
+    }
+
+    @Test
+    fun `validateRegexRule validates blocking rules with ReDoS guard while skipping replacement checks`() {
+        // Replacement containing invalid group ref is ignored in block mode
+        assertEquals(
+            RegexValidationResult.Valid,
+            TagRuleEngine.validateRegexRule(
+                pattern = """(?i)\b(karaoke|white noise|rain sounds)\b""",
+                replacement = "$99",
+                blockAction = TagRuleEngine.BLOCK_ACTION_MUTE_PLAYBACK,
+            ),
+        )
+        // Unsafe ReDoS pattern is still rejected in block mode
+        assertTrue(
+            TagRuleEngine.validateRegexRule(
+                pattern = "(a+)+",
+                replacement = "",
+                blockAction = TagRuleEngine.BLOCK_ACTION_SKIP_TRACK,
+            ) is RegexValidationResult.Invalid
+        )
+        // Invalid blockAction value is rejected
+        assertTrue(
+            TagRuleEngine.validateRegexRule(
+                pattern = "karaoke",
+                replacement = "",
+                blockAction = "destroy_speaker",
+            ) is RegexValidationResult.Invalid
+        )
+    }
+
+    @Test
+    fun `JSON export and import preserves block_action and imports legacy JSON without block_action as non-blocking`() {
+        val rules = listOf(
+            RegexTagRuleEntity(
+                id = 1,
+                name = "Mute rain",
+                pattern = """(?i)\b(rain sounds|white noise)\b""",
+                replacement = "",
+                applyToTrack = true,
+                applyToAlbum = true,
+                packageFilter = "com.spotify.music",
+                enabled = true,
+                orderIndex = 0,
+                blockAction = TagRuleEngine.BLOCK_ACTION_MUTE_PLAYBACK,
+            )
+        )
+        val exported = TagRulesCodec.exportToJson(emptyList(), rules)
+        assertTrue(exported.contains("\"block_action\": \"mute_playback\""))
+
+        val imported = TagRulesCodec.importFromJson(exported)
+        assertEquals(0, imported.skippedInvalidCount)
+        assertEquals(1, imported.regexRules.size)
+        assertEquals(TagRuleEngine.BLOCK_ACTION_MUTE_PLAYBACK, imported.regexRules.first().blockAction)
+        assertEquals("com.spotify.music", imported.regexRules.first().packageFilter)
+        assertTrue(imported.regexRules.first().applyToAlbum)
+
+        // Legacy JSON without block_action imports cleanly as non-blocking (null)
+        val legacyJson = """
+            {
+              "version": 1,
+              "simple_rules": [],
+              "regex_rules": [
+                {
+                  "name": "Legacy cleanup",
+                  "pattern": "\\(Remastered\\)",
+                  "replacement": "",
+                  "apply_to_track": true,
+                  "order_index": 0
+                }
+              ]
+            }
+        """.trimIndent()
+        val legacyImported = TagRulesCodec.importFromJson(legacyJson)
+        assertEquals(0, legacyImported.skippedInvalidCount)
+        assertEquals(1, legacyImported.regexRules.size)
+        assertEquals(null, legacyImported.regexRules.first().blockAction)
     }
 }

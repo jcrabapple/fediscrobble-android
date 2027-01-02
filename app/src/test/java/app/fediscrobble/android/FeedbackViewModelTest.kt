@@ -75,6 +75,7 @@ class FeedbackViewModelTest {
         }
         server = MockWebServer()
         server.start()
+        setPathDispatcher { MockResponse().setResponseCode(200).setBody("""{"ok":true}""") }
         api = FediScrobbleApi(allowCleartextLocalhost = true)
 
         val origin = server.url("/").toString().trimEnd('/')
@@ -97,12 +98,12 @@ class FeedbackViewModelTest {
         viewModelStores.forEach { it.clear() }
         viewModelStores.clear()
         createdViewModels.clear()
+        server.shutdown()
         runBlocking {
             withTimeout(5_000) {
                 jobs.forEach { it.join() }
             }
         }
-        server.shutdown()
         database.close()
         Dispatchers.resetMain()
         mainExecutor.shutdownNow()

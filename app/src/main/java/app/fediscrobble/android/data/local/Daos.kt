@@ -417,6 +417,35 @@ interface PendingLoveDao {
 }
 
 @Dao
+interface FirstArtistExceptionDao {
+    @Query("SELECT * FROM first_artist_exceptions ORDER BY artist COLLATE NOCASE ASC, id ASC")
+    fun observeAll(): Flow<List<FirstArtistExceptionEntity>>
+
+    @Query("SELECT * FROM first_artist_exceptions ORDER BY artist COLLATE NOCASE ASC, id ASC")
+    suspend fun listAll(): List<FirstArtistExceptionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: FirstArtistExceptionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entries: List<FirstArtistExceptionEntity>)
+
+    @Query("DELETE FROM first_artist_exceptions WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM first_artist_exceptions")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(entries: List<FirstArtistExceptionEntity>) {
+        clearAll()
+        if (entries.isNotEmpty()) {
+            upsertAll(entries)
+        }
+    }
+}
+
+@Dao
 interface AlbumCacheDao {
     @Query(
         "SELECT * FROM album_cache " +

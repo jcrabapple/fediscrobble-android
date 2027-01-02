@@ -4,14 +4,13 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import app.fediscrobble.android.data.local.AlbumCacheEntity
 import app.fediscrobble.android.data.local.AppDatabase
+import app.fediscrobble.android.data.local.FirstArtistExceptionEntity
 import app.fediscrobble.android.data.local.PendingLoveEntity
+import app.fediscrobble.android.scrobble.FirstArtistExtractor
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,7 +21,7 @@ import java.io.File
 class Migration8To9Test {
 
     @Test
-    fun `MIGRATION_8_9 preserves v8 rows, adds fetchAlbum columns defaulting to false, and creates album_cache table`() = runTest {
+    fun `MIGRATION_8_9 preserves v8 rows, creates first_artist_exceptions table with unique index, and supports upsert and delete`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "migration_8_9_${System.nanoTime()}.db"
         val dbFile: File = context.getDatabasePath(dbName)
@@ -85,10 +84,10 @@ class Migration8To9Test {
         )
 
         sqlite.execSQL(
-            "INSERT INTO pending_scrobbles (artist, track, album, durationMs, listenedAtEpochSec, visibilityOverride, sourcePackage, attempts, lastError, createdAtMs) VALUES ('Radiohead', 'Let Down', '', 299000, 1700000000, NULL, 'com.spotify.music', 0, NULL, 1700000000000)"
+            "INSERT INTO pending_scrobbles (artist, track, album, durationMs, listenedAtEpochSec, visibilityOverride, sourcePackage, attempts, lastError, createdAtMs) VALUES ('Boards of Canada', 'Roygbiv', 'MHTRTC', 151000, 1700000000, NULL, 'com.spotify.music', 0, NULL, 1700000000000)"
         )
         sqlite.execSQL(
-            "INSERT INTO regex_tag_rules (name, pattern, replacement, applyToTrack, applyToArtist, applyToAlbum, caseSensitive, packageFilter, enabled, orderIndex, updatedAtMs) VALUES ('Strip Remaster', '\\\\(Remastered\\\\)', '', 1, 0, 0, 0, NULL, 1, 0, 1700000000000)"
+            "INSERT INTO pending_loves (normalizedArtist, normalizedTrack, artist, track, album, recordingMsid, loved, attempts, lastError, updatedAtMs, visibilityOverride) VALUES ('boards of canada', 'roygbiv', 'Boards of Canada', 'Roygbiv', 'MHTRTC', 'msid-1', 1, 0, NULL, 1700000000000, 'followers')"
         )
         sqlite.version = 8
         sqlite.close()
@@ -103,6 +102,8 @@ class Migration8To9Test {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
+                AppDatabase.MIGRATION_10_11,
             )
             .allowMainThreadQueries()
             .build()
@@ -110,34 +111,43 @@ class Migration8To9Test {
         try {
             val scrobbles = migratedDb.pendingScrobbleDao().listEligibleOldest(limit = 10)
             assertEquals(1, scrobbles.size)
-            assertEquals("Let Down", scrobbles.first().track)
-            assertFalse(scrobbles.first().fetchAlbum)
+            assertEquals("Roygbiv", scrobbles.first().track)
 
-            val rules = migratedDb.regexTagRuleDao().listAll()
-            assertEquals(1, rules.size)
-            assertEquals("Strip Remaster", rules.first().name)
-            assertFalse(rules.first().fetchAlbum)
+            val love = migratedDb.pendingLoveDao().getByNormalizedKey("boards of canada", "roygbiv")
+            assertEquals("followers", love?.visibilityOverride)
 
-            val cacheDao = migratedDb.albumCacheDao()
-            cacheDao.upsert(
-                AlbumCacheEntity(
-                    normalizedArtist = "radiohead",
-                    normalizedTrack = "let down",
-                    album = "OK Computer",
-                    albumArtist = "Radiohead",
-                    releaseMbid = "mbid-ok-computer",
-                    hit = true,
-                    source = AlbumCacheEntity.SOURCE_MUSICBRAINZ,
-                    updatedAtMs = 1_000L,
-                    expiresAtMs = 2_000L,
+            val dao = migratedDb.firstArtistExceptionDao()
+            val norm = FirstArtistExtractor.normalizeForAllowlist("Nova & The Asteroids")
+            dao.upsert(
+                FirstArtistExceptionEntity(
+                    artist = "Nova & The Asteroids",
+                    normalizedArtist = norm,
+                    createdAtMs = 1_000L,
                 )
             )
-            assertEquals(1, cacheDao.observeCount().first())
-            val cached = cacheDao.get("radiohead", "let down")
-            assertNotNull(cached)
-            assertEquals("OK Computer", cached!!.album)
-            assertTrue(cached.hit)
-            assertEquals("mbid-ok-computer", cached.releaseMbid)
+            // Upserting normalized duplicate coalesces on unique index
+            dao.upsert(
+                FirstArtistExceptionEntity(
+                    artist = "Nova and The Asteroids",
+                    normalizedArtist = norm,
+                    createdAtMs = 2_000L,
+                )
+            )
+
+            val all = dao.observeAll().first()
+            assertEquals(1, all.size)
+            assertEquals("Nova and The Asteroids", all.first().artist)
+
+            dao.deleteById(all.first().id)
+            assertTrue(dao.listAll().isEmpty())
+
+            val indexNames = mutableListOf<String>()
+            migratedDb.openHelper.readableDatabase.query(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'first_artist_exceptions'"
+            ).use { cursor ->
+                while (cursor.moveToNext()) indexNames.add(cursor.getString(0))
+            }
+            assertTrue(indexNames.contains(FirstArtistExceptionEntity.INDEX_UNIQUE_NORMALIZED_ARTIST))
         } finally {
             migratedDb.close()
             context.deleteDatabase(dbName)

@@ -18,9 +18,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LocalScrobbleLogEntity::class,
         WidgetConfigEntity::class,
         PendingLoveEntity::class,
+        FirstArtistExceptionEntity::class,
         AlbumCacheEntity::class,
     ],
-    version = 9,
+    version = 11,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -33,6 +34,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun blocklistDao(): BlocklistDao
     abstract fun localScrobbleLogDao(): LocalScrobbleLogDao
     abstract fun widgetConfigDao(): WidgetConfigDao
+    abstract fun firstArtistExceptionDao(): FirstArtistExceptionDao
     abstract fun albumCacheDao(): AlbumCacheDao
 
     companion object {
@@ -261,6 +263,33 @@ abstract class AppDatabase : RoomDatabase() {
 
         val MIGRATION_8_9: Migration = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `first_artist_exceptions` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `normalizedArtist` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS `${FirstArtistExceptionEntity.INDEX_UNIQUE_NORMALIZED_ARTIST}`
+                    ON `first_artist_exceptions` (`normalizedArtist`)
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_9_10: Migration = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `regex_tag_rules` ADD COLUMN `blockAction` TEXT")
+            }
+        }
+
+        val MIGRATION_10_11: Migration = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `regex_tag_rules` ADD COLUMN `fetchAlbum` INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE `pending_scrobbles` ADD COLUMN `fetchAlbum` INTEGER NOT NULL DEFAULT 0")
                 db.execSQL(
@@ -296,6 +325,8 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_6_7,
                 MIGRATION_7_8,
                 MIGRATION_8_9,
+                MIGRATION_9_10,
+                MIGRATION_10_11,
             )
             .build()
     }

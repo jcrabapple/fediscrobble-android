@@ -5,14 +5,17 @@ import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.RestorableSettings
 import app.fediscrobble.android.data.SettingsRepository
 import app.fediscrobble.android.data.local.BlocklistEntryEntity
+import app.fediscrobble.android.data.local.FirstArtistExceptionEntity
 import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import app.fediscrobble.android.data.remote.FediScrobbleApi
 import app.fediscrobble.android.scrobble.BlocklistEngine
+import app.fediscrobble.android.scrobble.FirstArtistExtractor
 import app.fediscrobble.android.scrobble.RecognitionCatalog
 import app.fediscrobble.android.scrobble.RegexTagRuleBackup
 import app.fediscrobble.android.scrobble.SimpleTagRuleBackup
+import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.scrobble.TagRulesCodec
 import app.fediscrobble.android.scrobble.TagRulesCodec.toBackup
 import kotlinx.serialization.SerialName
@@ -28,6 +31,7 @@ data class AppBackupPayload(
     @SerialName("simple_rules") val simpleRules: List<SimpleTagRuleBackup> = emptyList(),
     @SerialName("regex_rules") val regexRules: List<RegexTagRuleBackup> = emptyList(),
     @SerialName("blocklist_entries") val blocklistEntries: List<BlocklistEntryBackup> = emptyList(),
+    @SerialName("first_artist_exceptions") val firstArtistExceptions: List<String> = emptyList(),
 ) {
     companion object {
         const val CURRENT_VERSION = 1
@@ -49,6 +53,7 @@ data class BackupSettingsDto(
     @SerialName("max_delay_seconds") val maxDelaySeconds: Int = AppSettings.DEFAULT_MAX_DELAY_SECONDS,
     @SerialName("clean_youtube_tags") val cleanYouTubeTags: Boolean = true,
     @SerialName("clean_spotify_smart_shuffle") val cleanSpotifySmartShuffle: Boolean = true,
+    @SerialName("extract_first_artist_packages") val extractFirstArtistPackages: List<String> = emptyList(),
     @SerialName("scrobble_spotify_non_music") val scrobbleSpotifyNonMusic: Boolean = false,
     @SerialName("scrobble_remote_playback") val scrobbleRemotePlayback: Boolean = false,
     @SerialName("auto_fetch_missing_album") val autoFetchMissingAlbum: Boolean = false,
@@ -102,6 +107,7 @@ data class AppBackupImportResult(
     val simpleRules: List<SimpleTagRuleEntity>,
     val regexRules: List<RegexTagRuleEntity>,
     val blocklistEntries: List<BlocklistEntryEntity>,
+    val firstArtistExceptions: List<FirstArtistExceptionEntity> = emptyList(),
     val skippedInvalidCount: Int,
 )
 
@@ -120,6 +126,7 @@ object AppBackupCodec {
         simpleRules: List<SimpleTagRuleEntity>,
         regexRules: List<RegexTagRuleEntity>,
         blocklistEntries: List<BlocklistEntryEntity>,
+        firstArtistExceptions: List<FirstArtistExceptionEntity> = emptyList(),
         nowMs: Long = System.currentTimeMillis(),
     ): String {
         val payload = AppBackupPayload(
@@ -141,6 +148,7 @@ object AppBackupCodec {
                 ),
                 cleanYouTubeTags = settings.cleanYouTubeTags,
                 cleanSpotifySmartShuffle = settings.cleanSpotifySmartShuffle,
+                extractFirstArtistPackages = settings.extractFirstArtistPackages.sorted(),
                 scrobbleSpotifyNonMusic = settings.scrobbleSpotifyNonMusic,
                 scrobbleRemotePlayback = settings.scrobbleRemotePlayback,
                 autoFetchMissingAlbum = settings.autoFetchMissingAlbum,
@@ -189,6 +197,10 @@ object AppBackupCodec {
                     enabled = it.enabled,
                 )
             },
+            firstArtistExceptions = firstArtistExceptions
+                .map { it.artist.trim() }
+                .filter { it.isNotEmpty() }
+                .sortedWith(String.CASE_INSENSITIVE_ORDER),
         )
         return json.encodeToString(AppBackupPayload.serializer(), payload)
     }
@@ -255,6 +267,28 @@ object AppBackupCodec {
             blocklist += entry
         }
 
+        val exceptions = mutableListOf<FirstArtistExceptionEntity>()
+        val seenExceptionKeys = HashSet<String>()
+        for (rawArtist in payload.firstArtistExceptions) {
+            val trimmed = rawArtist.trim()
+            if (trimmed.isEmpty() || trimmed.length > TagRuleEngine.MAX_FIELD_LENGTH) {
+                skipped++
+                continue
+            }
+            val normalized = FirstArtistExtractor.normalizeForAllowlist(trimmed)
+            if (normalized.isEmpty()) {
+                skipped++
+                continue
+            }
+            if (seenExceptionKeys.add(normalized)) {
+                exceptions += FirstArtistExceptionEntity(
+                    artist = trimmed,
+                    normalizedArtist = normalized,
+                    createdAtMs = nowMs,
+                )
+            }
+        }
+
         val s = payload.settings
         val normalizedServerOrigin = s.serverOrigin
             ?.trim()
@@ -285,6 +319,10 @@ object AppBackupCodec {
             ),
             cleanYouTubeTags = s.cleanYouTubeTags,
             cleanSpotifySmartShuffle = s.cleanSpotifySmartShuffle,
+            extractFirstArtistPackages = s.extractFirstArtistPackages
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet(),
             scrobbleSpotifyNonMusic = s.scrobbleSpotifyNonMusic,
             scrobbleRemotePlayback = s.scrobbleRemotePlayback,
             autoFetchMissingAlbum = s.autoFetchMissingAlbum,
@@ -321,6 +359,7 @@ object AppBackupCodec {
             simpleRules = sanitizedRules.simpleRules,
             regexRules = sanitizedRules.regexRules,
             blocklistEntries = blocklist,
+            firstArtistExceptions = exceptions,
             skippedInvalidCount = skipped,
         )
     }

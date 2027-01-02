@@ -296,6 +296,14 @@ class PendingLoveSyncAndEntryPointsTest {
         service.workerDispatcherOverride = dispatcher
         controller.create()
         advanceUntilIdle()
+        withContext(Dispatchers.Default) {
+            withTimeout(5_000L) {
+                while (!service.latestSettings.isConnected) {
+                    delay(10)
+                    advanceUntilIdle()
+                }
+            }
+        }
 
         try {
             // Auth failure -> must NOT record lastSyncedRating
@@ -310,7 +318,10 @@ class PendingLoveSyncAndEntryPointsTest {
             advanceUntilIdle()
             withContext(Dispatchers.Default) {
                 withTimeout(5_000L) {
-                    while (!settingsRepository.current().authExpired || container.nowPlayingLoved.value) {
+                    while (!settingsRepository.current().authExpired ||
+                        !service.latestSettings.authExpired ||
+                        container.nowPlayingLoved.value
+                    ) {
                         delay(10)
                         advanceUntilIdle()
                     }
@@ -322,6 +333,14 @@ class PendingLoveSyncAndEntryPointsTest {
             // Transient failure -> queues in pending_loves and DOES record lastSyncedRating
             settingsRepository.setAuthExpired(false)
             advanceUntilIdle()
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (service.latestSettings.authExpired) {
+                        delay(10)
+                        advanceUntilIdle()
+                    }
+                }
+            }
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
             service.syncPlayerRating(
                 trackIdentity = "neon harbor|midnight drive",
@@ -344,6 +363,7 @@ class PendingLoveSyncAndEntryPointsTest {
             assertEquals(1, database.pendingLoveDao().observeCount().first())
         } finally {
             controller.destroy()
+            advanceUntilIdle()
         }
     }
 
@@ -412,7 +432,9 @@ class PendingLoveSyncAndEntryPointsTest {
             advanceUntilIdle()
             withContext(Dispatchers.Default) {
                 withTimeout(5_000L) {
-                    while (createdVm.pendingLoveCount.value < 2) {
+                    while (createdVm.pendingLoveCount.value < 2 ||
+                        TrackLoveKey.of("Velvet Static", "Glass Coastline") !in createdVm.pendingLoveKeys.value
+                    ) {
                         delay(10)
                         advanceUntilIdle()
                     }

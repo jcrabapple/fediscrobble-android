@@ -123,6 +123,7 @@ data class RegexTagRuleEntity(
     @ColumnInfo(defaultValue = "'track'")
     val extractSourceField: String = "track",
     val remoteRuleId: String? = null,
+    val blockAction: String? = null, // null / "none" | "skip_scrobble" | "skip_track" | "mute_playback"
     @ColumnInfo(defaultValue = "0")
     val fetchAlbum: Boolean = false,
 )
@@ -239,6 +240,28 @@ data class PendingLoveEntity(
             "index_pending_loves_normalizedArtist_normalizedTrack"
         const val INDEX_ATTEMPTS_UPDATED_AT_ID =
             "index_pending_loves_attempts_updatedAtMs_id"
+    }
+}
+
+@Entity(
+    tableName = "first_artist_exceptions",
+    indices = [
+        Index(
+            value = ["normalizedArtist"],
+            unique = true,
+            name = FirstArtistExceptionEntity.INDEX_UNIQUE_NORMALIZED_ARTIST,
+        ),
+    ],
+)
+data class FirstArtistExceptionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val artist: String,
+    val normalizedArtist: String,
+    val createdAtMs: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        const val INDEX_UNIQUE_NORMALIZED_ARTIST =
+            "index_first_artist_exceptions_normalizedArtist"
     }
 }
 

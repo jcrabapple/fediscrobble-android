@@ -1,18 +1,32 @@
 package app.fediscrobble.android
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import app.fediscrobble.android.data.local.FirstArtistExceptionEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
+import app.fediscrobble.android.scrobble.BlocklistEngine
+import app.fediscrobble.android.scrobble.FirstArtistExtractor
 import app.fediscrobble.android.ui.DiscoveredPlayerUi
 import app.fediscrobble.android.ui.screens.TagRulesScreen
 import app.fediscrobble.android.ui.theme.FediScrobbleTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -139,6 +153,7 @@ class TagRulesScreenTest {
                     onToggleSimpleRule = { _, _ -> },
                     onDeleteSimpleRule = {},
                     onSaveRegexRule = { _, _, _, _, _, _, _, _, _, _ -> },
+                    onSaveRegexRuleExtended = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
                     onToggleRegexRule = { _, _ -> },
                     onDeleteRegexRule = {},
                     onMoveRegexRule = { _, _ -> },
@@ -153,56 +168,244 @@ class TagRulesScreenTest {
     }
 
     @Test
-    fun `RegexRuleEditorFields toggles Fetch missing album checkbox`() {
-        var fetchAlbumState = false
+    fun `RegexRuleEditorDialog toggles Fetch missing album and hides it in Block match mode`() {
+        var savedFetchAlbum: Boolean? = null
 
         composeRule.setContent {
             FediScrobbleTheme {
-                app.fediscrobble.android.ui.screens.RegexRuleEditorFields(
-                    name = "Split stream title",
-                    onNameChange = {},
-                    pattern = """^(?<artist>.+?)\s+-\s+(?<track>.+)$""",
-                    onPatternChange = {},
-                    replacement = "",
-                    onReplacementChange = {},
-                    extractMode = true,
-                    onExtractModeChange = {},
-                    extractSourceField = "track",
-                    onExtractSourceFieldChange = {},
-                    applyToTrack = true,
-                    onToggleTrack = {},
-                    applyToArtist = false,
-                    onToggleArtist = {},
-                    applyToAlbum = false,
-                    onToggleAlbum = {},
-                    applyToAlbumArtist = false,
-                    onToggleAlbumArtist = {},
-                    caseSensitive = false,
-                    onCaseSensitiveChange = {},
-                    fetchAlbum = fetchAlbumState,
-                    onFetchAlbumChange = { fetchAlbumState = it },
+                app.fediscrobble.android.ui.screens.RegexRuleEditorDialog(
+                    existing = null,
+                    preset = null,
                     players = emptyList(),
-                    selectedPlayerLabel = "All players",
-                    playerMenuExpanded = false,
-                    onPlayerMenuExpandedChange = {},
-                    onPackageFilterChange = {},
-                    validation = app.fediscrobble.android.scrobble.RegexValidationResult.Valid,
-                    hasTargetField = true,
                     initialSampleArtist = "Radio",
                     initialSampleTrack = "Boards of Canada - Roygbiv",
-                    previewResult = app.fediscrobble.android.scrobble.SamplePreviewResult(
-                        artist = "Boards of Canada",
-                        track = "Roygbiv",
-                        album = "",
-                        albumArtist = "",
-                        matchedRuleNames = listOf("Split stream title"),
-                    ),
+                    initialSampleAlbum = "",
+                    initialSampleAlbumArtist = "",
+                    onDismiss = {},
+                    onSave = { _, _, _, _, _, _, _, _, _, _, _, _, fetchAlbum ->
+                        savedFetchAlbum = fetchAlbum
+                    },
+                    useAlertDialog = false,
                 )
             }
         }
 
+        composeRule.onNodeWithText("Search regex").performTextInput("""^(?<artist>.+?)\s+-\s+(?<track>.+)$""")
+        composeRule.onNodeWithText("Extract details").performClick()
         composeRule.onNodeWithText("Fetch missing album").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Fetch missing album").performClick()
-        assertTrue(fetchAlbumState)
+        composeRule.onNodeWithText("Save").assertIsEnabled().performClick()
+        assertEquals(true, savedFetchAlbum)
+
+        savedFetchAlbum = null
+        composeRule.onNodeWithText("Block match").performScrollTo().performClick()
+        composeRule.onNodeWithText("Fetch missing album").assertDoesNotExist()
+        composeRule.onNodeWithText("Save").assertIsEnabled().performClick()
+        assertEquals(false, savedFetchAlbum)
+    }
+
+    @Test
+    fun `TagRulesScreen shows block badge and live preview block verdict`() {
+        val blockingRule = RegexTagRuleEntity(
+            id = 20,
+            name = "Mute sleep & karaoke",
+            pattern = """(?i)\b(karaoke|white noise|rain sounds)\b""",
+            replacement = "",
+            applyToTrack = true,
+            enabled = true,
+            orderIndex = 0,
+            blockAction = BlocklistEngine.ACTION_MUTE_PLAYBACK,
+            fetchAlbum = true,
+        )
+
+        composeRule.setContent {
+            FediScrobbleTheme {
+                TagRulesScreen(
+                    simpleRules = emptyList(),
+                    regexRules = listOf(blockingRule),
+                    players = emptyList(),
+                    onBack = {},
+                    onSaveSimpleRule = { _, _, _, _, _, _, _, _ -> },
+                    onToggleSimpleRule = { _, _ -> },
+                    onDeleteSimpleRule = {},
+                    onSaveRegexRule = { _, _, _, _, _, _, _, _, _, _ -> },
+                    onSaveRegexRuleExtended = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onToggleRegexRule = { _, _ -> },
+                    onDeleteRegexRule = {},
+                    onMoveRegexRule = { _, _ -> },
+                    onExportJson = {},
+                    onImportJson = {},
+                )
+            }
+        }
+
+        // RegexRuleCard displays semantic action badge and hides Replace: and Fetch album rows
+        composeRule.onNodeWithText("Mute sleep & karaoke").assertIsDisplayed()
+        composeRule.onNodeWithText("Mute playback").assertIsDisplayed()
+        composeRule.onNodeWithText("Fetch album").assertDoesNotExist()
+        composeRule.onNodeWithText("Replace:").assertDoesNotExist()
+
+        // Typing a matching sample track shows Blocked: Mute playback banner in LivePreviewCard
+        composeRule.onNodeWithText("Sample track").performTextClearance()
+        composeRule.onNodeWithText("Sample track").performTextInput("Rain Sounds for Deep Sleep")
+        composeRule.onNodeWithText("Blocked: Mute playback").assertIsDisplayed()
+        composeRule.onNodeWithText("Matched: Mute sleep & karaoke").assertIsDisplayed()
+    }
+
+    @Test
+    fun `TagRulesScreen Block match editor hides replacement, rejects ReDoS, and saves blockAction`() {
+        var savedBlockAction: String? = null
+        var savedPattern: String? = null
+        var savedFetchAlbum = true
+
+        composeRule.setContent {
+            FediScrobbleTheme {
+                app.fediscrobble.android.ui.screens.RegexRuleEditorDialog(
+                    existing = null,
+                    preset = null,
+                    players = emptyList(),
+                    initialSampleArtist = "Sleep Lab",
+                    initialSampleTrack = "Rain Sounds for Deep Sleep",
+                    initialSampleAlbum = "Night",
+                    initialSampleAlbumArtist = "",
+                    onDismiss = {},
+                    onSave = { _, pattern, _, _, _, _, _, _, _, blockAction, _, _, fetchAlbum ->
+                        savedPattern = pattern
+                        savedBlockAction = blockAction
+                        savedFetchAlbum = fetchAlbum
+                    },
+                    useAlertDialog = false,
+                )
+            }
+        }
+
+        // Switch to Block match mode
+        composeRule.onNodeWithText("Block match").performClick()
+        composeRule.onNodeWithText("Replace with (blank to strip)").assertDoesNotExist()
+        composeRule.onNodeWithText("Fetch missing album").assertDoesNotExist()
+        composeRule.onNodeWithText("Only skip scrobbling").assertExists()
+        composeRule.onNodeWithText("Skip playback").assertExists()
+        composeRule.onNodeWithText("Mute playback").assertExists()
+
+        // Unsafe ReDoS pattern disables Save and displays inline error
+        composeRule.onNodeWithText("Match regex").performTextInput("(a+)+")
+        composeRule.onNodeWithText("Save").assertIsNotEnabled()
+        composeRule.onNodeWithText(
+            "This pattern can take too long to evaluate. Simplify repeated groups such as (a+)+ or (a|aa)+.",
+        ).assertExists()
+
+        // Valid pattern with Mute playback enables Save, shows blocked preview, and saves blockAction
+        composeRule.onNodeWithText("Match regex").performTextClearance()
+        composeRule.onNodeWithText("Match regex")
+            .performTextInput("""(?i)\b(karaoke|white noise|rain sounds)\b""")
+        composeRule.onNodeWithText("Mute playback").performClick()
+        composeRule.onNodeWithText("Blocked: Mute playback").assertExists()
+        composeRule.onNodeWithText("Save").assertIsEnabled()
+        composeRule.onNodeWithText("Save").performClick()
+
+        assertEquals("""(?i)\b(karaoke|white noise|rain sounds)\b""", savedPattern)
+        assertEquals(BlocklistEngine.ACTION_MUTE_PLAYBACK, savedBlockAction)
+        assertFalse(savedFetchAlbum)
+    }
+
+    @Test
+    fun `TagRulesScreen First artist tab toggles players, previews allowlist, and manages custom exceptions`() {
+        val players = listOf(
+            DiscoveredPlayerUi(
+                packageName = "com.spotify.music",
+                appName = "Spotify",
+                enabled = true,
+                icon = null,
+                isActiveNow = false,
+            ),
+            DiscoveredPlayerUi(
+                packageName = "com.google.android.apps.youtube.music",
+                appName = "YouTube Music",
+                enabled = true,
+                icon = null,
+                isActiveNow = false,
+            ),
+        )
+        var enabledPackagesState by mutableStateOf(setOf("com.spotify.music"))
+        var exceptionsState by mutableStateOf(
+            listOf(
+                FirstArtistExceptionEntity(
+                    id = 1L,
+                    artist = "Earth, Wind & Fire",
+                    normalizedArtist = FirstArtistExtractor.normalizeForAllowlist("Earth, Wind & Fire"),
+                ),
+            ),
+        )
+        var nextId = 2L
+
+        composeRule.setContent {
+            FediScrobbleTheme {
+                TagRulesScreen(
+                    simpleRules = emptyList(),
+                    regexRules = emptyList(),
+                    players = players,
+                    extractFirstArtistPackages = enabledPackagesState,
+                    firstArtistExceptions = exceptionsState,
+                    onBack = {},
+                    onSaveSimpleRule = { _, _, _, _, _, _, _, _ -> },
+                    onToggleSimpleRule = { _, _ -> },
+                    onDeleteSimpleRule = {},
+                    onSaveRegexRule = { _, _, _, _, _, _, _, _, _, _ -> },
+                    onToggleRegexRule = { _, _ -> },
+                    onDeleteRegexRule = {},
+                    onMoveRegexRule = { _, _ -> },
+                    onToggleFirstArtistPackage = { pkg, enabled ->
+                        enabledPackagesState = if (enabled) enabledPackagesState + pkg else enabledPackagesState - pkg
+                    },
+                    onAddFirstArtistException = { artist ->
+                        val normalized = FirstArtistExtractor.normalizeForAllowlist(artist)
+                        if (normalized.isNotEmpty() && exceptionsState.none { it.normalizedArtist == normalized }) {
+                            exceptionsState = exceptionsState + FirstArtistExceptionEntity(
+                                id = nextId++,
+                                artist = artist.trim(),
+                                normalizedArtist = normalized,
+                            )
+                        }
+                    },
+                    onDeleteFirstArtistException = { id ->
+                        exceptionsState = exceptionsState.filterNot { it.id == id }
+                    },
+                    onExportJson = {},
+                    onImportJson = {},
+                )
+            }
+        }
+
+        // Switch to First artist tab
+        composeRule.onNodeWithText("First artist").performClick()
+        composeRule.onNodeWithText("Enabled players").assertIsDisplayed()
+        composeRule.onNodeWithText("YouTube Music").performClick()
+        assertEquals(
+            setOf("com.spotify.music", "com.google.android.apps.youtube.music"),
+            enabledPackagesState,
+        )
+
+        // Default live preview matches bundled allowlist
+        composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Test artist name"))
+        composeRule.onNodeWithText("Simon & Garfunkel").assertIsDisplayed()
+        composeRule.onNodeWithText("Matched bundled MusicBrainz allowlist").assertIsDisplayed()
+
+        // Add a custom artist exception and verify live preview + deletion
+        composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Artist exceptions (1)"))
+        composeRule.onNodeWithText("Search or add artist...").performTextInput("Nova & The Asteroids")
+        composeRule.onNodeWithText("Add").performClick()
+        composeRule.onNodeWithText("Artist exceptions (2)").assertIsDisplayed()
+        composeRule.onNodeWithText("Nova & The Asteroids").assertIsDisplayed()
+
+        composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Test artist name"))
+        composeRule.onNodeWithText("Simon & Garfunkel, Art Garfunkel").performTextClearance()
+        composeRule.onNodeWithText("e.g. Simon & Garfunkel, Art Garfunkel")
+            .performTextInput("Nova & The Asteroids, Guest")
+        composeRule.onNodeWithText("Matched your artist exception").assertIsDisplayed()
+
+        composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Artist exceptions (2)"))
+        composeRule.onNodeWithContentDescription("Remove Nova & The Asteroids").performClick()
+        composeRule.onNodeWithText("Artist exceptions (1)").assertIsDisplayed()
+        assertEquals(1, exceptionsState.size)
     }
 }
