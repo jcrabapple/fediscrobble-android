@@ -31,7 +31,7 @@ class ApiException(
 
 class FediScrobbleApi(
     @Volatile private var client: OkHttpClient = defaultOkHttpClient(),
-    private val allowCleartextLocalhost: Boolean = false,
+    val allowCleartextLocalhost: Boolean = false,
 ) {
     fun updateClient(newClient: OkHttpClient) {
         client = newClient
@@ -51,33 +51,8 @@ class FediScrobbleApi(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    fun normalizeServerOrigin(rawOrigin: String): String {
-        val trimmed = rawOrigin.trim().trimEnd('/')
-        if (trimmed.isEmpty()) {
-            throw ApiException(null, "Please enter a FediScrobble server URL.")
-        }
-        val withScheme = if ("://" in trimmed) trimmed else "https://$trimmed"
-        val uri = try {
-            URI(withScheme)
-        } catch (_: Exception) {
-            throw ApiException(null, "Invalid server URL.")
-        }
-
-        val scheme = uri.scheme?.lowercase()
-        val host = uri.host?.lowercase() ?: throw ApiException(null, "Invalid server host.")
-        val isLocalDebugHost = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host == "::1"
-
-        when (scheme) {
-            "https" -> Unit
-            "http" -> if (!allowCleartextLocalhost || !isLocalDebugHost) {
-                throw ApiException(null, "HTTPS is required for FediScrobble servers.")
-            }
-            else -> throw ApiException(null, "Server URL must use HTTPS.")
-        }
-
-        val portPart = if (uri.port != -1) ":${uri.port}" else ""
-        return "$scheme://$host$portPart"
-    }
+    fun normalizeServerOrigin(rawOrigin: String): String =
+        Companion.normalizeServerOrigin(rawOrigin, allowCleartextLocalhost)
 
     suspend fun discoverServer(rawOrigin: String): WellKnownManifest {
         val origin = normalizeServerOrigin(rawOrigin)
@@ -926,6 +901,34 @@ class FediScrobbleApi(
 
     companion object {
         const val MAX_IMPORT_BATCH_SIZE = 100
+
+        fun normalizeServerOrigin(rawOrigin: String, allowCleartextLocalhost: Boolean = false): String {
+            val trimmed = rawOrigin.trim().trimEnd('/')
+            if (trimmed.isEmpty()) {
+                throw ApiException(null, "Please enter a FediScrobble server URL.")
+            }
+            val withScheme = if ("://" in trimmed) trimmed else "https://$trimmed"
+            val uri = try {
+                URI(withScheme)
+            } catch (_: Exception) {
+                throw ApiException(null, "Invalid server URL.")
+            }
+
+            val scheme = uri.scheme?.lowercase()
+            val host = uri.host?.lowercase() ?: throw ApiException(null, "Invalid server host.")
+            val isLocalDebugHost = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host == "::1"
+
+            when (scheme) {
+                "https" -> Unit
+                "http" -> if (!allowCleartextLocalhost || !isLocalDebugHost) {
+                    throw ApiException(null, "HTTPS is required for FediScrobble servers.")
+                }
+                else -> throw ApiException(null, "Server URL must use HTTPS.")
+            }
+
+            val portPart = if (uri.port != -1) ":${uri.port}" else ""
+            return "$scheme://$host$portPart"
+        }
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)

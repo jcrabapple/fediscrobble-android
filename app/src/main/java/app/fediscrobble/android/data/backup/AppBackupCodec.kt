@@ -1,5 +1,6 @@
 package app.fediscrobble.android.data.backup
 
+import app.fediscrobble.android.BuildConfig
 import app.fediscrobble.android.data.AppSettings
 import app.fediscrobble.android.data.RestorableSettings
 import app.fediscrobble.android.data.SettingsRepository
@@ -7,6 +8,7 @@ import app.fediscrobble.android.data.local.BlocklistEntryEntity
 import app.fediscrobble.android.data.local.PlayerRuleEntity
 import app.fediscrobble.android.data.local.RegexTagRuleEntity
 import app.fediscrobble.android.data.local.SimpleTagRuleEntity
+import app.fediscrobble.android.data.remote.FediScrobbleApi
 import app.fediscrobble.android.scrobble.BlocklistEngine
 import app.fediscrobble.android.scrobble.RecognitionCatalog
 import app.fediscrobble.android.scrobble.RegexTagRuleBackup
@@ -187,7 +189,11 @@ object AppBackupCodec {
         return json.encodeToString(AppBackupPayload.serializer(), payload)
     }
 
-    fun importFromJson(rawJson: String, nowMs: Long = System.currentTimeMillis()): AppBackupImportResult {
+    fun importFromJson(
+        rawJson: String,
+        nowMs: Long = System.currentTimeMillis(),
+        allowCleartextLocalhost: Boolean = BuildConfig.DEBUG,
+    ): AppBackupImportResult {
         val payload = json.decodeFromString(AppBackupPayload.serializer(), rawJson)
         require(payload.version == AppBackupPayload.CURRENT_VERSION) {
             "Unsupported backup version: ${payload.version}"
@@ -246,8 +252,21 @@ object AppBackupCodec {
         }
 
         val s = payload.settings
+        val normalizedServerOrigin = s.serverOrigin
+            ?.trim()
+            ?.takeIf {
+                it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+            }
+            ?.let { raw ->
+                runCatching {
+                    FediScrobbleApi.normalizeServerOrigin(raw, allowCleartextLocalhost = allowCleartextLocalhost)
+                }.getOrNull()
+            }
+        val safeAutomationRequireSecret = s.automationRequireSecret || s.automationIntentsEnabled
+        val safeAutomationIntentsEnabled = s.automationIntentsEnabled && s.automationRequireSecret
+        val normProxy = SettingsRepository.normalizeProxyType(s.proxyType)
         val restorableSettings = RestorableSettings(
-            serverOrigin = s.serverOrigin?.trim()?.takeIf { it.startsWith("https://") || it.startsWith("http://") },
+            serverOrigin = normalizedServerOrigin,
             defaultVisibility = s.defaultVisibility?.takeIf { it in VALID_VISIBILITIES },
             scrobblingPaused = s.scrobblingPaused,
             privateSession = s.privateSession,
@@ -283,11 +302,11 @@ object AppBackupCodec {
             digestWeeklyEnabled = s.digestWeeklyEnabled,
             digestMonthlyEnabled = s.digestMonthlyEnabled,
             digestYearlyEnabled = s.digestYearlyEnabled,
-            automationIntentsEnabled = s.automationIntentsEnabled,
-            automationRequireSecret = s.automationRequireSecret,
-            proxyType = SettingsRepository.normalizeProxyType(s.proxyType),
-            proxyHost = if (SettingsRepository.normalizeProxyType(s.proxyType) == AppSettings.PROXY_NONE) "" else s.proxyHost.trim(),
-            proxyPort = if (SettingsRepository.normalizeProxyType(s.proxyType) == AppSettings.PROXY_NONE) 0 else s.proxyPort.coerceIn(0, 65535),
+            automationIntentsEnabled = safeAutomationIntentsEnabled,
+            automationRequireSecret = safeAutomationRequireSecret,
+            proxyType = normProxy,
+            proxyHost = if (normProxy == AppSettings.PROXY_NONE) "" else s.proxyHost.trim(),
+            proxyPort = if (normProxy == AppSettings.PROXY_NONE) 0 else s.proxyPort.coerceIn(0, 65535),
         )
 
         return AppBackupImportResult(

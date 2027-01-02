@@ -12,6 +12,7 @@ import app.fediscrobble.android.AppContainer
 import app.fediscrobble.android.auth.AuthCallbackResult
 import app.fediscrobble.android.auth.PkceHelper
 import app.fediscrobble.android.data.AppSettings
+import app.fediscrobble.android.data.SettingsRepository
 import app.fediscrobble.android.data.backup.AppBackupCodec
 import app.fediscrobble.android.data.backup.LocalLogExporter
 import app.fediscrobble.android.data.local.BlocklistEntryEntity
@@ -1487,9 +1488,54 @@ class MainViewModel(
         viewModelScope.launch {
             try {
                 val parsed = withContext(Dispatchers.IO) {
-                    AppBackupCodec.importFromJson(rawJson)
+                    AppBackupCodec.importFromJson(
+                        rawJson = rawJson,
+                        allowCleartextLocalhost = container.api.allowCleartextLocalhost,
+                    )
                 }
+                val currentSettings = container.settingsRepository.current()
+                val currentOriginNormalized = runCatching {
+                    container.api.normalizeServerOrigin(currentSettings.serverOrigin)
+                }.getOrElse {
+                    currentSettings.serverOrigin.trim().trimEnd('/').lowercase()
+                }
+                val restoredOrigin = parsed.settings.serverOrigin
+                val serverOriginChanged = !restoredOrigin.isNullOrBlank() &&
+                    !restoredOrigin.equals(currentOriginNormalized, ignoreCase = true)
+
+                val currentProxyType = SettingsRepository.normalizeProxyType(currentSettings.proxyType)
+                val currentProxyHost = if (currentProxyType == AppSettings.PROXY_NONE) "" else currentSettings.proxyHost.trim()
+                val currentProxyPort = if (currentProxyType == AppSettings.PROXY_NONE) 0 else currentSettings.proxyPort.coerceIn(0, 65535)
+
+                val restoredProxyType = SettingsRepository.normalizeProxyType(parsed.settings.proxyType)
+                val restoredProxyHost = if (restoredProxyType == AppSettings.PROXY_NONE) "" else parsed.settings.proxyHost.trim()
+                val restoredProxyPort = if (restoredProxyType == AppSettings.PROXY_NONE) 0 else parsed.settings.proxyPort.coerceIn(0, 65535)
+
+                val proxyChanged = currentProxyType != restoredProxyType ||
+                    !currentProxyHost.equals(restoredProxyHost, ignoreCase = true) ||
+                    currentProxyPort != restoredProxyPort
+
+                if (serverOriginChanged) {
+                    sessionGeneration++
+                    pendingAccountSwitch = null
+                    _reauthAccountMismatch.value = null
+                    container.cancelSync()
+                    container.tokenStore.clearToken()
+                    container.settingsRepository.clearAccountSession()
+                    resetInMemoryAccountState()
+                }
+                if (proxyChanged) {
+                    container.tokenStore.clearProxyCredentials()
+                    _proxyUsernamePreview.value = ""
+                    _proxyHasPassword.value = false
+                }
+
                 container.settingsRepository.applyRestoredPreferences(parsed.settings)
+
+                if (proxyChanged) {
+                    container.refreshProxyClientFromSettings()
+                }
+
                 if (replaceExisting) {
                     container.database.playerRuleDao().replaceAll(parsed.playerRules)
                     container.database.simpleTagRuleDao().replaceAll(parsed.simpleRules)
