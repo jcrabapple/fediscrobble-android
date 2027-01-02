@@ -24,6 +24,8 @@ import app.fediscrobble.android.scrobble.SystemAudioMuteController
 import coil.Coil
 import coil.ImageLoader
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -123,6 +125,8 @@ class AppContainer(
             val newClient = ProxyClientFactory.buildOkHttpClient(config)
             val newCoverClient = buildCoverArtOkHttpClient(newClient)
             val newImageLoader = ProxyClientFactory.buildImageLoader(appContext, newClient)
+
+            currentCoroutineContext().ensureActive()
 
             okHttpClient = newClient
             coverArtOkHttpClient = newCoverClient

@@ -26,6 +26,7 @@ import app.fediscrobble.android.ui.widget.FediScrobbleWidgetActionReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -350,17 +351,17 @@ class PendingLoveSyncAndEntryPointsTest {
     fun `MainViewModel toggleNowPlayingLove and toggleSpinLove keep optimistic state offline and expose pendingLoveKeys`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
-        var vmJob: Job? = null
+        var vm: MainViewModel? = null
         try {
             val container = buildContainer()
             // Enqueue error for initial refreshHome launched in MainViewModel init
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
-            val vm = MainViewModel(
+            val createdVm = MainViewModel(
                 container = container,
                 isNotificationAccessGranted = { true },
                 isBatteryUnrestrictedProvider = { true },
             )
-            vmJob = vm.viewModelScope.coroutineContext[Job]
+            vm = createdVm
             advanceUntilIdle()
 
             // Set active track & cached spin
@@ -393,39 +394,46 @@ class PendingLoveSyncAndEntryPointsTest {
             database.cachedSpinDao().replaceAll(listOf(spin))
 
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
-            vm.toggleNowPlayingLove()
+            createdVm.toggleNowPlayingLove()
             advanceUntilIdle()
             withContext(Dispatchers.Default) {
                 withTimeout(5_000L) {
-                    while (TrackLoveKey.of("Neon Harbor", "Midnight Drive") !in vm.pendingLoveKeys.value) {
+                    while (TrackLoveKey.of("Neon Harbor", "Midnight Drive") !in createdVm.pendingLoveKeys.value) {
                         delay(10)
                         advanceUntilIdle()
                     }
                 }
             }
-            assertTrue(vm.uiState.value.nowPlayingLoved)
-            assertTrue(TrackLoveKey.of("Neon Harbor", "Midnight Drive") in vm.pendingLoveKeys.value)
+            assertTrue(createdVm.uiState.value.nowPlayingLoved)
+            assertTrue(TrackLoveKey.of("Neon Harbor", "Midnight Drive") in createdVm.pendingLoveKeys.value)
 
             server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"offline"}"""))
-            vm.toggleSpinLove(spin)
+            createdVm.toggleSpinLove(spin)
             advanceUntilIdle()
             withContext(Dispatchers.Default) {
                 withTimeout(5_000L) {
-                    while (vm.pendingLoveCount.value < 2) {
+                    while (createdVm.pendingLoveCount.value < 2) {
                         delay(10)
                         advanceUntilIdle()
                     }
                 }
             }
             assertTrue(database.cachedSpinDao().listAllOnce().first().loved)
-            assertEquals(2, vm.pendingLoveCount.value)
-            assertTrue(TrackLoveKey.of("Velvet Static", "Glass Coastline") in vm.pendingLoveKeys.value)
+            assertEquals(2, createdVm.pendingLoveCount.value)
+            assertTrue(TrackLoveKey.of("Velvet Static", "Glass Coastline") in createdVm.pendingLoveKeys.value)
         } finally {
-            vmJob?.cancel()
-            val deadline = System.currentTimeMillis() + 5_000L
-            while (vmJob != null && !vmJob.isCompleted && System.currentTimeMillis() < deadline) {
-                advanceUntilIdle()
-                Thread.sleep(10)
+            val vmJob = vm?.viewModelScope?.coroutineContext?.get(Job)
+            vm?.viewModelScope?.cancel()
+            advanceUntilIdle()
+            if (vmJob != null) {
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) {
+                        while (!vmJob.isCompleted) {
+                            delay(10)
+                            advanceUntilIdle()
+                        }
+                    }
+                }
             }
             Dispatchers.resetMain()
         }

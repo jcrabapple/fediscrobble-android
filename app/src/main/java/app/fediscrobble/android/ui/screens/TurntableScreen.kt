@@ -93,6 +93,7 @@ import app.fediscrobble.android.scrobble.BlocklistEngine
 import app.fediscrobble.android.scrobble.ListenerDiagnostics
 import app.fediscrobble.android.scrobble.TagRuleEngine
 import app.fediscrobble.android.scrobble.TrackLoveKey
+import app.fediscrobble.android.ui.FeedbackEvent
 import app.fediscrobble.android.ui.NotificationBlockRequest
 import app.fediscrobble.android.ui.NotificationEditRequest
 import app.fediscrobble.android.ui.TurntableUiState
@@ -143,6 +144,9 @@ fun TurntableScreen(
     batteryUnrestricted: Boolean = true,
     onRequestRebind: () -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
+    onOpenFixItSheet: (() -> Unit)? = null,
+    feedback: FeedbackEvent? = null,
+    onDismissFeedback: () -> Unit = {},
     pendingLoveCount: Int = 0,
     pendingLoveKeys: Set<TrackLoveKey> = emptySet(),
     listState: LazyListState = rememberLazyListState(),
@@ -224,7 +228,13 @@ fun TurntableScreen(
                             subtitle = "Android stopped background scrobbling. Tap Fix it to reconnect.",
                             actionLabel = "Fix it",
                             isWarning = true,
-                            onAction = { showFixItSheet = true },
+                            onAction = {
+                                if (onOpenFixItSheet != null) {
+                                    onOpenFixItSheet()
+                                } else {
+                                    showFixItSheet = true
+                                }
+                            },
                         )
                     }
                 }
@@ -552,14 +562,19 @@ fun TurntableScreen(
         }
     }
 
-    if (showFixItSheet) {
+    if (onOpenFixItSheet == null && showFixItSheet) {
         ListenerFixItSheet(
             listenerGranted = listenerGranted,
             diagnostics = diagnostics,
             batteryUnrestricted = batteryUnrestricted,
-            onDismiss = { showFixItSheet = false },
+            onDismiss = {
+                showFixItSheet = false
+                onDismissFeedback()
+            },
             onRequestRebind = onRequestRebind,
             onOpenUrl = onOpenUrl,
+            feedback = feedback,
+            onDismissFeedback = onDismissFeedback,
         )
     }
 
