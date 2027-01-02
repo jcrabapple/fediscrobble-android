@@ -22,7 +22,9 @@ import app.fediscrobble.android.scrobble.RecognitionDeduplicator
 import app.fediscrobble.android.scrobble.ScrobbleSyncWorker
 import app.fediscrobble.android.scrobble.ScrobbleTracker
 import app.fediscrobble.android.scrobble.SystemAudioMuteController
+import coil.Coil
 import coil.ImageLoader
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,10 +46,35 @@ class AppContainer(
     private val cancelSyncOverride: (() -> Unit)? = null,
     val ongoingNotificationManager: OngoingNotificationManager = OngoingNotificationManager(context.applicationContext),
     val newAppPromptNotificationManager: NewAppPromptNotificationManager = NewAppPromptNotificationManager(context.applicationContext),
-    val playbackMuteGuard: PlaybackMuteGuard = PlaybackMuteGuard(SystemAudioMuteController(context.applicationContext)),
+    val playbackMuteGuard: PlaybackMuteGuard = PlaybackMuteGuard(
+        audioController = SystemAudioMuteController(context.applicationContext),
+        prefs = context.applicationContext.getSharedPreferences(
+            PlaybackMuteGuard.PREFS_NAME,
+            Context.MODE_PRIVATE,
+        ),
+    ),
     val recognitionDeduplicator: RecognitionDeduplicator = RecognitionDeduplicator(),
+    private val awaitProxyReadyOnInit: Boolean = false,
 ) {
     val appContext: Context = context.applicationContext
+
+    private val proxyReady = CompletableDeferred<Unit>()
+
+    init {
+        if (awaitProxyReadyOnInit) {
+            api.setAwaitReady(::awaitProxyReady)
+        } else {
+            proxyReady.complete(Unit)
+        }
+    }
+
+    suspend fun awaitProxyReady() {
+        proxyReady.await()
+    }
+
+    fun markProxyReady() {
+        proxyReady.complete(Unit)
+    }
 
     val loveSyncRepository: LoveSyncRepository = LoveSyncRepository(
         pendingLoveDao = database.pendingLoveDao(),
@@ -89,19 +116,40 @@ class AppContainer(
     }
 
     suspend fun refreshProxyClientFromSettings() {
-        val settings = settingsRepository.current()
-        val config = ProxyConfig(
-            type = settings.proxyType,
-            host = settings.proxyHost,
-            port = settings.proxyPort,
-            username = if (settings.proxyType == app.fediscrobble.android.data.AppSettings.PROXY_NONE) null else tokenStore.getProxyUsername(),
-            password = if (settings.proxyType == app.fediscrobble.android.data.AppSettings.PROXY_NONE) null else tokenStore.getProxyPassword(),
-        )
-        val newClient = ProxyClientFactory.buildOkHttpClient(config)
-        okHttpClient = newClient
-        coverArtOkHttpClient = buildCoverArtOkHttpClient(newClient)
-        api.updateClient(newClient)
-        imageLoader = ProxyClientFactory.buildImageLoader(appContext, newClient)
+        try {
+            val settings = settingsRepository.current()
+            val config = ProxyConfig(
+                type = settings.proxyType,
+                host = settings.proxyHost,
+                port = settings.proxyPort,
+                username = if (settings.proxyType == app.fediscrobble.android.data.AppSettings.PROXY_NONE) null else tokenStore.getProxyUsername(),
+                password = if (settings.proxyType == app.fediscrobble.android.data.AppSettings.PROXY_NONE) null else tokenStore.getProxyPassword(),
+            )
+            val oldClient = okHttpClient
+            val oldCoverClient = coverArtOkHttpClient
+            val oldImageLoader = imageLoader
+            val newClient = ProxyClientFactory.buildOkHttpClient(config)
+            val newCoverClient = buildCoverArtOkHttpClient(newClient)
+            val newImageLoader = ProxyClientFactory.buildImageLoader(appContext, newClient)
+
+            okHttpClient = newClient
+            coverArtOkHttpClient = newCoverClient
+            api.updateClient(newClient)
+            imageLoader = newImageLoader
+            Coil.setImageLoader(newImageLoader)
+
+            if (oldImageLoader !== newImageLoader) {
+                runCatching { oldImageLoader.shutdown() }
+            }
+            if (oldCoverClient !== oldClient && oldCoverClient !== newCoverClient) {
+                runCatching { oldCoverClient.connectionPool.evictAll() }
+            }
+            if (oldClient !== newClient) {
+                runCatching { oldClient.connectionPool.evictAll() }
+            }
+        } finally {
+            proxyReady.complete(Unit)
+        }
     }
 
     private fun buildCoverArtOkHttpClient(baseClient: OkHttpClient): OkHttpClient =

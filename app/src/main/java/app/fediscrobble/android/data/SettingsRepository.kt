@@ -154,6 +154,7 @@ class SettingsRepository(private val context: Context) {
         val PROXY_HOST = stringPreferencesKey("proxy_host")
         val PROXY_PORT = intPreferencesKey("proxy_port")
         val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
+        val ACTIVE_TRACK_CHECKPOINT = stringPreferencesKey("active_track_checkpoint_v1")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -218,10 +219,32 @@ class SettingsRepository(private val context: Context) {
     suspend fun current(): AppSettings = settingsFlow.first()
 
     suspend fun savePendingPkce(origin: String, verifier: String, state: String) {
+        // Keep legacy plaintext slot empty; callers persist verifier in SecureTokenStore.
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.PENDING_AUTH_ORIGIN] = origin
-            prefs[Keys.PENDING_PKCE_VERIFIER] = verifier
+            prefs.remove(Keys.PENDING_PKCE_VERIFIER)
             prefs[Keys.PENDING_PKCE_STATE] = state
+        }
+    }
+
+    suspend fun savePendingPkceStateOnly(origin: String, state: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PENDING_AUTH_ORIGIN] = origin
+            prefs.remove(Keys.PENDING_PKCE_VERIFIER)
+            prefs[Keys.PENDING_PKCE_STATE] = state
+        }
+    }
+
+    suspend fun getActiveTrackCheckpointJson(): String? =
+        context.settingsDataStore.data.first()[Keys.ACTIVE_TRACK_CHECKPOINT]
+
+    suspend fun saveActiveTrackCheckpointJson(json: String?) {
+        context.settingsDataStore.edit { prefs ->
+            if (json.isNullOrBlank()) {
+                prefs.remove(Keys.ACTIVE_TRACK_CHECKPOINT)
+            } else {
+                prefs[Keys.ACTIVE_TRACK_CHECKPOINT] = json
+            }
         }
     }
 

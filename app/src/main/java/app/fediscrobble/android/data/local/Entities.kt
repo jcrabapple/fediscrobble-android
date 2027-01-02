@@ -232,6 +232,7 @@ data class PendingLoveEntity(
     val attempts: Int = 0,
     val lastError: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis(),
+    val visibilityOverride: String? = null,
 ) {
     companion object {
         const val INDEX_UNIQUE_TRACK =

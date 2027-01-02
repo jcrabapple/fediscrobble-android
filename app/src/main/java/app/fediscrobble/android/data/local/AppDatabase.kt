@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PendingLoveEntity::class,
         AlbumCacheEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -255,6 +255,12 @@ abstract class AppDatabase : RoomDatabase() {
 
         val MIGRATION_7_8: Migration = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `pending_loves` ADD COLUMN `visibilityOverride` TEXT")
+            }
+        }
+
+        val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `regex_tag_rules` ADD COLUMN `fetchAlbum` INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE `pending_scrobbles` ADD COLUMN `fetchAlbum` INTEGER NOT NULL DEFAULT 0")
                 db.execSQL(
@@ -289,6 +295,7 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_5_6,
                 MIGRATION_6_7,
                 MIGRATION_7_8,
+                MIGRATION_8_9,
             )
             .build()
     }

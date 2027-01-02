@@ -6,6 +6,33 @@ import app.fediscrobble.android.data.local.SimpleTagRuleEntity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class ActiveTrackCheckpoint(
+    val packageName: String,
+    val appName: String,
+    val rawArtist: String,
+    val rawTrack: String,
+    val rawAlbum: String,
+    val rawAlbumArtist: String = "",
+    val artist: String,
+    val track: String,
+    val album: String,
+    val albumArtist: String = "",
+    val durationMs: Long,
+    val activePlayMs: Long,
+    val startedAtEpochSec: Long,
+    val maxObservedPositionMs: Long,
+    val lastPositionMs: Long,
+    val nowPlayingSent: Boolean,
+    val scrobbled: Boolean,
+    val committedScrobbleId: String? = null,
+    val nowPlayingMsid: String? = null,
+    val skipped: Boolean = false,
+    val privateOverride: Boolean = false,
+    val savedAtMs: Long,
+)
 
 data class MediaSnapshot(
     val packageName: String,
@@ -52,6 +79,7 @@ data class ActiveTrackUiState(
     val tooShort: Boolean,
     val scrobbled: Boolean,
     val committedScrobbleId: String? = null,
+    val nowPlayingMsid: String? = null,
     val skipped: Boolean,
     val privateOverride: Boolean,
     val albumArtist: String = "",
@@ -146,6 +174,7 @@ class ScrobbleTracker internal constructor(
         var nowPlayingSent: Boolean,
         var scrobbled: Boolean,
         var committedScrobbleId: String?,
+        var nowPlayingMsid: String? = null,
         var skipped: Boolean,
         var blockedByRule: Boolean,
         var blockAction: String?,
@@ -154,6 +183,7 @@ class ScrobbleTracker internal constructor(
         var metadataVersion: Int = 0,
         var lastEvaluatedBlocklist: List<BlocklistEntryEntity>? = null,
         var lastEvaluatedMetadataVersion: Int = -1,
+        var lastPausedAtMs: Long = 0L,
     )
 
     private val _activeState = MutableStateFlow<ActiveTrackUiState?>(null)
@@ -216,11 +246,13 @@ class ScrobbleTracker internal constructor(
             accumulateDelta(existing, now, config.paused)
 
             // Same-track repeat detection: after scrobbled, restarting near the beginning starts a fresh spin
+            val priorPositionMs = maxOf(existing.maxObservedPositionMs, existing.activePlayMs)
+            val jumpFromMs = maxOf(existing.lastPositionMs, existing.activePlayMs)
             val restarted = existing.scrobbled &&
                 !existing.skipped &&
                 positionMs in 0L..REPEAT_START_WINDOW_MS &&
-                existing.lastPositionMs - positionMs >= REPEAT_JUMP_MIN_MS &&
-                existing.maxObservedPositionMs >= REPEAT_MIN_PRIOR_POS_MS
+                jumpFromMs - positionMs >= REPEAT_JUMP_MIN_MS &&
+                priorPositionMs >= REPEAT_MIN_PRIOR_POS_MS
 
             if (restarted) {
                 val reappliedResult = TagRuleEngine.applyPipelineDetailed(
@@ -246,6 +278,7 @@ class ScrobbleTracker internal constructor(
                 existing.nowPlayingSent = false
                 existing.scrobbled = false
                 existing.committedScrobbleId = null
+                existing.nowPlayingMsid = null
                 existing.skipped = false
                 existing.blockedByRule = false
                 existing.blockAction = null
@@ -253,6 +286,16 @@ class ScrobbleTracker internal constructor(
                 existing.metadataVersion++
             }
 
+            val wasPlaying = existing.isPlaying
+            if (isPlaying && !wasPlaying && existing.lastPausedAtMs > 0L && now - existing.lastPausedAtMs > MAX_THRESHOLD_MS) {
+                // Re-announce Now Playing after pausing >4 minutes so stale server TTL refreshes
+                existing.nowPlayingSent = false
+            }
+            if (!isPlaying && wasPlaying) {
+                existing.lastPausedAtMs = now
+            } else if (isPlaying) {
+                existing.lastPausedAtMs = 0L
+            }
             existing.isPlaying = isPlaying
             existing.lastClockMs = now
             existing.lastPositionMs = positionMs.coerceAtLeast(0L)
@@ -380,9 +423,110 @@ class ScrobbleTracker internal constructor(
         if (albumArtist.isNotBlank()) {
             track.albumArtist = cleaned.albumArtist
         }
+        if (!track.scrobbled) {
+            track.nowPlayingSent = false
+        }
         track.metadataVersion++
         applyBlocklistEvaluation(track, lastBlocklistEntries)
         publish(track, lastTimingConfig())
+    }
+
+    @Synchronized
+    fun onListenerDisconnected() {
+        val track = current ?: return
+        val now = clockMs()
+        accumulateDelta(track, now, paused = false)
+        if (track.isPlaying) {
+            track.isPlaying = false
+            track.lastPausedAtMs = now
+        }
+        track.lastClockMs = now
+        publish(track, lastTimingConfig())
+    }
+
+    @Synchronized
+    fun exportCheckpoint(): ActiveTrackCheckpoint? {
+        val track = current ?: return null
+        return ActiveTrackCheckpoint(
+            packageName = track.packageName,
+            appName = track.appName,
+            rawArtist = track.rawArtist,
+            rawTrack = track.rawTrack,
+            rawAlbum = track.rawAlbum,
+            rawAlbumArtist = track.rawAlbumArtist,
+            artist = track.artist,
+            track = track.track,
+            album = track.album,
+            albumArtist = track.albumArtist,
+            durationMs = track.durationMs,
+            activePlayMs = track.activePlayMs,
+            startedAtEpochSec = track.startedAtEpochSec,
+            maxObservedPositionMs = track.maxObservedPositionMs,
+            lastPositionMs = track.lastPositionMs,
+            nowPlayingSent = track.nowPlayingSent,
+            scrobbled = track.scrobbled,
+            committedScrobbleId = track.committedScrobbleId,
+            nowPlayingMsid = track.nowPlayingMsid,
+            skipped = track.skipped,
+            privateOverride = track.privateOverride,
+            savedAtMs = clockMs(),
+        )
+    }
+
+    @Synchronized
+    fun restoreCheckpoint(checkpoint: ActiveTrackCheckpoint, nowMs: Long = clockMs()): Boolean {
+        if (current != null) return false
+        if (nowMs - checkpoint.savedAtMs > CHECKPOINT_MAX_AGE_MS || checkpoint.savedAtMs > nowMs + 60_000L) {
+            return false
+        }
+        val identityKey = "${checkpoint.packageName}::${checkpoint.rawArtist.lowercase()}::${checkpoint.rawTrack.lowercase()}::${checkpoint.durationMs}"
+        val restored = InternalTrack(
+            identityKey = identityKey,
+            packageName = checkpoint.packageName,
+            appName = checkpoint.appName,
+            rawArtist = checkpoint.rawArtist,
+            rawTrack = checkpoint.rawTrack,
+            rawAlbum = checkpoint.rawAlbum,
+            rawAlbumArtist = checkpoint.rawAlbumArtist,
+            artist = checkpoint.artist,
+            track = checkpoint.track,
+            album = checkpoint.album,
+            albumArtist = checkpoint.albumArtist,
+            durationMs = checkpoint.durationMs,
+            recordingMbid = null,
+            releaseMbid = null,
+            trackMbid = null,
+            artistMbids = emptyList(),
+            isrc = null,
+            originUrl = null,
+            isPlaying = false,
+            lastClockMs = nowMs,
+            activePlayMs = checkpoint.activePlayMs,
+            startedAtEpochSec = checkpoint.startedAtEpochSec,
+            maxObservedPositionMs = checkpoint.maxObservedPositionMs,
+            lastPositionMs = checkpoint.lastPositionMs,
+            nowPlayingSent = checkpoint.nowPlayingSent,
+            scrobbled = checkpoint.scrobbled,
+            committedScrobbleId = checkpoint.committedScrobbleId,
+            nowPlayingMsid = checkpoint.nowPlayingMsid,
+            skipped = checkpoint.skipped,
+            blockedByRule = false,
+            blockAction = null,
+            privateOverride = checkpoint.privateOverride,
+            lastPausedAtMs = nowMs,
+        )
+        current = restored
+        publish(restored, lastTimingConfig())
+        return true
+    }
+
+    @Synchronized
+    fun markNowPlayingMsid(artist: String, trackName: String, msid: String) {
+        val track = current ?: return
+        if (track.artist == artist && track.track == trackName) {
+            track.nowPlayingMsid = msid
+            publish(track, lastTimingConfig())
+        }
     }
 
     @Synchronized
@@ -559,6 +703,7 @@ class ScrobbleTracker internal constructor(
             tooShort = tooShort,
             scrobbled = track.scrobbled,
             committedScrobbleId = track.committedScrobbleId,
+            nowPlayingMsid = track.nowPlayingMsid,
             skipped = track.skipped,
             privateOverride = track.privateOverride || config.privateSession,
             albumArtist = track.albumArtist,
@@ -585,5 +730,6 @@ class ScrobbleTracker internal constructor(
         const val REPEAT_START_WINDOW_MS = 10_000L
         const val REPEAT_JUMP_MIN_MS = 15_000L
         const val REPEAT_MIN_PRIOR_POS_MS = 30_000L
+        const val CHECKPOINT_MAX_AGE_MS = 15 * 60 * 1_000L
     }
 }

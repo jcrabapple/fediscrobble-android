@@ -365,6 +365,7 @@ class ScrobbleSyncWorker(
                             artist = item.artist,
                             track = item.track,
                             album = item.album,
+                            visibilityOverride = item.visibilityOverride,
                         )
                         dao.deleteById(item.id)
                         syncedCount += 1

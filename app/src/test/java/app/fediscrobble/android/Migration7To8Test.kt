@@ -4,13 +4,11 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import app.fediscrobble.android.data.local.AlbumCacheEntity
 import app.fediscrobble.android.data.local.AppDatabase
-import kotlinx.coroutines.flow.first
+import app.fediscrobble.android.data.local.PendingLoveEntity
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,7 +19,7 @@ import java.io.File
 class Migration7To8Test {
 
     @Test
-    fun `MIGRATION_7_8 preserves v7 rows, adds fetchAlbum columns defaulting to false, and creates album_cache table`() = runTest {
+    fun `MIGRATION_7_8 preserves v7 pending_loves rows and adds nullable visibilityOverride column`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "migration_7_8_${System.nanoTime()}.db"
         val dbFile: File = context.getDatabasePath(dbName)
@@ -77,17 +75,13 @@ class Migration7To8Test {
             "CREATE TABLE IF NOT EXISTS `pending_loves` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `normalizedArtist` TEXT NOT NULL, `normalizedTrack` TEXT NOT NULL, `artist` TEXT NOT NULL, `track` TEXT NOT NULL, `album` TEXT, `recordingMsid` TEXT, `loved` INTEGER NOT NULL, `attempts` INTEGER NOT NULL, `lastError` TEXT, `updatedAtMs` INTEGER NOT NULL)"
         )
         sqlite.execSQL(
-            "CREATE UNIQUE INDEX IF NOT EXISTS `index_pending_loves_normalizedArtist_normalizedTrack` ON `pending_loves` (`normalizedArtist`, `normalizedTrack`)"
+            "CREATE UNIQUE INDEX IF NOT EXISTS `${PendingLoveEntity.INDEX_UNIQUE_TRACK}` ON `pending_loves` (`normalizedArtist`, `normalizedTrack`)"
         )
         sqlite.execSQL(
-            "CREATE INDEX IF NOT EXISTS `index_pending_loves_attempts_updatedAtMs_id` ON `pending_loves` (`attempts`, `updatedAtMs`, `id`)"
-        )
-
-        sqlite.execSQL(
-            "INSERT INTO pending_scrobbles (artist, track, album, durationMs, listenedAtEpochSec, visibilityOverride, sourcePackage, attempts, lastError, createdAtMs) VALUES ('Radiohead', 'Let Down', '', 299000, 1700000000, NULL, 'com.spotify.music', 0, NULL, 1700000000000)"
+            "CREATE INDEX IF NOT EXISTS `${PendingLoveEntity.INDEX_ATTEMPTS_UPDATED_AT_ID}` ON `pending_loves` (`attempts`, `updatedAtMs`, `id`)"
         )
         sqlite.execSQL(
-            "INSERT INTO regex_tag_rules (name, pattern, replacement, applyToTrack, applyToArtist, applyToAlbum, caseSensitive, packageFilter, enabled, orderIndex, updatedAtMs) VALUES ('Strip Remaster', '\\\\(Remastered\\\\)', '', 1, 0, 0, 0, NULL, 1, 0, 1700000000000)"
+            "INSERT INTO pending_loves (normalizedArtist, normalizedTrack, artist, track, album, recordingMsid, loved, attempts, lastError, updatedAtMs) VALUES ('boards of canada', 'roygbiv', 'Boards of Canada', 'Roygbiv', 'Music Has the Right to Children', 'msid-1', 1, 0, NULL, 1700000000000)"
         )
         sqlite.version = 7
         sqlite.close()
@@ -101,41 +95,31 @@ class Migration7To8Test {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
             )
             .allowMainThreadQueries()
             .build()
 
         try {
-            val scrobbles = migratedDb.pendingScrobbleDao().listOldest(10)
-            assertEquals(1, scrobbles.size)
-            assertEquals("Let Down", scrobbles.first().track)
-            assertFalse(scrobbles.first().fetchAlbum)
+            val existing = migratedDb.pendingLoveDao().getByNormalizedKey("boards of canada", "roygbiv")
+            assertEquals("Roygbiv", existing?.track)
+            assertNull(existing?.visibilityOverride)
 
-            val rules = migratedDb.regexTagRuleDao().listAll()
-            assertEquals(1, rules.size)
-            assertEquals("Strip Remaster", rules.first().name)
-            assertFalse(rules.first().fetchAlbum)
-
-            val cacheDao = migratedDb.albumCacheDao()
-            cacheDao.upsert(
-                AlbumCacheEntity(
-                    normalizedArtist = "radiohead",
-                    normalizedTrack = "let down",
-                    album = "OK Computer",
-                    albumArtist = "Radiohead",
-                    releaseMbid = "mbid-ok-computer",
-                    hit = true,
-                    source = AlbumCacheEntity.SOURCE_MUSICBRAINZ,
-                    updatedAtMs = 1_000L,
-                    expiresAtMs = 2_000L,
-                )
+            migratedDb.pendingLoveDao().upsertPreservingMetadata(
+                normalizedArtist = "autechre",
+                normalizedTrack = "rae",
+                artist = "Autechre",
+                track = "Rae",
+                album = "LP5",
+                recordingMsid = "np-2",
+                loved = true,
+                lastError = "offline",
+                updatedAtMs = 1700000005000L,
+                visibilityOverride = "followers",
             )
-            assertEquals(1, cacheDao.observeCount().first())
-            val cached = cacheDao.get("radiohead", "let down")
-            assertNotNull(cached)
-            assertEquals("OK Computer", cached!!.album)
-            assertTrue(cached.hit)
-            assertEquals("mbid-ok-computer", cached.releaseMbid)
+            val inserted = migratedDb.pendingLoveDao().getByNormalizedKey("autechre", "rae")
+            assertEquals("followers", inserted?.visibilityOverride)
+            assertTrue(inserted?.loved == true)
         } finally {
             migratedDb.close()
             context.deleteDatabase(dbName)

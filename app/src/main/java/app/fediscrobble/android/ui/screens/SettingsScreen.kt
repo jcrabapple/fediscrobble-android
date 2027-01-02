@@ -1,5 +1,7 @@
 package app.fediscrobble.android.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -274,10 +277,15 @@ fun SettingsScreen(
                                                 color = FediColors.Ink,
                                             )
                                             Text(
-                                                text = if (pendingCount > 0) {
-                                                    "Sign in again to resume syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"} without losing them."
-                                                } else {
-                                                    "Sign in again to resume syncing your plays."
+                                                text = when {
+                                                    pendingCount > 0 && pendingLoveCount > 0 ->
+                                                        "Sign in again to resume syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"} and $pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"} without losing them."
+                                                    pendingCount > 0 ->
+                                                        "Sign in again to resume syncing your $pendingCount queued play${if (pendingCount == 1) "" else "s"} without losing them."
+                                                    pendingLoveCount > 0 ->
+                                                        "Sign in again to resume syncing your $pendingLoveCount queued love${if (pendingLoveCount == 1) "" else "s"} without losing them."
+                                                    else ->
+                                                        "Sign in again to resume syncing your plays."
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = FediColors.Muted,
@@ -343,6 +351,60 @@ fun SettingsScreen(
                                         .padding(start = 6.dp)
                                         .size(16.dp),
                                 )
+                            }
+                        }
+
+                        if (settings.profileUrl.isNotBlank()) {
+                            var copiedRelMe by remember { mutableStateOf(false) }
+                            Surface(
+                                shape = FediColors.ControlShape,
+                                color = FediColors.SurfaceRaised,
+                                border = FediColors.PanelBorder,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Fediverse verification link",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = FediColors.Ink,
+                                        )
+                                        Text(
+                                            text = "Paste this link in your Mastodon profile fields to show a verified badge.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = FediColors.Muted,
+                                        )
+                                        Text(
+                                            text = settings.profileUrl,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = FediColors.Accent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            clipboard?.setPrimaryClip(
+                                                ClipData.newPlainText("FediScrobble profile URL", settings.profileUrl)
+                                            )
+                                            copiedRelMe = true
+                                        },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = if (copiedRelMe) "Copied verification link" else "Copy verification link",
+                                            tint = if (copiedRelMe) FediColors.Accent else FediColors.Muted,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -839,6 +901,7 @@ fun SettingsScreen(
                                 failedCount = failedCount,
                                 listenerGranted = listenerGranted,
                                 listenerBound = listenerBound,
+                                pendingLoveCount = pendingLoveCount,
                             ),
                             subtitleColor = if (offlineQueueWarning) FediColors.Warm else FediColors.Muted,
                             onClick = onOpenOfflineQueueSystem,
@@ -1022,16 +1085,22 @@ internal fun offlineQueueSummary(
     failedCount: Int,
     listenerGranted: Boolean,
     listenerBound: Boolean,
+    pendingLoveCount: Int = 0,
 ): String {
     val listenerStatusLabel = when {
         !listenerGranted -> "not enabled"
         listenerBound -> "active"
         else -> "disconnected"
     }
-    return if (failedCount > 0) {
-        "$pendingCount queued · $failedCount needing attention · Listener $listenerStatusLabel"
+    val lovePart = if (pendingLoveCount > 0) {
+        " · $pendingLoveCount love${if (pendingLoveCount == 1) "" else "s"}"
     } else {
-        "$pendingCount queued · Listener $listenerStatusLabel"
+        ""
+    }
+    return if (failedCount > 0) {
+        "$pendingCount queued$lovePart · $failedCount needing attention · Listener $listenerStatusLabel"
+    } else {
+        "$pendingCount queued$lovePart · Listener $listenerStatusLabel"
     }
 }
 
