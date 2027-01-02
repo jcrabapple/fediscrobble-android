@@ -267,6 +267,7 @@ class ReauthAndSignOutViewModelTest {
         withTimeout(5_000) {
             viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { !it.authExpired }
+            viewModel.reauthCompletedEvents.first()
         }
         assertEquals("refreshed-pkce-token", tokenStore.currentToken)
         assertEquals(2, database.pendingScrobbleDao().observeCount().first())
@@ -292,6 +293,7 @@ class ReauthAndSignOutViewModelTest {
         withTimeout(5_000) {
             viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { !it.authExpired }
+            viewModel.reauthCompletedEvents.first()
         }
         assertEquals("refreshed-manual-token", tokenStore.currentToken)
         assertEquals(1, database.pendingScrobbleDao().observeCount().first())
@@ -391,6 +393,7 @@ class ReauthAndSignOutViewModelTest {
         withTimeout(5_000) {
             viewModel.reauthCompletedEvents.first()
             viewModel.settings.first { it.username == "bob" && !it.authExpired }
+            viewModel.reauthCompletedEvents.first()
         }
         assertEquals("bob-token", tokenStore.currentToken)
         assertEquals(1, database.pendingScrobbleDao().observeCount().first())

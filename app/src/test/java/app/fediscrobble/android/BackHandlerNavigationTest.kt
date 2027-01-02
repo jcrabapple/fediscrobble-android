@@ -47,6 +47,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w411dp-h891dp")
@@ -83,11 +84,12 @@ class BackHandlerNavigationTest {
         viewModelStores.forEach { it.clear() }
         viewModelStores.clear()
         createdViewModels.clear()
-        val deadline = System.currentTimeMillis() + 5_000L
-        while (jobs.any { !it.isCompleted } && System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (jobs.any { !it.isCompleted } && System.nanoTime() < deadlineNanos) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(10)
         }
+        ShadowLooper.idleMainLooper()
         database.close()
     }
 
