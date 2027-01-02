@@ -309,7 +309,6 @@ class MainViewModel(
     )
 
     private var collageJob: Job? = null
-    private var historySearchJob: Job? = null
     private var collageGeneration: Long = 0L
     private var chartsJob: Job? = null
     private var chartsGeneration: Long = 0L
@@ -2106,20 +2105,49 @@ class MainViewModel(
     // ==================== Wave 2: History Browser ====================
 
     fun loadHistoryInitial() {
+        fetchHistoryPage(
+            query = _historyState.value.filterQuery,
+            jumpLabel = null,
+            jumpMinEpochSec = null,
+            jumpMaxExclusiveEpochSec = null,
+            debounceMs = 0L,
+            fetchCalendarMonths = true,
+            defaultErrorMessage = "Could not load scrobble history.",
+        )
+    }
+
+    fun clearHistoryDateFilter() {
+        loadHistoryInitial()
+    }
+
+    private fun fetchHistoryPage(
+        query: String,
+        jumpLabel: String?,
+        jumpMinEpochSec: Long?,
+        jumpMaxExclusiveEpochSec: Long?,
+        debounceMs: Long = 0L,
+        fetchCalendarMonths: Boolean = false,
+        defaultErrorMessage: String = "Could not load scrobble history.",
+    ) {
         val generation = ++historyGeneration
         historyJob?.cancel()
         ++historyLoadMoreGeneration
         historyLoadMoreJob?.cancel()
+        val shouldFetchCalendarMonths = fetchCalendarMonths && _historyState.value.calendarMonths.isEmpty()
         _historyState.value = _historyState.value.copy(
+            filterQuery = query,
             loading = true,
             loadingMore = false,
             error = null,
-            jumpLabel = null,
-            jumpMinEpochSec = null,
-            jumpMaxExclusiveEpochSec = null,
+            jumpLabel = jumpLabel,
+            jumpMinEpochSec = jumpMinEpochSec,
+            jumpMaxExclusiveEpochSec = jumpMaxExclusiveEpochSec,
         )
         historyJob = viewModelScope.launch {
             try {
+                if (debounceMs > 0L) {
+                    delay(debounceMs)
+                }
                 val cur = container.settingsRepository.current()
                 val token = container.tokenStore.getToken()
                 if (token == null) {
@@ -2128,15 +2156,35 @@ class MainViewModel(
                     }
                     return@launch
                 }
-                val handle = cur.handle.ifBlank { cur.username }
-                val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
-                val page = container.api.fetchListensPage(cur.serverOrigin, token, cur.username, limit = 50, offset = 0)
-                val months = try {
-                    container.api.fetchActorActivity(cur.serverOrigin, token, handle, period = "all", tzOffsetMinutes = tz).calendarMonths
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    emptyList()
+                val isJumpMode = jumpMaxExclusiveEpochSec != null
+                val page = container.api.fetchListensPage(
+                    origin = cur.serverOrigin,
+                    token = token,
+                    username = cur.username,
+                    limit = if (isJumpMode) 100 else 50,
+                    offset = 0,
+                    maxTs = if (isJumpMode) jumpMaxExclusiveEpochSec else null,
+                    minTs = if (isJumpMode) (jumpMinEpochSec?.minus(1L)?.coerceAtLeast(1L)) else null,
+                    query = query,
+                )
+                val months = if (shouldFetchCalendarMonths) {
+                    val handle = cur.handle.ifBlank { cur.username }
+                    val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+                    try {
+                        container.api.fetchActorActivity(
+                            cur.serverOrigin,
+                            token,
+                            handle,
+                            period = "all",
+                            tzOffsetMinutes = tz,
+                        ).calendarMonths
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                } else {
+                    null
                 }
                 if (historyGeneration == generation) {
                     _historyState.value = _historyState.value.copy(
@@ -2146,7 +2194,7 @@ class MainViewModel(
                         nextOffset = page.nextOffset,
                         nextMaxTs = page.nextMaxTs,
                         total = page.total,
-                        calendarMonths = months,
+                        calendarMonths = months ?: _historyState.value.calendarMonths,
                         error = null,
                     )
                 }
@@ -2154,9 +2202,12 @@ class MainViewModel(
                 throw ce
             } catch (err: Throwable) {
                 if (historyGeneration == generation) {
+                    if (err is ApiException && err.isAuthError) {
+                        container.settingsRepository.setAuthExpired(true)
+                    }
                     _historyState.value = _historyState.value.copy(
                         loading = false,
-                        error = err.message ?: "Could not load scrobble history.",
+                        error = err.message ?: defaultErrorMessage,
                     )
                 }
             }
@@ -2243,100 +2294,28 @@ class MainViewModel(
     }
 
     private fun fetchHistoryBounds(label: String, minSec: Long, maxExclSec: Long) {
-        val generation = ++historyGeneration
-        historyJob?.cancel()
-        ++historyLoadMoreGeneration
-        historyLoadMoreJob?.cancel()
-        _historyState.value = _historyState.value.copy(
-            loading = true,
-            loadingMore = false,
-            error = null,
+        fetchHistoryPage(
+            query = _historyState.value.filterQuery,
             jumpLabel = label,
             jumpMinEpochSec = minSec,
             jumpMaxExclusiveEpochSec = maxExclSec,
+            debounceMs = 0L,
+            fetchCalendarMonths = false,
+            defaultErrorMessage = "Date jump failed.",
         )
-        historyJob = viewModelScope.launch {
-            try {
-                val cur = container.settingsRepository.current()
-                val token = container.tokenStore.getToken()
-                if (token == null) {
-                    if (historyGeneration == generation) {
-                        _historyState.value = _historyState.value.copy(loading = false)
-                    }
-                    return@launch
-                }
-                val page = container.api.fetchListensPage(
-                    origin = cur.serverOrigin,
-                    token = token,
-                    username = cur.username,
-                    limit = 100,
-                    offset = 0,
-                    maxTs = maxExclSec,
-                    minTs = (minSec - 1L).coerceAtLeast(1L),
-                    query = _historyState.value.filterQuery,
-                )
-                if (historyGeneration == generation) {
-                    _historyState.value = _historyState.value.copy(
-                        items = page.items,
-                        loading = false,
-                        hasMore = page.hasMore,
-                        nextOffset = page.nextOffset,
-                        nextMaxTs = page.nextMaxTs,
-                        total = page.total,
-                        error = null,
-                    )
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                if (historyGeneration == generation) {
-                    if (err is ApiException && err.isAuthError) {
-                        container.settingsRepository.setAuthExpired(true)
-                    }
-                    _historyState.value = _historyState.value.copy(
-                        loading = false,
-                        error = err.message ?: "Date jump failed.",
-                    )
-                }
-            }
-        }
     }
 
     fun setHistoryFilterQuery(q: String) {
-        _historyState.value = _historyState.value.copy(filterQuery = q)
-        historySearchJob?.cancel()
-        historySearchJob = viewModelScope.launch {
-            delay(350L)
-            val st = _historyState.value
-            val cur = container.settingsRepository.current()
-            val token = container.tokenStore.getToken() ?: return@launch
-            val isJumpMode = st.jumpMaxExclusiveEpochSec != null
-            runCatching {
-                val page = container.api.fetchListensPage(
-                    origin = cur.serverOrigin,
-                    token = token,
-                    username = cur.username,
-                    limit = if (isJumpMode) 100 else 50,
-                    offset = 0,
-                    maxTs = if (isJumpMode) st.jumpMaxExclusiveEpochSec else null,
-                    minTs = if (isJumpMode) (st.jumpMinEpochSec?.minus(1L)?.coerceAtLeast(1L)) else null,
-                    query = q,
-                )
-                _historyState.value = _historyState.value.copy(
-                    items = page.items,
-                    loading = false,
-                    hasMore = page.hasMore,
-                    nextOffset = page.nextOffset,
-                    nextMaxTs = page.nextMaxTs,
-                    total = page.total,
-                    error = null,
-                )
-            }.onFailure { err ->
-                if (err is ApiException && err.isAuthError) {
-                    container.settingsRepository.setAuthExpired(true)
-                }
-            }
-        }
+        val st = _historyState.value
+        fetchHistoryPage(
+            query = q,
+            jumpLabel = st.jumpLabel,
+            jumpMinEpochSec = st.jumpMinEpochSec,
+            jumpMaxExclusiveEpochSec = st.jumpMaxExclusiveEpochSec,
+            debounceMs = 350L,
+            fetchCalendarMonths = false,
+            defaultErrorMessage = "Could not search scrobble history.",
+        )
     }
 
     fun toggleHistorySpinLove(item: MobileListenDto) {
@@ -3588,8 +3567,6 @@ class MainViewModel(
         collageJob?.cancel()
         collageJob = null
         cancelChartsAndHistoryJobs()
-        historySearchJob?.cancel()
-        historySearchJob = null
         clearCollageCache()
         container.setNowPlayingLoved(false)
         clearFeedback()
@@ -3693,8 +3670,6 @@ class MainViewModel(
         collageJob?.cancel()
         collageJob = null
         cancelChartsAndHistoryJobs()
-        historySearchJob?.cancel()
-        historySearchJob = null
         clearCollageCache()
         super.onCleared()
     }
