@@ -18,6 +18,7 @@ class AppContainerProxyTest {
     @Test
     fun `refreshProxyClientFromSettings updates global Coil ImageLoader singleton`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        (context as? FediScrobbleApplication)?.container?.awaitProxyReady()
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()

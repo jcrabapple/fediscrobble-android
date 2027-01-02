@@ -664,6 +664,9 @@ class MainViewModel(
         }
         if (gen != sessionGeneration) return
         ListenerStateBus.update { it.copy(lastSyncError = null) }
+        if (recentSpins != null) {
+            cacheRecentSpins(recentSpins)
+        }
         container.settingsRepository.saveConnectedAccount(
             origin = origin,
             username = username,
@@ -676,15 +679,12 @@ class MainViewModel(
             requireFollowApproval = requireFollowApproval,
             totalScrobbles = totalScrobbles,
         )
-        if (recentSpins != null) {
-            cacheRecentSpins(recentSpins)
+        if (enqueueSync) {
+            container.enqueueSync()
         }
         recheckPermissions()
         if (_listenerGranted.value) {
             container.settingsRepository.setOnboardingCompleted(true)
-        }
-        if (enqueueSync) {
-            container.enqueueSync()
         }
         if (recentSpins == null) {
             refreshHome()
