@@ -6,9 +6,12 @@ import app.fediscrobble.android.scrobble.NotificationChannels
 import app.fediscrobble.android.ui.widget.WidgetRefreshWorker
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class FediScrobbleApplication : Application(), ImageLoaderFactory {
@@ -24,16 +27,28 @@ class FediScrobbleApplication : Application(), ImageLoaderFactory {
         runCatching { container.playbackMuteGuard.recoverCrashMuteIfNeeded() }
         appScope.launch {
             try {
-                runCatching { container.refreshProxyClientFromSettings() }
+                try {
+                    container.refreshProxyClientFromSettings()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                }
             } finally {
                 container.markProxyReady()
             }
+            if (!isActive) return@launch
             runCatching {
                 val settings = container.settingsRepository.current()
                 DigestSchedulePlanner.syncSchedule(this@FediScrobbleApplication, settings)
             }
+            if (!isActive) return@launch
             runCatching { WidgetRefreshWorker.ensurePeriodicScheduled(this@FediScrobbleApplication) }
         }
+    }
+
+    override fun onTerminate() {
+        appScope.cancel()
+        super.onTerminate()
     }
 
     override fun newImageLoader(): ImageLoader = container.imageLoader
